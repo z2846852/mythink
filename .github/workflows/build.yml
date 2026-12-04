@@ -1,0 +1,119 @@
+name: My Think APK build
+on:
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Ensure Android SDK 35
+        run: |
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [[ ! -f "$sdk/platforms/android-35/android.jar" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35"
+          fi
+      - name: Continue the My Soul Android version series
+        run: echo "THINK_VERSION=$((116 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - name: Prepare My Think fixed signing identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SECRET_KEY: ${{ secrets.MYTHINK_KEYSTORE_B64 }}
+          SECRET_PASSWORD: ${{ secrets.MYTHINK_KEY_PASSWORD }}
+        run: bash scripts/prepare-signing.sh
+      - name: Verify installed version update UX contract
+        run: python3 vendor/mykit/scripts/check_update_version_contract.py --updater vendor/mykit/mykit/src/main/java/com/z2846852/mykit/UpdateManager.kt --host app/src/main/java/com/z2846852/mysoul/MainActivity.kt
+      - name: Build signed APK
+        run: gradle :app:assembleRelease --no-daemon -PsoulVersion=$THINK_VERSION
+      - name: Verify APK and previous signing identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/verify-release.sh
+      - name: Generate and roundtrip-check direct APK deltas
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 vendor/mykit/scripts/apk_delta.py --target MyThink-release.apk --version "$THINK_VERSION" --output release-updates --tag-prefix v0.1. --apk-asset MyThink-release.apk --manifest-asset MyThink-updates.json --max-versions 10
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyThink-signed-${{ env.THINK_VERSION }}
+          path: |
+            MyThink-release.apk
+            release-updates/
+          if-no-files-found: error
+      - name: Publish signed APK and delta updates
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tag="v0.1.$THINK_VERSION"
+          patches=(release-updates/*.btpatch)
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]] || { echo "Superseded commit; skip release"; exit 0; }
+          if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release $tag already exists; refusing to overwrite it."
+            exit 1
+          fi
+          gh release create "$tag" MyThink-release.apk release-updates/MyThink-updates.json "${patches[@]}" --repo "$GH_REPO" --target "$GITHUB_SHA" --title "My Think $tag" --notes "固定签名 APK；支持 My Kit 差分升级。独立测试另行运行。源提交 $GITHUB_SHA" --draft
+          for file in MyThink-release.apk release-updates/MyThink-updates.json "${patches[@]}"; do
+            gh release view "$tag" --repo "$GH_REPO" --json assets --jq '.assets[].name' | grep -Fx "$(basename "$file")" >/dev/null
+          done
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]] || { echo "Superseded; leave draft unpublished"; exit 0; }
+          gh release edit "$tag" --repo "$GH_REPO" --draft=false --latest
+          # Update only the generated README section after the public release exists.
+          # The checkout token is GITHUB_TOKEN; its push does not trigger another Actions run.
+          if [[ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]]; then
+            echo "::warning::main advanced; skip README update until next release"
+            exit 0
+          fi
+          export RELEASE_TAG="$tag" PATCH_COUNT="${#patches[@]}"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          repo = os.environ["GH_REPO"]
+          tag = os.environ["RELEASE_TAG"]
+          count = int(os.environ["PATCH_COUNT"])
+          begin = "<!-- latest-release:start -->"
+          end = "<!-- latest-release:end -->"
+          path = Path("README.md")
+          text = path.read_text(encoding="utf-8")
+          if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) >= text.index(end):
+              raise SystemExit("README release markers missing or invalid")
+          base = f"https://github.com/{repo}/releases"
+          block = "\n".join([
+              begin,
+              f"**最新正式版本：[{tag}]({base}/tag/{tag})**",
+              "",
+              f"- **[下载完整 APK]({base}/download/{tag}/MyThink-release.apk)**",
+              f"- [差分包及更新清单]({base}/tag/{tag}) · [历史版本]({base})",
+              f"- 差分包：{count} 个",
+              end,
+          ])
+          path.write_text(text[:text.index(begin)] + block + text[text.index(end) + len(end):], encoding="utf-8")
+          PY
+          if ! git diff --quiet -- README.md; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add README.md
+            git commit -m "docs: update latest release to $tag"
+            if ! git push origin HEAD:main; then
+              echo "::warning::README push rejected; the release is published; retry on next release"
+            fi
+          fi
