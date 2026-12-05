@@ -1610,7 +1610,85 @@ class MainActivity:Activity() {
     private var cognitionCategory=""
     private var cognitionQuery=""
     private var cognitionChanges=false
+    private var welfareExpanded=false
+    private var welfareSelectedOnly=false
+    private var welfareCategory:String?=null
+
+    private fun welfarePanel(){
+        val selectionKey="cognition_welfare_selection_v1"
+        val selected=WelfareCatalog.decode(prefs.getStringSet(selectionKey,emptySet()).orEmpty()).toMutableSet()
+        val panel=card(body,colors.purple)
+        val toggle=diaryTap("","展开或收起福利清单",16f,colors.purple){}
+        panel.addView(toggle,LinearLayout.LayoutParams(-1,dp(48)))
+        val detail=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        panel.addView(detail,LinearLayout.LayoutParams(-1,-2))
+        label(detail,"每月 8 号从喜欢的选几样。勾选不是购买，选择仅保存在这台设备。",13f)
+        val filters=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
+        detail.addView(filters,LinearLayout.LayoutParams(-1,-2))
+        val category=diaryTap("","选择福利分类",14f){}
+        val picked=diaryTap("","切换是否仅显示已选福利",14f){}
+        filters.addView(category,LinearLayout.LayoutParams(0,dp(48),1f))
+        filters.addView(picked,LinearLayout.LayoutParams(0,dp(48),1f))
+        val list=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        detail.addView(list,LinearLayout.LayoutParams(-1,-2))
+
+        fun summary(){
+            toggle.text="福利清单 · 已选 ${selected.size}/${WelfareCatalog.options.size} "+if(welfareExpanded)"▴" else "▾"
+            toggle.contentDescription=toggle.text.toString()+if(welfareExpanded)"，收起" else "，展开"
+        }
+
+        fun render(){
+            summary()
+            detail.visibility=if(welfareExpanded)View.VISIBLE else View.GONE
+            if(!welfareExpanded)return
+            category.text=(welfareCategory?:"全部分类")+" ▾"
+            picked.isSelected=welfareSelectedOnly
+            picked.text=if(welfareSelectedOnly)"✓ 只看已选" else "只看已选"
+            list.removeAllViews()
+            val rows=WelfareCatalog.visible(welfareCategory,welfareSelectedOnly,selected)
+            if(rows.isEmpty())label(list,"这里还没有已选福利。",13f)
+            var lastCategory=""
+            rows.forEach{option->
+                if(lastCategory!=option.category){
+                    lastCategory=option.category
+                    label(list,option.category,14f).apply{
+                        setTextColor(colors.purple);setPadding(0,dp(10),0,dp(2))
+                    }
+                }
+                val check=android.widget.CheckBox(this).apply{
+                    text=option.title;setTextColor(colors.text);textSize=15f
+                    minHeight=dp(48)
+                    buttonTintList=android.content.res.ColorStateList(
+                        arrayOf(intArrayOf(android.R.attr.state_checked),intArrayOf()),
+                        intArrayOf(colors.purple,colors.muted)
+                    )
+                    isChecked=option.id in selected
+                }
+                list.addView(check,LinearLayout.LayoutParams(-1,-2))
+                check.setOnCheckedChangeListener{_,checked->
+                    if(checked)selected.add(option.id) else selected.remove(option.id)
+                    prefs.edit().putStringSet(selectionKey,selected.map{it.toString()}.toSet()).apply()
+                    if(welfareSelectedOnly&&!checked)list.post{render()} else summary()
+                }
+            }
+        }
+
+        toggle.setOnClickListener{welfareExpanded=!welfareExpanded;render()}
+        picked.setOnClickListener{welfareSelectedOnly=!welfareSelectedOnly;render()}
+        category.setOnClickListener{
+            val categories=listOf("全部分类")+WelfareCatalog.categories
+            AlertDialog.Builder(this).setTitle("福利分类").setSingleChoiceItems(
+                categories.toTypedArray(),categories.indexOf(welfareCategory?:"全部分类")
+            ){dialog,index->
+                welfareCategory=if(index==0)null else categories[index]
+                dialog.dismiss();render()
+            }.setNegativeButton("取消",null).show()
+        }
+        render()
+    }
+
     private fun brain(){
+        welfarePanel()
         val cached=runCatching{CognitionRun.parse(String(cognitionFile.readFully(),Charsets.UTF_8))}.getOrNull()
         val overview=LinearLayout(this).apply{
             orientation=LinearLayout.VERTICAL;setPadding(dp(12),dp(8),dp(12),dp(9))
