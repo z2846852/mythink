@@ -176,7 +176,10 @@ class GalleryActivity:Activity(){
         header.addView(button("刷新"){refresh()},LinearLayout.LayoutParams(dp(52),dp(48)))
         header.addView(button("⋯"){showMenu()}.apply{contentDescription="相册更多操作"},LinearLayout.LayoutParams(dp(48),dp(48)))
         browseHeader.addView(header)
-        status=label("本机图库 · Window 尚未连接").apply{textSize=11f;setTextColor(SoulColors.muted);setPadding(dp(5),dp(3),dp(5),dp(3))}
+        browseHeader.addView(button("电脑图库 ›"){startActivity(Intent(this,PcGalleryActivity::class.java))}.apply{
+            contentDescription="打开电脑图库，只读浏览"
+        },LinearLayout.LayoutParams(-1,dp(48)))
+        status=label("本机图库").apply{textSize=11f;setTextColor(SoulColors.muted);setPadding(dp(5),dp(3),dp(5),dp(3))}
         browseHeader.addView(status)
         search=EditText(this).apply{hint="搜索图片、日期、标签";isSingleLine=true;textSize=13f;setPadding(dp(6),0,dp(6),0)}
         val filtersRow=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
@@ -897,7 +900,7 @@ class GalleryActivity:Activity(){
                 control.background=GradientDrawable().apply{setColor(if(active)SoulColors.selected else SoulColors.panel);setStroke(dp(1),if(active)categoryColors[i] else SoulColors.line);cornerRadius=dp(6).toFloat()}
             }
         }
-        status.text=if(busy)"读取或保存中…" else if(readingError.isNotEmpty())readingError else "本机 "+all.size+" · 当前 "+(if(current==null) (if(advancedEnabled&&globalFilter&&matchedKeys!=null)filteredDays.sumOf{it.total} else matchingItems.size) else visible.size)+(if(!canRead())" · 请授权" else if(!fullAccess())" · 部分授权" else "")+" · Window 未接入"
+        status.text=if(busy)"读取或保存中…" else if(readingError.isNotEmpty())readingError else "本机 "+all.size+" · 当前 "+(if(current==null) (if(advancedEnabled&&globalFilter&&matchedKeys!=null)filteredDays.sumOf{it.total} else matchingItems.size) else visible.size)+(if(!canRead())" · 请授权" else if(!fullAccess())" · 部分授权" else "")
         if(indexing)status.text=indexProgress
         else if(advancedRunning)status.text="正在筛选媒体…"
         else if(advancedEnabled&&criteria.location!=LocationFilter.ANY&&matchedKeys!=null)status.append(" · 位置未知 "+unknownLocations)
