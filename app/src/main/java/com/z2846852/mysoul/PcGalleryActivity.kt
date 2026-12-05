@@ -25,6 +25,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -366,14 +368,26 @@ class PcGalleryActivity : Activity() {
             val result = runCatching {
                 val file = File.createTempFile("pc_gallery_", ".part", cacheDir)
                 try {
-                    connection.photo(photo, true) { stream, length ->
-                        require(length <= ORIGINAL_LIMIT)
-                        file.outputStream().use { PcGalleryClient.boundedCopy(stream, it, ORIGINAL_LIMIT) }
+                    RandomAccessFile(file, "rw").use { scratch ->
+                        // Keep only the open descriptor. Unlink before any photo bytes arrive so
+                        // not even process death can leave a recoverable preview file in cache.
+                        if (!file.delete()) throw java.io.IOException("Cannot create anonymous preview scratch")
+                        connection.photo(photo, true) { stream, length ->
+                            require(length <= ORIGINAL_LIMIT)
+                            val sink = object : OutputStream() {
+                                override fun write(value: Int) { scratch.write(value) }
+                                override fun write(bytes: ByteArray, off: Int, len: Int) { scratch.write(bytes, off, len) }
+                            }
+                            PcGalleryClient.boundedCopy(stream, sink, ORIGINAL_LIMIT)
+                        }
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        scratch.seek(0)
+                        BitmapFactory.decodeFileDescriptor(scratch.fd, null, bounds)
+                        scratch.seek(0)
+                        val bitmap = BitmapFactory.decodeFileDescriptor(scratch.fd, null, sample(bounds, 2560))
+                            ?: throw java.io.IOException("Unsupported original format")
+                        bitmap to "${bounds.outWidth} × ${bounds.outHeight}"
                     }
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(file.absolutePath, bounds)
-                    BitmapFactory.decodeFile(file.absolutePath, sample(bounds, 2560))
-                        ?: throw java.io.IOException("Unsupported original format")
                 } finally {
                     file.delete()
                 }
@@ -381,8 +395,8 @@ class PcGalleryActivity : Activity() {
             ui.post {
                 if (epoch != generation || !started || !dialog.isShowing || preview != dialog) return@post
                 result.fold({
-                    zoom.setImageBitmap(it)
-                    note.text = "${photo.width} × ${photo.height} · 双指缩放"
+                    zoom.setImageBitmap(it.first)
+                    note.text = "${it.second} · 双指缩放"
                 }, { error -> note.text = explain(error, true) })
             }
         }
