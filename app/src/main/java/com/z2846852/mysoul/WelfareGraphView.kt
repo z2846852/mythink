@@ -13,32 +13,30 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.sin
 import kotlin.random.Random
 
 /** Deterministic, offline visual map. Gesture coordinates are in viewport pixels. */
 internal class WelfareGraphView(
     context: Context,
     nodes: List<Node>,
+    catalog: List<Node>,
     private val onNodeClick: (Int) -> Unit
 ) : View(context) {
-    data class Node(val id: Int, val title: String, val category: String, val selected: Boolean, val hasNote: Boolean)
+    data class Node(val id: Int, val title: String, val category: String, val selected: Boolean, val hasNote: Boolean, val keyword: String)
     private data class Star(val id: Int, val position: PointF, val color: Int, val group: Int)
     private data class Cluster(val name: String, val center: PointF, val color: Int, val members: List<Star>, val glow: RadialGradient)
     private data class Spark(val x: Float, val y: Float, val radius: Float, val alpha: Int)
 
     private val density = resources.displayMetrics.density
-    private val worldWidth = 930f
-    private val worldHeight = 1490f
+    private val worldWidth = 1000f
+    private val worldHeight = 1360f
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val titleFace = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     private val normalFace = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
     private val palette = listOf("#7AEBD4", "#72B8FF", "#AEA0FF", "#EA96EF", "#FF9CB5", "#FDB78A", "#F9DA7F", "#AFF0A0", "#77E1FF", "#98A8FF").map { Color.parseColor(it) }
     private var dataById = nodes.associateBy { it.id }
-    private val clusters = place(WelfareCatalog.options.map { Node(it.id, it.title, it.category, false, false) })
+    private val clusters = place(catalog)
     private val starsById = clusters.flatMap { it.members }.associateBy { it.id }
     private var visibleStars = starsById.values.filter { it.id in dataById }
     private var visibleClusters = clusters.filter { cluster -> cluster.members.any { it.id in dataById } }
@@ -60,7 +58,7 @@ internal class WelfareGraphView(
     )
 
     private val sparks = Random(2048).let { random ->
-        List(310) {
+        List(130) {
             Spark(random.nextFloat() * worldWidth, random.nextFloat() * worldHeight,
                 0.7f + random.nextFloat() * 1.6f, 24 + random.nextInt(70))
         }
@@ -87,22 +85,19 @@ internal class WelfareGraphView(
 
     private fun place(nodes: List<Node>): List<Cluster> {
         return nodes.sortedBy { it.id }.groupBy { it.category }.entries.mapIndexed { index, (category, items) ->
-            // Staggered 3/2/3/2 tiers are composed for a phone-sized portrait viewport.
-            val countInFive = index % 5
-            val row = (index / 5) * 2 + if (countInFive >= 3) 1 else 0
-            val column = if (countInFive >= 3) countInFive - 3 else countInFive
-            val x = if (row % 2 == 0) 160f + column * 305f else 310f + column * 310f
-            val y = 205f + row * 355f + if ((column + row) % 2 == 0) -23f else 21f
+            // Label-first layout: five columns in each constellation, with room for every keyword.
+            val column = index % 2
+            val row = index / 2
+            val x = 250f + column * 500f
+            val y = 143f + row * 267f
             val center = PointF(x, y)
             val color = palette[index % palette.size]
-            val group = index
             val members = items.mapIndexed { i, node ->
-                val inner = i % 3 == 1
-                val degrees = i * 137.508 + (group * 19.0)
-                val angle = degrees * PI / 180.0
-                val radius = if (inner) 49f + 4f * (i % 2) else 92f + 10f * (i % 3)
-                Star(node.id, PointF(center.x + radius * cos(angle).toFloat(),
-                    center.y + radius * sin(angle).toFloat() * 1.19f), color, group)
+                val lane = i / 5
+                val slot = i % 5
+                val dx = (slot - 2) * 94f + if (lane == 0) -6f else 6f
+                val dy = (lane - .5f) * 92f + ((slot + index) % 3 - 1) * 6f
+                Star(node.id, PointF(center.x + dx, center.y + dy), color, index)
             }
             val glow = RadialGradient(x, y, 175f, intArrayOf(
                 alpha(color, 44), alpha(color, 20), alpha(color, 0)
@@ -211,28 +206,44 @@ internal class WelfareGraphView(
             }
         }
         val zoom = scale / baseScale
-        if (zoom < 2.1f) {
-            visibleClusters.forEach { cluster ->
-                caption(canvas, cluster.name, cluster.center.x, cluster.center.y - 160f, 30f, cluster.color, true)
-            }
-        } else {
-            // Keep each full title at higher zoom.
-            val viewportText = 13f * density / scale
-            val size = viewportText.coerceIn(15f, 30f)
-            visibleStars.forEach { star ->
-                val node = dataById[star.id] ?: return@forEach
-                if (zoom < 3.35f && !node.selected && star.id != focusNode && (star.id % 2 == 0)) return@forEach
-                val title = if (zoom < 3.35f && star.id != focusNode && node.title.length > 8) node.title.take(7) + "…" else node.title
-                caption(canvas, title, star.position.x, star.position.y + 13f + size, size,
-                    if (star.id == focusNode || node.selected) star.color else Color.rgb(214, 226, 247), star.id == focusNode)
+        visibleClusters.forEach { cluster ->
+            caption(canvas, cluster.name, cluster.center.x, cluster.center.y - 91f, 28f, cluster.color, true)
+        }
+        val labelSize = if (zoom < 1.5f) 25f else (14f * density / scale).coerceIn(14f, 27f)
+        visibleStars.forEach { star ->
+            val node = dataById[star.id] ?: return@forEach
+            val active = node.selected || star.id == focusNode
+            val tint = if (active) star.color else soften(star.color)
+            val showDetail = zoom >= 2.35f
+            val rows = if (showDetail) labelRows(node.title, node.keyword, labelSize) else listOf(node.keyword)
+            rows.forEachIndexed { index, title ->
+                caption(canvas, title, star.position.x, star.position.y + 15f + labelSize * (index + 1),
+                    labelSize, tint, active)
             }
         }
         canvas.restore()
     }
 
+    private fun soften(color: Int): Int {
+        fun lift(channel: Int) = channel + (255 - channel) * 21 / 100
+        return Color.rgb(lift(Color.red(color)), lift(Color.green(color)), lift(Color.blue(color)))
+    }
+
+    private fun labelRows(title: String, fallback: String, size: Float): List<String> {
+        paint.typeface = normalFace
+        paint.textSize = size
+        val maxWidth = 87f
+        if (paint.measureText(title) <= maxWidth) return listOf(title)
+        val split = paint.breakText(title, true, maxWidth, null)
+        if (split !in 1 until title.length) return listOf(fallback)
+        val last = title.substring(split)
+        return if (paint.measureText(last) <= maxWidth) listOf(title.substring(0, split), last)
+            else listOf(fallback)
+    }
+
     private fun line(canvas: Canvas, from: Star, to: Star, shared: Boolean) {
         val active = focusNode == from.id || focusNode == to.id
-        paint.color = alpha(from.color, if (active) 210 else if (shared) 30 else 105)
+        paint.color = alpha(from.color, if (active) 205 else if (shared) 24 else 78)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = if (active) 3.5f else if (shared) 1.8f else 2.5f
         canvas.drawLine(from.position.x, from.position.y, to.position.x, to.position.y, paint)

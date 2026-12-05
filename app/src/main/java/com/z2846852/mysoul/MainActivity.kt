@@ -72,6 +72,7 @@ class MainActivity:Activity() {
                 ?.let{nextVersionPrefs.edit().putString("observed_version",it).commit()}
         }
         updater.recordInstalledVersion()
+        WelfareSyncJobs.restore(this)
         owner=prefs.getString("owner","z2846852")?:"z2846852"
         diaryRepo=prefs.getString("diary_repo","")?:""
         try{token=vault.read("pat")?:""}catch(e:Exception){vaultError="凭据无法解密，请在设置重新录入。"}
@@ -143,6 +144,7 @@ class MainActivity:Activity() {
         }else if(n==0){
             val title=diaryText("My Think",21f,colors.text,true).apply{gravity=Gravity.CENTER_VERTICAL}
             header.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
+            header.addView(diaryTap("福利","打开福利清单",14f,colors.purple){openWelfare()},LinearLayout.LayoutParams(dp(48),dp(48)))
             header.addView(diaryTap("设置","设置",14f){settings()},LinearLayout.LayoutParams(dp(52),dp(48)))
             header.addView(diaryTap("更新","检查并更新 My Think",14f){updater.checkAndUpdate()},LinearLayout.LayoutParams(dp(52),dp(48)))
             root.addView(header)
@@ -152,6 +154,7 @@ class MainActivity:Activity() {
             label(heading,if(n==4)"个人记录同步" else "MY SOUL / "+listOf("","","DIARY","BRAIN","","FINANCE")[n],11f)
             header.addView(heading,LinearLayout.LayoutParams(0,-2,1f))
             val settings=TextView(this).apply{text="设置";textSize=14f;setTextColor(colors.muted);gravity=Gravity.CENTER;setPadding(dp(14),dp(12),dp(14),dp(12));background=shape(colors.panel,14,colors.line);setOnClickListener{settings()}}
+            if(n==3)header.addView(diaryTap("福利清单","打开福利清单",14f,colors.purple){openWelfare()},LinearLayout.LayoutParams(dp(72),dp(48)))
             header.addView(settings)
             header.addView(diaryTap("更新","检查并更新 My Think",14f){updater.checkAndUpdate()},LinearLayout.LayoutParams(dp(52),dp(48)))
             root.addView(header)
@@ -1610,11 +1613,12 @@ class MainActivity:Activity() {
     private var cognitionCategory=""
     private var cognitionQuery=""
     private var cognitionChanges=false
+    private fun openWelfare(){WelfareBoard(this,prefs){if(!isDestroyed&&screen==3)show(3)}.open()}
     private fun welfarePanel(){
         val selected=WelfareCatalog.decode(prefs.getStringSet("cognition_welfare_selection_v1",emptySet()).orEmpty())
         actionCard(body,"福利清单 · 已选 ${selected.size}/${WelfareCatalog.options.size}",
             "星图、相册和列表 · 勾选后可以写一句备注",colors.purple){
-            WelfareBoard(this,prefs){if(!isDestroyed&&screen==3)show(3)}.open()
+            openWelfare()
         }
     }
 

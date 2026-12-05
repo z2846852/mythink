@@ -18,7 +18,6 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import org.json.JSONObject
 
 internal class WelfareBoard(
     private val activity: Activity,
@@ -26,10 +25,9 @@ internal class WelfareBoard(
     private val onClose: () -> Unit
 ) {
     private enum class Mode(val title: String) { STARS("星图"), GRID("相册"), LIST("列表") }
-    private val selectionKey = "cognition_welfare_selection_v1"
-    private val notesKey = "cognition_welfare_notes_v1"
-    private val selected = WelfareCatalog.decode(prefs.getStringSet(selectionKey, emptySet()).orEmpty()).toMutableSet()
-    private val notes = runCatching { JSONObject(prefs.getString(notesKey, "{}").orEmpty()) }.getOrElse { JSONObject() }
+    private var catalog = localCatalog()
+    private var selected = WelfareSyncJobs.selected(prefs)
+    private var notes = WelfareSyncJobs.notes(prefs)
     private var mode = Mode.values().firstOrNull { it.name == prefs.getString("welfare_mode", null) } ?: Mode.STARS
     private var columns = prefs.getInt("welfare_columns", 3).coerceIn(2, 6)
     private var selectedOnly = false
@@ -43,10 +41,25 @@ internal class WelfareBoard(
     private lateinit var dialog: Dialog
     private lateinit var host: LinearLayout
     private lateinit var status: TextView
+    private lateinit var syncStatus: TextView
     private lateinit var actions: LinearLayout
     private var graph: WelfareGraphView? = null
     private var scroll: ScrollView? = null
     private var listContent: LinearLayout? = null
+    private val syncObserver = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (!::dialog.isInitialized || !dialog.isShowing) return@OnSharedPreferenceChangeListener
+        if (key == WelfareSyncJobs.STATUS) showSyncStatus()
+        if (key == WelfareSyncJobs.REFRESH) {
+            val fresh = localCatalog()
+            val changedCatalog = catalog != fresh
+            catalog = fresh
+            selected = WelfareSyncJobs.selected(prefs)
+            notes = WelfareSyncJobs.notes(prefs)
+            if (category?.let { it !in categories() } == true) category = null
+            if (changedCatalog) redraw() else refreshContent()
+            showSyncStatus()
+        }
+    }
 
     private fun dp(value: Int) = (value * activity.resources.displayMetrics.density + .5f).toInt()
     private fun round(color: Int, border: Int = line) = GradientDrawable().apply {
@@ -83,20 +96,58 @@ internal class WelfareBoard(
         headline.addView(status)
         actions = column()
         header.addView(actions)
+        val syncRow = row()
+        header.addView(syncRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        addButton(syncRow, button("拉取") { synchronize(upload = false) })
+        addButton(syncRow, button("上传") { synchronize(upload = true) })
+        addButton(syncRow, button("GitHub") { openGitHub() })
+        syncStatus = text("", 11f, muted).apply { setPadding(dp(3), dp(4), dp(3), 0) }
+        header.addView(syncStatus)
         host = column()
         outer.addView(host, LinearLayout.LayoutParams(-1, 0, 1f))
         dialog.setContentView(outer)
-        dialog.setOnDismissListener { onClose() }
+        dialog.setOnDismissListener {
+            prefs.unregisterOnSharedPreferenceChangeListener(syncObserver)
+            onClose()
+        }
         dialog.show()
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        prefs.registerOnSharedPreferenceChangeListener(syncObserver)
         redraw()
+        showSyncStatus()
+        WelfareSyncJobs.prepareBoard(activity)
     }
 
-    private fun updateStatus() { status.text = "已选 ${selected.size}/100" }
-    private fun options() = WelfareCatalog.visible(category, selectedOnly, selected)
-    private fun note(id: Int) = notes.optString(id.toString(), "")
-    private fun stars() = options().map {
-        WelfareGraphView.Node(it.id, it.title, it.category, it.id in selected, note(it.id).isNotBlank())
+    private fun localCatalog(): List<WelfareCatalog.Option> =
+        WelfareSync(activity.applicationContext, prefs, "").cachedCatalog()?.map {
+            WelfareCatalog.Option(it.id, it.category, it.title, it.keyword?.take(3)?.takeIf(String::isNotBlank) ?: it.title.take(3))
+        } ?: WelfareCatalog.options
+
+    private fun categories() = catalog.map { it.category }.distinct()
+    private fun updateStatus() { status.text = "已选 ${selected.size}/${catalog.size}" }
+    private fun options() = catalog.filter { (category == null || it.category == category) && (!selectedOnly || it.id in selected) }
+    private fun note(id: Int) = notes[id].orEmpty()
+    private fun asStar(item: WelfareCatalog.Option) =
+        WelfareGraphView.Node(item.id, item.title, item.category, item.id in selected, note(item.id).isNotBlank(), item.keyword)
+    private fun stars() = options().map(::asStar)
+
+    private fun showSyncStatus() {
+        syncStatus.text = prefs.getString(WelfareSyncJobs.STATUS, null)
+            ?: "私有 mydiary · 编辑先保存在本机"
+    }
+
+    private fun synchronize(upload: Boolean) {
+        if (!WelfareSyncJobs.run(activity, upload, manual = true)) busyMessage()
+    }
+
+    private fun busyMessage() {
+        android.widget.Toast.makeText(activity, "正在同步，请稍后再改", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun openGitHub() {
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW,
+            android.net.Uri.parse("https://github.com/z2846852/mydiary/blob/master/data/mythink/welfare.json"))
+        runCatching { activity.startActivity(intent) }
     }
 
     private fun controls() {
@@ -126,14 +177,14 @@ internal class WelfareBoard(
             addButton(filters, button("大图", columns == 2) { resize(2) })
         }
         actions.addView(text(when (mode) {
-            Mode.STARS -> "拖动、双指缩放或点星。亮环＝已选，金点＝有备注；连线表示主题相近。"
+            Mode.STARS -> "全图看关键词，放大看详情。亮环＝已选，金点＝有备注。"
             Mode.GRID -> "双指缩放切换 2–6 列，点卡片写一句备注。"
             Mode.LIST -> "勾选只是「我喜欢」；备注可以写做了什么、花了多少。"
         }, 12f, muted).apply { setPadding(dp(3), dp(7), dp(3), dp(3)) })
     }
 
     private fun chooseCategory() {
-        val groups = listOf("全部分类") + WelfareCatalog.categories
+        val groups = listOf("全部分类") + categories()
         AlertDialog.Builder(activity).setTitle("福利分类").setSingleChoiceItems(
             groups.toTypedArray(), groups.indexOf(category ?: "全部分类")
         ) { picker, index ->
@@ -153,7 +204,7 @@ internal class WelfareBoard(
                 host.addView(text("这里还没有符合条件的已选项。", 15f, muted).apply { gravity = Gravity.CENTER },
                     LinearLayout.LayoutParams(-1, 0, 1f))
             } else {
-                graph = WelfareGraphView(activity, stars()) { id -> edit(id) }
+                graph = WelfareGraphView(activity, stars(), catalog.map(::asStar)) { id -> edit(id) }
                 host.addView(graph!!, LinearLayout.LayoutParams(-1, 0, 1f))
             }
             return
@@ -279,12 +330,16 @@ internal class WelfareBoard(
             }
             top.addView(mark, LinearLayout.LayoutParams(dp(46), dp(48)))
             mark.setOnCheckedChangeListener { _, checked ->
-                setSelected(id, checked)
+                if (!setSelected(id, checked)) {
+                    busyMessage()
+                    box.post { renderRows() }
+                    return@setOnCheckedChangeListener
+                }
                 if (selectedOnly) refreshContent()
                 else { updateStatus(); box.background = round(if (checked) Color.rgb(48, 40, 82) else panel, if (checked) lavender else line) }
             }
         }
-        val heading = if (compact && chosen) "✓ ${option.title}" else option.title
+        val heading = if (!compact) option.title else if (chosen) "✓ ${option.keyword}" else option.keyword
         top.addView(text(heading, if (compact) 11f else 15f).apply {
             maxLines = if (compact) 3 else 2
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -297,32 +352,56 @@ internal class WelfareBoard(
         return box
     }
 
-    private fun setSelected(id: Int, checked: Boolean) {
-        if (checked) selected.add(id) else selected.remove(id)
-        prefs.edit().putStringSet(selectionKey, selected.map(Int::toString).toSet()).apply()
+    private fun setSelected(id: Int, checked: Boolean): Boolean {
+        val next = if (checked) selected + id else selected - id
+        if (!WelfareSyncJobs.saveLocal(activity, next, notes)) return false
+        selected = next
+        return true
     }
 
     private fun edit(id: Int) {
-        val option = WelfareCatalog.options.firstOrNull { it.id == id } ?: return
+        if (WelfareSyncJobs.busy) { busyMessage(); return }
+        val option = catalog.firstOrNull { it.id == id } ?: return
         val form = column().apply { setPadding(dp(20), dp(5), dp(20), dp(8)) }
-        val check = CheckBox(activity).apply { text = "我想要"; isChecked = id in selected }
+        val initialPicked = id in selected
+        val initialNote = note(id)
+        val check = CheckBox(activity).apply { text = "我想要"; isChecked = initialPicked }
         form.addView(check)
         val entry = EditText(activity).apply {
             hint = "一句话记下做了什么、花了多少"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 2; maxLines = 5
             filters = arrayOf(android.text.InputFilter.LengthFilter(500))
-            setText(note(id))
+            setText(initialNote)
         }
         form.addView(entry)
-        AlertDialog.Builder(activity).setTitle(option.title).setView(form)
-            .setNegativeButton("取消", null).setPositiveButton("保存") { _, _ ->
-                val value = entry.text.toString().trim()
-                if (value.isBlank()) notes.remove(id.toString()) else notes.put(id.toString(), value)
-                if (check.isChecked) selected.add(id) else selected.remove(id)
-                prefs.edit().putString(notesKey, notes.toString())
-                    .putStringSet(selectionKey, selected.map(Int::toString).toSet()).apply()
-                refreshContent()
-            }.show()
+        val editor = AlertDialog.Builder(activity).setTitle(option.title).setView(form)
+            .setNegativeButton("取消", null).setPositiveButton("保存", null).create()
+        editor.show()
+        editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val value = entry.text.toString().trim()
+            if (note(id) != initialNote && value != initialNote && value != note(id)) {
+                entry.error = "GitHub 已更新这条备注。请先复制草稿，再重新打开核对。"
+                return@setOnClickListener
+            }
+            val nextNotes = when {
+                value == initialNote -> notes
+                value.isBlank() -> notes - id
+                else -> notes + (id to value)
+            }
+            val nextSelected = when {
+                check.isChecked == initialPicked -> selected
+                check.isChecked -> selected + id
+                else -> selected - id
+            }
+            if (!WelfareSyncJobs.saveLocal(activity, nextSelected, nextNotes)) {
+                busyMessage()
+                return@setOnClickListener
+            }
+            notes = nextNotes
+            selected = nextSelected
+            editor.dismiss()
+            refreshContent()
+        }
     }
 }
