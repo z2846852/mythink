@@ -44,6 +44,9 @@ internal class WelfareBoard(
     private lateinit var syncStatus: TextView
     private lateinit var actions: LinearLayout
     private var graph: WelfareGraphView? = null
+    private var starTitle: TextView? = null
+    private var starMeta: TextView? = null
+    private var starEdit: TextView? = null
     private var scroll: ScrollView? = null
     private var listContent: LinearLayout? = null
     private val syncObserver = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -177,7 +180,7 @@ internal class WelfareBoard(
             addButton(filters, button("大图", columns == 2) { resize(2) })
         }
         actions.addView(text(when (mode) {
-            Mode.STARS -> "全图看关键词，放大看详情。亮环＝已选，金点＝有备注。"
+            Mode.STARS -> "缩小看关键词，放大看标题。点一颗星看关联。"
             Mode.GRID -> "双指缩放切换 2–6 列，点卡片写一句备注。"
             Mode.LIST -> "勾选只是「我喜欢」；备注可以写做了什么、花了多少。"
         }, 12f, muted).apply { setPadding(dp(3), dp(7), dp(3), dp(3)) })
@@ -199,13 +202,16 @@ internal class WelfareBoard(
         controls()
         host.removeAllViews()
         graph = null; scroll = null; listContent = null
+        starTitle = null; starMeta = null; starEdit = null
         if (mode == Mode.STARS) {
             if (options().isEmpty()) {
                 host.addView(text("这里还没有符合条件的已选项。", 15f, muted).apply { gravity = Gravity.CENTER },
                     LinearLayout.LayoutParams(-1, 0, 1f))
             } else {
-                graph = WelfareGraphView(activity, stars(), catalog.map(::asStar)) { id -> edit(id) }
-                host.addView(graph!!, LinearLayout.LayoutParams(-1, 0, 1f))
+                val surface = WelfareGraphView(activity, stars(), catalog.map(::asStar)) { showStarFocus() }
+                graph = surface
+                host.addView(surface, LinearLayout.LayoutParams(-1, 0, 1f))
+                addStarInspector()
             }
             return
         }
@@ -221,11 +227,54 @@ internal class WelfareBoard(
         if (mode == Mode.STARS) {
             val current = graph
             if (current == null || options().isEmpty()) redraw()
-            else { controls(); current.updateNodes(stars()) }
+            else { controls(); current.updateNodes(stars()); showStarFocus() }
         } else {
             controls()
             renderRows()
         }
+    }
+
+    private fun addStarInspector() {
+        val inspector = row().apply {
+            setPadding(dp(12), dp(3), dp(7), dp(3))
+            background = round(panel)
+        }
+        host.addView(inspector, LinearLayout.LayoutParams(-1, dp(74)).apply {
+            setMargins(dp(12), dp(6), dp(12), dp(8))
+        })
+        val labels = column()
+        inspector.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+        starTitle = text("", 14f).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            labels.addView(this)
+        }
+        starMeta = text("", 11f, muted).apply {
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            labels.addView(this)
+        }
+        starEdit = button("编辑 ›", active = true) { graph?.focusedId?.let(::edit) }.apply {
+            inspector.addView(this, LinearLayout.LayoutParams(dp(68), -2).apply { marginStart = dp(6) })
+        }
+        showStarFocus()
+    }
+
+    private fun showStarFocus() {
+        val surface = graph ?: return
+        val item = surface.focusedId?.let { id -> catalog.firstOrNull { it.id == id } }
+        starTitle?.text = item?.title ?: "点一颗星，看看它和什么有关"
+        starMeta?.text = if (item == null) "亮环：已选 · 金点：有备注" else {
+            val count = surface.relationCount()
+            listOfNotNull(
+                item.category,
+                if (count > 0) "当前关联 $count 项" else "当前无关联",
+                if (item.id in selected) "已选" else null,
+                if (note(item.id).isNotBlank()) "有备注" else null
+            ).joinToString(" · ")
+        }
+        starEdit?.visibility = if (item == null) View.INVISIBLE else View.VISIBLE
     }
 
     private fun resize(value: Int) {

@@ -21,7 +21,7 @@ internal class WelfareGraphView(
     context: Context,
     nodes: List<Node>,
     catalog: List<Node>,
-    private val onNodeClick: (Int) -> Unit
+    private val onFocusChanged: (Int?) -> Unit
 ) : View(context) {
     data class Node(val id: Int, val title: String, val category: String, val selected: Boolean, val hasNote: Boolean, val keyword: String)
     private data class Star(val id: Int, val position: PointF, val color: Int, val group: Int)
@@ -30,7 +30,7 @@ internal class WelfareGraphView(
 
     private val density = resources.displayMetrics.density
     private val worldWidth = 1000f
-    private val worldHeight = 1360f
+    private val worldHeight = maxOf(1360f, ((catalog.map { it.category }.distinct().size + 1) / 2) * 267f + 25f)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val titleFace = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     private val normalFace = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
@@ -40,13 +40,14 @@ internal class WelfareGraphView(
     private val starsById = clusters.flatMap { it.members }.associateBy { it.id }
     private var visibleStars = starsById.values.filter { it.id in dataById }
     private var visibleClusters = clusters.filter { cluster -> cluster.members.any { it.id in dataById } }
-    private var localEdges = visibleClusters.flatMap { group -> spanningEdges(group.members.filter { it.id in dataById }) }
+    private var activeRelations = emptyList<Pair<Star, Boolean>>()
     private var scale = 1f
     private var baseScale = 1f
     private var offsetX = 0f
     private var offsetY = 0f
     private var hadMultiplePointers = false
-    private var focusNode: Int? = null
+    var focusedId: Int? = null
+        private set
     private var sky: LinearGradient? = null
 
     // Connect concrete pairs with shared activities; same-category lines are drawn separately.
@@ -65,7 +66,7 @@ internal class WelfareGraphView(
     }
 
     init {
-        contentDescription = "福利星图，双指缩放，拖动平移。需要使用读屏逐项勾选时，请切到列表。"
+        contentDescription = "福利星图，双指缩放，拖动平移；点一颗星显示关联。需要使用读屏逐项勾选时，请切到列表。"
         isClickable = true
     }
 
@@ -77,27 +78,21 @@ internal class WelfareGraphView(
         if (filterChanged) {
             visibleStars = starsById.values.filter { it.id in next }
             visibleClusters = clusters.filter { cluster -> cluster.members.any { it.id in next } }
-            localEdges = visibleClusters.flatMap { group -> spanningEdges(group.members.filter { it.id in next }) }
-            if (focusNode?.let { it !in next } == true) focusNode = null
+            if (focusedId?.let { it !in next } == true) focus(null)
+            else updateRelations()
         }
         invalidate()
     }
 
     private fun place(nodes: List<Node>): List<Cluster> {
         return nodes.sortedBy { it.id }.groupBy { it.category }.entries.mapIndexed { index, (category, items) ->
-            // Label-first layout: five columns in each constellation, with room for every keyword.
-            val column = index % 2
-            val row = index / 2
-            val x = 250f + column * 500f
-            val y = 143f + row * 267f
+            // Freeze the positions from the complete catalog, never from a filter or a selection.
+            val (x, y) = WelfareGraphLayout.center(index)
             val center = PointF(x, y)
             val color = palette[index % palette.size]
             val members = items.mapIndexed { i, node ->
-                val lane = i / 5
-                val slot = i % 5
-                val dx = (slot - 2) * 94f + if (lane == 0) -6f else 6f
-                val dy = (lane - .5f) * 92f + ((slot + index) % 3 - 1) * 6f
-                Star(node.id, PointF(center.x + dx, center.y + dy), color, index)
+                val (px, py) = WelfareGraphLayout.position(index, i, items.size)
+                Star(node.id, PointF(px, py), color, index)
             }
             val glow = RadialGradient(x, y, 175f, intArrayOf(
                 alpha(color, 44), alpha(color, 20), alpha(color, 0)
@@ -106,33 +101,23 @@ internal class WelfareGraphView(
         }
     }
 
-    // Keep each group connected without turning all 100 stars into a hairball.
-    private fun spanningEdges(members: List<Star>): List<Pair<Star, Star>> {
-        if (members.isEmpty()) return emptyList()
-        val rest = members.drop(1).toMutableList()
-        val connected = mutableListOf(members.first())
-        val edges = mutableListOf<Pair<Star, Star>>()
-        while (rest.isNotEmpty()) {
-            var bestDistance = Float.MAX_VALUE
-            var bestIndex = 0
-            var bestFrom = connected.first()
-            connected.forEach { from ->
-                rest.forEachIndexed { index, to ->
-                    val dx = from.position.x - to.position.x
-                    val dy = from.position.y - to.position.y
-                    val squared = dx * dx + dy * dy
-                    if (squared < bestDistance) {
-                        bestDistance = squared
-                        bestIndex = index
-                        bestFrom = from
-                    }
-                }
-            }
-            val target = rest.removeAt(bestIndex)
-            edges.add(bestFrom to target)
-            connected.add(target)
+    private fun focus(id: Int?) {
+        if (focusedId == id) return
+        focusedId = id
+        updateRelations()
+        invalidate()
+        onFocusChanged(id)
+    }
+
+    fun relationCount(): Int = activeRelations.size
+
+    private fun updateRelations() {
+        val visible = visibleStars.map {
+            WelfareGraphLayout.Star(it.id, it.group, WelfareGraphLayout.Point(it.position.x, it.position.y))
         }
-        return edges
+        activeRelations = WelfareGraphLayout.relations(focusedId, visible, bridges).mapNotNull { relation ->
+            starsById[relation.id]?.let { it to relation.crossCategory }
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -183,17 +168,12 @@ internal class WelfareGraphView(
             canvas.drawCircle(x, y, 175f, paint)
             paint.shader = null
         }
-        bridges.forEach { (a, b) ->
-            if (a !in dataById || b !in dataById) return@forEach
-            val from = starsById[a] ?: return@forEach
-            val to = starsById[b] ?: return@forEach
-            line(canvas, from, to, shared = true)
-        }
-        localEdges.forEach { (from, to) -> line(canvas, from, to, shared = false) }
+        val focused = focusedId?.let(starsById::get)
+        if (focused != null) activeRelations.forEach { (neighbor, shared) -> line(canvas, focused, neighbor, shared) }
         visibleStars.forEach { star ->
             val node = dataById[star.id] ?: return@forEach
             val p = star.position
-            val highlighted = node.selected || star.id == focusNode
+            val highlighted = node.selected || star.id == focusedId
             val r = if (highlighted) 11.5f else 7.5f + (star.id % 3)
             if (highlighted) {
                 circle(canvas, p.x, p.y, r + 13f, alpha(star.color, 32))
@@ -207,12 +187,12 @@ internal class WelfareGraphView(
         }
         val zoom = scale / baseScale
         visibleClusters.forEach { cluster ->
-            caption(canvas, cluster.name, cluster.center.x, cluster.center.y - 91f, 28f, cluster.color, true)
+            caption(canvas, cluster.name, cluster.center.x, cluster.center.y - 103f, 28f, cluster.color, true)
         }
-        val labelSize = if (zoom < 1.5f) 25f else (14f * density / scale).coerceIn(14f, 27f)
+        val labelSize = labelSize(zoom)
         visibleStars.forEach { star ->
             val node = dataById[star.id] ?: return@forEach
-            val active = node.selected || star.id == focusNode
+            val active = node.selected || star.id == focusedId
             val tint = if (active) star.color else soften(star.color)
             val showDetail = zoom >= 2.35f
             val rows = if (showDetail) labelRows(node.title, node.keyword, labelSize) else listOf(node.keyword)
@@ -229,24 +209,37 @@ internal class WelfareGraphView(
         return Color.rgb(lift(Color.red(color)), lift(Color.green(color)), lift(Color.blue(color)))
     }
 
+    private fun labelSize(zoom: Float) =
+        if (zoom < 1.5f) 26f else (14f * density / scale).coerceIn(12f, 26f)
+
     private fun labelRows(title: String, fallback: String, size: Float): List<String> {
-        paint.typeface = normalFace
+        paint.typeface = titleFace
         paint.textSize = size
-        val maxWidth = 87f
-        if (paint.measureText(title) <= maxWidth) return listOf(title)
-        val split = paint.breakText(title, true, maxWidth, null)
-        if (split !in 1 until title.length) return listOf(fallback)
-        val last = title.substring(split)
-        return if (paint.measureText(last) <= maxWidth) listOf(title.substring(0, split), last)
-            else listOf(fallback)
+        var remaining = title
+        val lines = mutableListOf<String>()
+        val maxWidth = 85f
+        repeat(3) { line ->
+            if (remaining.isEmpty()) return lines
+            if (paint.measureText(remaining) <= maxWidth) return lines + remaining
+            val suffix = if (line == 2) "…" else ""
+            var take = paint.breakText(remaining, true, maxWidth - paint.measureText(suffix), null)
+            if (take in 1 until remaining.length && remaining[take - 1].isHighSurrogate()) take--
+            if (take <= 0) return if (lines.isEmpty()) listOf(fallback) else lines
+            lines.add(remaining.take(take) + suffix)
+            remaining = remaining.drop(take).trimStart()
+        }
+        return lines
     }
 
     private fun line(canvas: Canvas, from: Star, to: Star, shared: Boolean) {
-        val active = focusNode == from.id || focusNode == to.id
-        paint.color = alpha(from.color, if (active) 205 else if (shared) 24 else 78)
+        paint.shader = LinearGradient(from.position.x, from.position.y, to.position.x, to.position.y,
+            alpha(from.color, if (shared) 224 else 176), alpha(to.color, if (shared) 196 else 140),
+            Shader.TileMode.CLAMP)
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = if (active) 3.5f else if (shared) 1.8f else 2.5f
+        paint.strokeWidth = if (shared) 3.6f else 2.6f
+        paint.alpha = 255
         canvas.drawLine(from.position.x, from.position.y, to.position.x, to.position.y, paint)
+        paint.shader = null
     }
 
     private fun caption(canvas: Canvas, title: String, x: Float, baseline: Float, size: Float, color: Int, bold: Boolean) {
@@ -302,15 +295,31 @@ internal class WelfareGraphView(
         }
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (hadMultiplePointers) return false
-            val nearest = visibleStars.minByOrNull { star ->
-                hypot(star.position.x * scale + offsetX - e.x, star.position.y * scale + offsetY - e.y)
-            } ?: return false
-            val distance = hypot(nearest.position.x * scale + offsetX - e.x, nearest.position.y * scale + offsetY - e.y)
-            if (distance > maxOf(19f * density, 14f * scale)) return false
-            focusNode = nearest.id
-            invalidate()
+            val worldX = (e.x - offsetX) / scale
+            val worldY = (e.y - offsetY) / scale
+            val hitRadius = maxOf(17f * density / scale, 16f)
+            val zoom = scale / baseScale
+            val font = labelSize(zoom)
+            val nearest = visibleStars.asSequence().mapNotNull { star ->
+                val x = worldX - star.position.x
+                val y = worldY - star.position.y
+                val dot = hypot(x, y)
+                val node = dataById.getValue(star.id)
+                val labelLines = if (zoom >= 2.35f) labelRows(node.title, node.keyword, font) else listOf(node.keyword)
+                paint.typeface = titleFace
+                paint.textSize = font
+                val halfWidth = labelLines.maxOf { paint.measureText(it) } / 2f + 8f
+                val labelHit = kotlin.math.abs(x) <= halfWidth && y in 14f..(20f + font * labelLines.size)
+                val score = when {
+                    dot <= 15f -> dot
+                    labelHit -> 16f + kotlin.math.abs(x) * .1f
+                    dot <= hitRadius -> 26f + dot
+                    else -> return@mapNotNull null
+                }
+                star to score
+            }.minByOrNull { it.second }?.first
+            focus(nearest?.id?.takeUnless { it == focusedId })
             performClick()
-            onNodeClick(nearest.id)
             return true
         }
         override fun onDoubleTap(e: MotionEvent): Boolean {
