@@ -160,7 +160,7 @@ internal class WelfareBoard(
         }
         val surface = ZoomScroll()
         val content = column().apply { setPadding(dp(10), dp(2), dp(10), dp(16)) }
-        surface.addView(content, ScrollView.LayoutParams(-1, -2))
+        surface.addView(content, android.widget.FrameLayout.LayoutParams(-1, -2))
         host.addView(surface, LinearLayout.LayoutParams(-1, 0, 1f))
         scroll = surface; listContent = content
         renderRows()
