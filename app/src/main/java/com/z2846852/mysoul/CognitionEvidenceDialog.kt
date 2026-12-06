@@ -2,8 +2,6 @@ package com.z2846852.mysoul
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Intent
-import android.net.Uri
 import android.util.AtomicFile
 import android.widget.Button
 import android.widget.LinearLayout
@@ -96,10 +94,8 @@ internal object CognitionEvidenceDialog {
                 val e=d.evidence.getValue(id)
                 panel.text(e.observation)
                 panel.text("${e.book} · ${kind(e)}\n记录标记：${e.recorded?:"未标"} · 叙述时段：${e.event?:"未标"}")
-                panel.action("查看原文 · ${e.lineStart}–${e.lineEnd} 行"){
-                    val url="https://github.com/"+CognitionRun.REPO+"/blob/"+e.revision+"/"+Uri.encode(e.book)+"#L"+e.lineStart+"-L"+e.lineEnd
-                    runCatching{activity.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}
-                        .onFailure{android.widget.Toast.makeText(activity,"无法打开浏览器",android.widget.Toast.LENGTH_SHORT).show()}
+                panel.action("在日记中查看 · ${e.lineStart}–${e.lineEnd} 行"){
+                    (activity as? MainActivity)?.openCognitionDiary(e.book,e.revision,e.lineStart,e.lineEnd)
                 }
             }
         }
