@@ -1660,6 +1660,10 @@ class MainActivity:Activity() {
             CognitionEvidenceDialog.open(this,token,executor)
         }
         welfarePanel()
+        actionCard(body,"研究资料总览","有效记录 · 批量归类 · 删除与 MD 预览",colors.purple){
+            val catalog=WelfareSync(this,prefs,"").cachedCatalog()?.map{WelfareCatalog.Option(it.id,it.category,it.title,it.keyword?:it.title.take(3))}?:WelfareCatalog.options
+            ResearchOverview.open(this,prefs,catalog){ }
+        }
         actionCard(body,"现实反馈 · 实验记录","从福利星球记录假设、投入和真实反馈；按时间查看",colors.green){
             timelineKind="实验";timelineScope="全部日期";timelinePage=0;show(0)
         }

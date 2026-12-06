@@ -104,7 +104,7 @@ internal class WelfareBoard(
         addButton(syncRow, button("拉取") { synchronize(upload = false) })
         addButton(syncRow, button("上传") { synchronize(upload = true) })
         addButton(syncRow, button("历史星图") { openHistory() })
-        addButton(syncRow, button("GitHub") { openGitHub() })
+        addButton(syncRow, button("资料总览") { openResearch() })
         syncStatus = text("", 11f, muted).apply { setPadding(dp(3), dp(4), dp(3), 0) }
         header.addView(syncStatus)
         host = column()
@@ -182,7 +182,7 @@ internal class WelfareBoard(
             addButton(filters, button("大图", columns == 2) { resize(2) })
         }
         actions.addView(text(when (mode) {
-            Mode.STARS -> "单击看关联 · 双击点亮/熄灭 · 双指缩放"
+            Mode.STARS -> "单击看关联 · 双击选状态 · 双指缩放"
             Mode.GRID -> "双指缩放切换 2–6 列，点卡片写一句备注。"
             Mode.LIST -> "勾选表示点亮；点击项目可记录实验和反馈。"
         }, 12f, muted).apply { setPadding(dp(3), dp(7), dp(3), dp(3)) })
@@ -461,10 +461,38 @@ internal class WelfareBoard(
         return box
     }
 
+    private fun openResearch() {
+        ResearchOverview.open(activity,prefs,catalog){refreshContent()}
+    }
+
     private fun toggleStar(id: Int) {
-        if (!setSelected(id, id !in selected)) { busyMessage(); return }
-        graph?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-        refreshContent()
+        val option=catalog.firstOrNull{it.id==id}?:return
+        val key=ResearchRecords.Key(id,option.title,option.category)
+        val policy=runCatching{ResearchRecords.policies(prefs)[key]?:ResearchRecords.Policy()}.getOrElse{
+            android.widget.Toast.makeText(activity,"研究资料读取失败",0).show();return
+        }
+        val state=policy.state?:if(id in selected)ResearchRecords.State.EXPERIENCED else ResearchRecords.State.UNEXPLORED
+        val choices=ResearchRecords.State.values()
+        val form=column()
+        val scope=CheckBox(activity).apply{text="纳入长期 AI 研究（同项目继承）";isChecked=policy.scope==ResearchRecords.Scope.RESEARCH}
+        form.addView(scope)
+        val group=android.widget.RadioGroup(activity)
+        form.addView(group)
+        choices.forEachIndexed{index,s->group.addView(android.widget.RadioButton(activity).apply{
+            this.id=index+1000;text=s.label;isChecked=s==state
+        })}
+        val d=AlertDialog.Builder(activity).setTitle(option.title).setView(form).setNegativeButton("取消",null).create()
+        fun save(s:ResearchRecords.State){
+            if(WelfareSyncJobs.busy){busyMessage();return}
+            val target=if(scope.isChecked)ResearchRecords.Scope.RESEARCH else ResearchRecords.Scope.MISC
+            runCatching{ResearchRecords.save(prefs,mapOf(key to policy.copy(state=s,scope=target)))}
+                .onSuccess{setSelected(id,s.lit);d.dismiss();refreshContent()}
+                .onFailure{android.widget.Toast.makeText(activity,"保存失败："+it.message,1).show()}
+        }
+        group.check(choices.indexOf(state)+1000)
+        d.setButton(AlertDialog.BUTTON_POSITIVE,"保存"){_,_->save(choices[(group.checkedRadioButtonId-1000).coerceIn(0,choices.lastIndex)])}
+        group.setOnCheckedChangeListener{_,checked->if(checked in 1000..1000+choices.lastIndex)save(choices[checked-1000])}
+        d.show()
     }
 
     private fun setSelected(id: Int, checked: Boolean): Boolean {
@@ -490,6 +518,7 @@ internal class WelfareBoard(
             setText(initialNote)
         }
         form.addView(entry)
+        form.addView(button("选择状态 / 研究范围") { toggleStar(id) })
         form.addView(button("记录实验 / 查看反馈") { ExperimentDialog.open(activity, option) })
         val editor = AlertDialog.Builder(activity).setTitle(option.title).setView(form)
             .setNegativeButton("取消", null).setPositiveButton("保存", null).create()
