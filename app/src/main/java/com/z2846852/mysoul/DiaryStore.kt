@@ -26,7 +26,7 @@ internal class DiaryStore(context:Context) {
     }
     data class Trash(val id:String,val book:String,val volume:String,val title:String,val block:String,val wholeVolume:Boolean,val time:Long)
     data class Snapshot(val id:String,val book:String,val time:Long,val reason:String,val draft:String)
-    private data class State(val books:List<Book>,val trash:List<Trash>)
+    private data class State(val books:List<Book>,val trash:List<Trash>,val jots:List<DiaryJot> = emptyList())
     private fun bookJson(b:Book)=JSONObject().put("name",b.name).put("sha",b.sha).put("baseline",b.baseline).put("draft",b.draft)
     private fun parseBook(j:JSONObject,name:String=j.getString("name"))=Book(name,j.getString("sha"),j.getString("baseline"),j.getString("draft"))
     private fun trashJson(t:Trash)=JSONObject().put("id",t.id).put("book",t.book).put("volume",t.volume).put("title",t.title).put("block",t.block).put("wholeVolume",t.wholeVolume).put("time",t.time)
@@ -43,7 +43,9 @@ internal class DiaryStore(context:Context) {
     private fun loadDisk():State{
         if(exists(state)){
             val j=readJson(state);val b=j.getJSONArray("books");val t=j.getJSONArray("trash")
-            return State((0 until b.length()).map{parseBook(b.getJSONObject(it))},(0 until t.length()).map{parseTrash(t.getJSONObject(it))})
+            val n=j.optJSONArray("jots")?:JSONArray()
+            return State((0 until b.length()).map{parseBook(b.getJSONObject(it))},(0 until t.length()).map{parseTrash(t.getJSONObject(it))},
+                (0 until n.length()).map{DiaryJot.fromJson(n.getJSONObject(it))})
         }
         val books=DiaryFormat.books.mapNotNull{name->
             val f=AtomicFile(File(root,name+".json"))
@@ -54,11 +56,34 @@ internal class DiaryStore(context:Context) {
     private fun save(s:State){
         val b=JSONArray();s.books.forEach{b.put(bookJson(it))}
         val t=JSONArray();s.trash.forEach{t.put(trashJson(it))}
-        put(state,JSONObject().put("books",b).put("trash",t))
+        val n=JSONArray();s.jots.forEach{n.put(it.json())}
+        put(state,JSONObject().put("books",b).put("trash",t).put("jots",n))
         cached=s
     }
     @Synchronized fun read(name:String):Book?{require(name in DiaryFormat.books);return load().books.firstOrNull{it.name==name}}
     @Synchronized fun books()=load().books
+    @Synchronized fun jots()=load().jots.sortedByDescending{it.created}
+    @Synchronized fun addJot(date:java.time.LocalDate,text:String){
+        require(text.isNotBlank()&&text.length<=DiaryJot.MAX_CHARS){"请填入 1 到 20,000 字"}
+        val s=load()
+        val jot=DiaryJot(java.util.UUID.randomUUID().toString(),date,System.currentTimeMillis(),text)
+        save(s.copy(jots=s.jots+jot))
+    }
+    /** Preserve the note and update every target book plus the inbox receipt in one state write. */
+    @Synchronized fun fileJot(id:String,suggestion:String){
+        val s=load()
+        val jot=s.jots.firstOrNull{it.id==id}?:error("找不到这条碎碎念")
+        check(!jot.filed){"这条已经归档"}
+        val parts=DiaryJotPlan.parse(jot.text,suggestion)
+        val changed=parts.groupBy{it.book}.mapValues{(name,group)->
+            val old=s.books.firstOrNull{it.name==name}?:error(name+"尚未下载，请先同步")
+            val next=DiaryJotPlan.append(old.draft,jot.date,group)
+            old.copy(draft=next)
+        }
+        changed.keys.forEach{name->checkpoint(s.books.first{it.name==name},"碎碎念归档")}
+        save(s.copy(books=s.books.map{changed[it.name]?:it},
+            jots=s.jots.map{if(it.id==id)it.copy(filed=true)else it}))
+    }
     @Synchronized fun trash()=load().trash.sortedByDescending{it.time}
     @Synchronized fun snapshots(name:String):List<Snapshot>{
         require(name in DiaryFormat.books)
