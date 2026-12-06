@@ -1623,6 +1623,9 @@ class MainActivity:Activity() {
     }
 
     private fun brain(){
+        actionCard(body,"认知 V2 · 证据模型","看结论、支持证据和反例；原星图仍可打开",colors.purple){
+            CognitionEvidenceDialog.open(this,token,executor)
+        }
         actionCard(body,"认知星图", "跨时期看三本日记 · 点星看关联和出处", colors.purple){
             CognitionGraphDialog.open(this,token,executor)
         }

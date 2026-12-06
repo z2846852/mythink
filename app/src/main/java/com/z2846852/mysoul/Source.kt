@@ -97,6 +97,7 @@ class Source(private val context:Context,private val token:String) {
     }
     internal fun cognitionDocument():String = readCognitionFile(CognitionRun.PATH)
     internal fun cognitionGraphDocument():String = readCognitionFile(CognitionGraphDocument.PATH)
+    internal fun cognitionEvidenceDocument():String = readCognitionFile(CognitionEvidenceDocument.PATH)
     private fun readCognitionFile(path:String):String{
         require(token.isNotBlank()){"缺少 GitHub PAT"}
         val c=client(CognitionRun.REPO)

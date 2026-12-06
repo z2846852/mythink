@@ -1,0 +1,127 @@
+package com.z2846852.mysoul
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.util.AtomicFile
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.io.File
+import java.util.concurrent.Executor
+
+internal object CognitionEvidenceDialog {
+    private fun status(s:String):String = when(s){
+        "supported_pattern_not_causal"->"有迹象 · 不推断因果"
+        "hypothesis","tentative"->"待确认"
+        else->"未定"
+    }
+    private fun kind(e:CognitionEvidence):String{
+        if(e.book=="梦.txt")return "梦境内容 · 非现实证据"
+        return when(e.kind){"retrospective"->"事后回看";"intention"->"计划或愿望 · 不等于已行动";"self_report"->"日记自述";else->"原文记录"}
+    }
+    private class Panel(private val activity:Activity){
+        private fun dp(value:Int)= (value*activity.resources.displayMetrics.density+0.5f).toInt()
+        private val list=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(8),dp(18),dp(12))}
+        val view=ScrollView(activity).apply{addView(list)}
+        fun clear(){list.removeAllViews();view.scrollTo(0,0)}
+        fun text(value:String,title:Boolean=false){
+            list.addView(TextView(activity).apply{
+                text=value;textSize=if(title)18f else 15f
+                if(title)setTypeface(typeface,android.graphics.Typeface.BOLD)
+                setPadding(0,dp(if(title)12 else 4),0,dp(4))
+            })
+        }
+        fun action(value:String,run:()->Unit){
+            list.addView(Button(activity).apply{text=value;isAllCaps=false;setOnClickListener{run()}})
+        }
+    }
+    fun open(activity:Activity,token:String,executor:Executor){
+        val panel=Panel(activity)
+        val dialog=AlertDialog.Builder(activity).setTitle("认知 V2 · 证据模型").setView(panel.view)
+            .setPositiveButton("关闭",null).setNeutralButton("刷新",null).create()
+        val cache=AtomicFile(File(activity.noBackupFilesDir,"cognition-evidence-v2.json"))
+        var data:CognitionEvidenceDocument?=null
+        var busy=false
+        fun render(message:String=""){
+            panel.clear()
+            if(message.isNotBlank())panel.text(message)
+            val d=data?:return
+            panel.text("${d.models.size} 个模型 · ${d.evidence.size} 条可追溯证据")
+            if(d.coverage.isNotBlank())panel.text(d.coverage)
+            if(d.remaining.isNotBlank())panel.text("尚未覆盖：${d.remaining}")
+            d.models.forEach{m->panel.action("${m.title}\n${status(m.status)}"){openModel(activity,d,m)}}
+        }
+        fun reload(remote:Boolean){
+            if(busy)return
+            if(remote&&token.isBlank()){render("请先配置 GitHub PAT。未改动原星图。");return}
+            busy=true
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled=false
+            if(remote)render("正在从私有 My Diary 读取…")
+            executor.execute{
+                val result=runCatching{
+                    val raw=if(remote)Source(activity.applicationContext,token).cognitionEvidenceDocument()
+                        else String(cache.readFully(),Charsets.UTF_8)
+                    val parsed=CognitionEvidenceDocument.parse(raw)
+                    if(remote){
+                        val output=cache.startWrite()
+                        try{output.write(raw.toByteArray(Charsets.UTF_8));cache.finishWrite(output)}
+                        catch(e:Exception){cache.failWrite(output);throw e}
+                    }
+                    parsed
+                }
+                activity.runOnUiThread{
+                    if(!dialog.isShowing||activity.isDestroyed||activity.isFinishing)return@runOnUiThread
+                    busy=false
+                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled=true
+                    result.getOrNull()?.let{data=it}
+                    if(!remote&&data==null&&token.isNotBlank())reload(true)
+                    else render(if(data==null||remote&&result.isFailure)
+                        "暂未读到可用的 V2 数据。可刷新，原有星图不受影响。" else "")
+                }
+            }
+        }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{reload(true)}
+        render("正在读取本机缓存…")
+        reload(false)
+    }
+    private fun openModel(activity:Activity,d:CognitionEvidenceDocument,m:CognitionEvidenceModel){
+        val panel=Panel(activity)
+        fun evidence(ids:List<String>){
+            ids.distinct().forEach{id->
+                val e=d.evidence.getValue(id)
+                panel.text(e.observation)
+                panel.text("${e.book} · ${kind(e)}\n记录标记：${e.recorded?:"未标"} · 叙述时段：${e.event?:"未标"}")
+                panel.action("查看原文 · ${e.lineStart}–${e.lineEnd} 行"){
+                    val url="https://github.com/"+CognitionRun.REPO+"/blob/"+e.revision+"/"+Uri.encode(e.book)+"#L"+e.lineStart+"-L"+e.lineEnd
+                    runCatching{activity.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}
+                        .onFailure{android.widget.Toast.makeText(activity,"无法打开浏览器",android.widget.Toast.LENGTH_SHORT).show()}
+                }
+            }
+        }
+        panel.text(status(m.status),true)
+        m.observations.forEach{panel.text(it)}
+        panel.text("支持证据",true)
+        if(m.support.isEmpty())panel.text("尚未归入支持证据。") else evidence(m.support)
+        panel.text("反例与限制",true)
+        if(m.counterevidence.isEmpty())panel.text("暂未收录反例，不代表没有反例。") else evidence(m.counterevidence)
+        if(m.evolution.isNotEmpty()){
+            panel.text("变化线索",true)
+            m.evolution.forEach{change->
+                panel.text(change.event,true);panel.text(change.claim)
+                evidence(change.evidence)
+            }
+        }
+        if(m.hypotheses.isNotEmpty()){
+            panel.text("待确认",true)
+            m.hypotheses.forEach{h->
+                panel.text(h.claim)
+                if(h.test.isNotBlank())panel.text("怎么验证：${h.test}")
+            }
+        }
+        AlertDialog.Builder(activity).setTitle(m.title).setView(panel.view).setPositiveButton("返回",null).show()
+    }
+}
