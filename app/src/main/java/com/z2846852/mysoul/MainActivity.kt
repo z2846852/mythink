@@ -195,11 +195,29 @@ class MainActivity:Activity() {
     private var timelineKind="全部"
     private var timelinePage=0
 
+    private fun openThisDayReplay(){
+        val gallery=DiaryPhotoGallery(this,prefs,diaryExecutor)
+        ThisDayReplay.open(this,diaryExecutor,diaryStore,gallery,
+            requestPhotos={refresh->
+                photoPermissionAction=refresh
+                requestPermissions(gallery.permissions(),6181)
+            },
+            openDiary={entry->
+                val book=runCatching{diaryStore.read(entry.book)}.getOrNull()
+                if(book==null||diaryRunning||diaryFlush!=null||
+                    entry.section !in DiaryFormat.parse(book.draft).sections){
+                    toast("日记已变化，请重新打开回放")
+                }else editDiary(book,entry.section,startEditing=false,returnScreen=0)
+            },
+            openPhotos={date->diaryPhotos(date.toString()){ }})
+    }
+
     private fun home(){
         val g=generation
         val today=java.time.LocalDate.now()
         val version=packageManager.getPackageInfo(packageName,0).versionName?:"?"
         val kindNames=listOf("全部","日记","认知","实验","财务","照片关联")
+        actionCard(body,"那年今日","播放往年同一天的日记片段与照片",colors.purple){openThisDayReplay()}
         val scopes=mutableListOf("全部日期","那年今日","无日期")
         val filters=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         body.addView(filters)

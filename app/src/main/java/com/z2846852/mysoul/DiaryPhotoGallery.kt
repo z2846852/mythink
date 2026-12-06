@@ -52,8 +52,10 @@ internal class DiaryPhotoGallery(private val activity:Activity,private val prefs
         }?:error("相册不可读取")
         return result.sortedBy{it.time}
     }
+    fun memories(day:LocalDate):List<Photo> = query(day,0).filter{!it.fallback}.take(3)
+
     @Suppress("DEPRECATION")
-    private fun thumbnail(uri:Uri,size:Int):Bitmap?{
+    internal fun thumbnail(uri:Uri,size:Int):Bitmap?{
         return if(Build.VERSION.SDK_INT>=29)activity.contentResolver.loadThumbnail(uri,Size(size,size),null)
         else MediaStore.Images.Thumbnails.getThumbnail(activity.contentResolver,ContentUris.parseId(uri),
             MediaStore.Images.Thumbnails.MINI_KIND,null)
