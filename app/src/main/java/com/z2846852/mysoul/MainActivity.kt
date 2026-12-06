@@ -1623,6 +1623,9 @@ class MainActivity:Activity() {
     }
 
     private fun brain(){
+        actionCard(body,"认知星图", "跨时期看三本日记 · 点星看关联和出处", colors.purple){
+            CognitionGraphDialog.open(this,token,executor)
+        }
         welfarePanel()
         val cached=runCatching{CognitionRun.parse(String(cognitionFile.readFully(),Charsets.UTF_8))}.getOrNull()
         val overview=LinearLayout(this).apply{

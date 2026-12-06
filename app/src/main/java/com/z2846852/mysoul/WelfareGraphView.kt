@@ -21,6 +21,7 @@ internal class WelfareGraphView(
     context: Context,
     nodes: List<Node>,
     catalog: List<Node>,
+    private val explicitRelations: List<Pair<Int, Int>>? = null,
     private val onFocusChanged: (Int?) -> Unit
 ) : View(context) {
     data class Node(val id: Int, val title: String, val category: String, val selected: Boolean, val hasNote: Boolean, val keyword: String)
@@ -30,7 +31,7 @@ internal class WelfareGraphView(
 
     private val density = resources.displayMetrics.density
     private val worldWidth = 1000f
-    private val worldHeight = maxOf(1360f, ((catalog.map { it.category }.distinct().size + 1) / 2) * 267f + 25f)
+    private val worldHeight = maxOf(if(explicitRelations==null)1360f else 390f, ((catalog.map { it.category }.distinct().size + 1) / 2) * 267f + 25f)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val titleFace = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     private val normalFace = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
@@ -109,11 +110,22 @@ internal class WelfareGraphView(
         onFocusChanged(id)
     }
 
+    fun selectNode(id:Int?) { if (id == null || id in dataById) focus(id) }
+
     fun relationCount(): Int = activeRelations.size
 
     private fun updateRelations() {
         val visible = visibleStars.map {
             WelfareGraphLayout.Star(it.id, it.group, WelfareGraphLayout.Point(it.position.x, it.position.y))
+        }
+        if (explicitRelations != null) {
+            val picked = focusedId
+            val visibleIds = dataById.keys
+            activeRelations = explicitRelations.mapNotNull { (from, to) ->
+                val next = when (picked) { from -> to; to -> from; else -> null }
+                if (next == null || next !in visibleIds) null else starsById[next]?.let { it to true }
+            }.distinctBy { it.first.id }
+            return
         }
         activeRelations = WelfareGraphLayout.relations(focusedId, visible, bridges).mapNotNull { relation ->
             starsById[relation.id]?.let { it to relation.crossCategory }

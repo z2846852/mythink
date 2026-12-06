@@ -95,11 +95,13 @@ class Source(private val context:Context,private val token:String) {
         }
         throw failure
     }
-    internal fun cognitionDocument():String{
+    internal fun cognitionDocument():String = readCognitionFile(CognitionRun.PATH)
+    internal fun cognitionGraphDocument():String = readCognitionFile(CognitionGraphDocument.PATH)
+    private fun readCognitionFile(path:String):String{
         require(token.isNotBlank()){"缺少 GitHub PAT"}
         val c=client(CognitionRun.REPO)
         val branch=CognitionRun.privateBranch(c.repositoryInfo(token))
-        val f=c.getJson("/contents/"+CognitionRun.PATH+"?ref="+enc(branch),token,1_000_000)
+        val f=c.getJson("/contents/"+path+"?ref="+enc(branch),token,1_000_000)
         require(f.optString("encoding")=="base64"&&f.optString("type")=="file"&&
             !f.has("submodule_git_url")&&!f.has("target")){"问卷文件格式无效"}
         return String(android.util.Base64.decode(f.getString("content"),android.util.Base64.DEFAULT),Charsets.UTF_8)
