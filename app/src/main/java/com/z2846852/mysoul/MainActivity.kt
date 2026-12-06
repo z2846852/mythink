@@ -151,13 +151,20 @@ class MainActivity:Activity() {
         }else{
             val heading=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
             label(heading,if(n==4)"同步" else tabs[n],27f)
-            label(heading,if(n==4)"个人记录同步" else "MY SOUL / "+listOf("","","DIARY","BRAIN","","FINANCE")[n],11f)
+            label(heading,if(n==4)"个人记录同步" else "MY THINK / "+listOf("","","DIARY","BRAIN","","FINANCE")[n],11f)
             header.addView(heading,LinearLayout.LayoutParams(0,-2,1f))
             val settings=TextView(this).apply{text="设置";textSize=14f;setTextColor(colors.muted);gravity=Gravity.CENTER;setPadding(dp(14),dp(12),dp(14),dp(12));background=shape(colors.panel,14,colors.line);setOnClickListener{settings()}}
             if(n==3)header.addView(diaryTap("福利清单","打开福利清单",14f,colors.purple){openWelfare()},LinearLayout.LayoutParams(dp(72),dp(48)))
             header.addView(settings)
             header.addView(diaryTap("更新","检查并更新 My Think",14f){updater.checkAndUpdate()},LinearLayout.LayoutParams(dp(52),dp(48)))
             root.addView(header)
+        }
+        // Same compact installed-version row as My Plan; keep book reading immersive.
+        if(n!=2||diaryBook==null){
+            val releaseLine=updater.versionSummary().replace("（尚无本机记录）","").replace("版本："," ")
+            root.addView(diaryText(releaseLine,11f,colors.muted).apply{
+                setPadding(dp(6),dp(1),dp(6),dp(6));maxLines=2
+            },LinearLayout.LayoutParams(-1,-2))
         }
         val scroll=ScrollView(this).apply{isFillViewport=true;clipToPadding=n==2;isVerticalScrollBarEnabled=n!=1&&n!=2}
         body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(0,dp(if(n==1)0 else 6),0,dp(if(n==1)4 else 10))}
@@ -459,7 +466,7 @@ class MainActivity:Activity() {
             .setPositiveButton("保存",null).setNegativeButton("关闭",null).create()
         button(panel,"检查并更新"){dialog.dismiss();updater.menu()}
         button(panel,"个人记录同步"){dialog.dismiss();show(4)}
-        button(panel,"导出旧开发配置与草稿 → My Dev"){dialog.dismiss();exportDevMigration()}
+        button(panel,"导出旧开发配置与草稿 → My Plan"){dialog.dismiss();exportDevMigration()}
         button(panel,"My Plan 独立应用下载"){dialog.dismiss();link("https://github.com/z2846852/myplan/releases/latest")}
         label(panel,"GitHub 账号",19f)
         label(panel,"用户名",12f)
