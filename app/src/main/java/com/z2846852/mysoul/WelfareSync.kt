@@ -51,7 +51,8 @@ internal class WelfareSync(
             throw Conflict("GitHub 上的福利清单已删除或移走，未重新创建；本机记录保留")
         }
         val remoteState = remote?.document?.state ?: State()
-        val merged = merge(saved?.document?.state ?: State(), local, remoteState)
+        val merged = mergeCatalog(saved?.document?.state ?: State(), local, remoteState,
+            saved?.document?.catalog ?: seedCatalog, remote?.document?.catalog)
         val mustWrite = upload && (remote == null || merged != remoteState || (remote.document.catalog == null && seedCatalog != null))
         val doc = remote?.document ?: Document(State(), null, JSONObject().put("schema", 1))
         val catalog = if (mustWrite && doc.catalog == null) seedCatalog else doc.catalog
@@ -164,6 +165,19 @@ internal class WelfareSync(
         private fun validate(state: State) {
             require(state.selected.all { it in ids } &&
                 state.notes.all { (id, value) -> id in ids && value.length <= 500 }) { "福利记录格式无效" }
+        }
+
+        /** A replaced catalog slot has a new identity. Its remote state is authoritative;
+         * the catalog publisher must clear selected/notes for replaced items in the same commit.
+         * Local old-slot edits are archived before the new catalog is applied. */
+        internal fun mergeCatalog(base: State, local: State, remote: State, oldCatalog: List<Item>?, newCatalog: List<Item>?): State {
+            if (oldCatalog == null || newCatalog == null) return merge(base, local, remote)
+            val old = oldCatalog.associateBy { it.id }
+            val replaced = newCatalog.filter { item ->
+                old[item.id]?.let { it.title != item.title || it.category != item.category } ?: true
+            }.mapTo(hashSetOf()) { it.id }
+            fun withoutOld(state: State) = State(state.selected - replaced, state.notes - replaced)
+            return merge(withoutOld(base), withoutOld(local), remote)
         }
 
         internal fun merge(base: State, local: State, remote: State): State {

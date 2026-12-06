@@ -17,6 +17,18 @@ class WelfareSyncTest {
     }
 
     @Test
+    fun replacementUsesNewRemoteStateAndKeepsUnchangedLocalEdits() {
+        val old = listOf(WelfareSync.Item(1, "A", "old", "old"), WelfareSync.Item(2, "A", "same", "same"))
+        val next = listOf(WelfareSync.Item(1, "A", "new", "new"), old[1])
+        val base = WelfareSync.State(setOf(1), mapOf(1 to "old note"))
+        val local = WelfareSync.State(setOf(1, 2), mapOf(1 to "local old note", 2 to "keep"))
+        assertEquals(WelfareSync.State(setOf(2), mapOf(2 to "keep")),
+            WelfareSync.mergeCatalog(base, local, WelfareSync.State(), old, next))
+        assertEquals(WelfareSync.State(setOf(1, 2), mapOf(1 to "new note", 2 to "keep")),
+            WelfareSync.mergeCatalog(base, local, WelfareSync.State(setOf(1), mapOf(1 to "new note")), old, next))
+    }
+
+    @Test
     fun divergentSameNoteEditsDoNotSelectAWinner() {
         val base = WelfareSync.State(notes = mapOf(8 to "old"))
         val local = WelfareSync.State()
