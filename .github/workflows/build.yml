@@ -1,5 +1,8 @@
 name: My Think APK build
 on:
+  push:
+    branches: [main]
+    paths-ignore: ['data/**']
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
