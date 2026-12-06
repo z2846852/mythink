@@ -542,18 +542,18 @@ class MainActivity:Activity() {
         val day=java.time.LocalDate.now().toString()
         if(prefs.getString("diary_auto_day","")==day)return
         prefs.edit().putString("diary_auto_day",day).apply()
-        diarySync()
+        diarySync(includeJots=false)
     }
     override fun onResume(){super.onResume();diaryDaily()}
     override fun onPause(){diaryFlush?.invoke();super.onPause()}
-    private fun diarySync(){
+    private fun diarySync(includeJots:Boolean=true,onlyJots:Boolean=false){
         if(diaryRunning||diaryFlush!=null)return
         if(token.isBlank()){toast("请在设置配置日记仓库 PAT");return}
         diaryRunning=true;diaryStatus="正在同步日记…"
         if(screen==2)show(2)
         val credential=token
         diaryExecutor.execute{
-            val result=runCatching{DiaryRemote(applicationContext,credential).sync(diaryStore)}
+            val result=runCatching{DiaryRemote(applicationContext,credential).sync(diaryStore,includeJots,onlyJots)}
             runOnUiThread{
                 diaryRunning=false
                 diaryStatus=result.fold({r->"上传 "+r.uploaded+" 本 · 拉取 "+r.loaded+" 本 · 碎碎念 "+r.jots+" 条"+if(r.errors.isEmpty())" · 完成" else "\n"+r.errors.joinToString("\n")},
@@ -565,7 +565,14 @@ class MainActivity:Activity() {
     private fun diaryPendingDiff(){
         if(diaryRunning||diaryFlush!=null){toast("正在同步或编辑，请完成后查看");return}
         val pending=runCatching{diaryStore.books().filter{it.pending}}.getOrElse{toast("无法读取本地草稿");return}
-        if(pending.isEmpty()){toast("没有待上传修改");return}
+        val jots=runCatching{diaryStore.jots().filterNot{it.synced}.sortedBy{it.created}}.getOrElse{toast("无法读取碎碎念");return}
+        if(pending.isEmpty()&&jots.isEmpty()){toast("没有待上传修改");return}
+        fun jotDiff(){
+            val added=DiaryJotInbox.append("",jots).removePrefix(DiaryJotInbox.INTRO)
+            diaryDiff("碎碎念.txt · 待追加 ${jots.size} 条",
+                "只预览本机待追加内容；已有内容不改。\n\n"+added.lineSequence().joinToString("\n"){"+ "+it},
+                uploadJots={diarySync(onlyJots=true)})
+        }
         fun open(book:DiaryStore.Book){
             val progress=android.app.ProgressDialog(this).apply{setMessage("计算本地差异…");setCancelable(true);show()}
             diaryExecutor.execute{
@@ -604,9 +611,10 @@ class MainActivity:Activity() {
             }
         }
         // Sync uploads all modified books, including both sides of a cross-book move.
-        if(pending.size==1)open(pending.single())else AlertDialog.Builder(this)
-            .setTitle("待上传 Diff · "+pending.size+" 本")
-            .setItems(pending.map{it.name+".txt"}.toTypedArray()){_,i->open(pending[i])}
+        val choices=pending.map{it.name+".txt"}+(if(jots.isEmpty())emptyList() else listOf("碎碎念.txt · ${jots.size} 条"))
+        if(choices.size==1){if(pending.isEmpty())jotDiff() else open(pending.single())}
+        else AlertDialog.Builder(this).setTitle("待上传 Diff")
+            .setItems(choices.toTypedArray()){_,i->if(i==pending.size)jotDiff() else open(pending[i])}
             .setNegativeButton("关闭",null).show()
     }
     private fun diaryActions(parent:LinearLayout,vararg actions:Pair<String,()->Unit>){
@@ -618,7 +626,7 @@ class MainActivity:Activity() {
             row.addView(b,LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(dp(2),dp(3),dp(2),dp(3))})
         }
     }
-    private fun diaryDiff(title:String,content:String,commit:String?=null){
+    private fun diaryDiff(title:String,content:String,commit:String?=null,uploadJots:(()->Unit)?=null){
         val colored=android.text.SpannableString(content)
         var offset=0
         for(line in content.split("\n")){val color=when{line.startsWith("+")->colors.green;line.startsWith("-")->colors.red;line.startsWith("@@")->colors.blue;else->null};if(color!=null&&line.isNotEmpty())colored.setSpan(android.text.style.ForegroundColorSpan(color),offset,offset+line.length,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);offset+=line.length+1}
@@ -626,6 +634,7 @@ class MainActivity:Activity() {
         val scroll=ScrollView(this).apply{addView(t)}
         val d=AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("关闭",null)
         if(commit!=null)d.setNeutralButton("GitHub 原始 Diff"){_,_->link("https://github.com/"+DIARY_REPO+"/commit/"+commit)}
+        if(uploadJots!=null)d.setNeutralButton("上传碎碎念"){_,_->uploadJots()}
         d.show()
     }
     private fun gitHistory(repo:String){
@@ -1468,19 +1477,23 @@ class MainActivity:Activity() {
     private fun diary(){
         val books=runCatching{diaryStore.books()}.getOrElse{label(body,"本地日记读取失败，未覆盖原文件");return}
         val pending=books.count{it.pending}
-        val syncTint=if(pending>0)colors.amber else colors.blue
-        val syncDescription=if(pending>0)"有待上传日记，点击同步" else "上传及拉取"
+        val jotPending=runCatching{diaryStore.jots().count{!it.synced}}.getOrDefault(0)
+        val syncTint=if(pending>0||jotPending>0)colors.amber else colors.blue
+        val syncDescription=if(pending>0||jotPending>0)"有待上传记录，点击同步" else "上传及拉取"
         val chrome=diaryChrome?:body
         val book=books.firstOrNull{it.name==diaryBook}
         if(book==null){
             diaryToolbar(chrome){row->
-                val status=diaryTap(diarySyncCaption(pending),"同步详情",13f,if(pending>0)colors.amber else colors.muted){
+                val status=diaryTap(if(jotPending>0&&!diaryRunning)"${jotPending}条待传" else diarySyncCaption(pending),"同步详情",12f,if(pending>0||jotPending>0)colors.amber else colors.muted){
                     diaryDiff("同步详情",diaryStatus.ifBlank{diarySyncCaption(pending)})
                 }.apply{gravity=Gravity.CENTER_VERTICAL or Gravity.START}
                 row.addView(status,LinearLayout.LayoutParams(0,dp(44),1f))
-                row.addView(diaryTap("Diff","查看全部待上传差异",14f,if(pending>0)colors.amber else colors.muted){diaryPendingDiff()},LinearLayout.LayoutParams(dp(48),dp(44)))
+                row.addView(diaryTap("Diff","查看全部待上传差异",14f,if(pending>0||jotPending>0)colors.amber else colors.muted){diaryPendingDiff()},LinearLayout.LayoutParams(dp(48),dp(44)))
                 row.addView(diaryTap("同步",syncDescription,14f,syncTint){diarySync()},LinearLayout.LayoutParams(dp(52),dp(44)))
-                row.addView(diaryTap("搜索","全局搜索",14f){diaryGlobalSearch()},LinearLayout.LayoutParams(dp(52),dp(44)))
+                row.addView(diaryTap("搜索","全局搜索",14f){diaryGlobalSearch()},LinearLayout.LayoutParams(dp(46),dp(44)))
+                row.addView(diaryTap("碎碎念","新增碎碎念",13f,colors.purple){
+                    DiaryJotDialog.open(this,diaryStore,diaryExecutor){if(!isDestroyed&&screen==2)show(2)}
+                },LinearLayout.LayoutParams(dp(62),dp(44)))
                 row.addView(diaryTap("⋯","更多日记功能",24f){
                     val actions=mutableListOf<Pair<String,()->Unit>>(
                         "时间轴 / 那年今日" to {diaryTimeline()},
@@ -1495,10 +1508,6 @@ class MainActivity:Activity() {
             if(diaryStatus.isNotBlank())diaryText(diaryStatus,12f,colors.muted).apply{
                 maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(4),0,dp(4))
                 setOnClickListener{diaryDiff("同步详情",diaryStatus)};body.addView(this)
-            }
-            val jotPending=runCatching{diaryStore.jots().count{!it.synced}}.getOrDefault(0)
-            actionCard(body,"碎碎念","＋ 自动填日期 · 同步到 My Diary"+if(jotPending>0)" · 待同步 ${jotPending} 条" else "",colors.purple){
-                DiaryJotDialog.open(this,diaryStore,diaryExecutor){diarySync()}
             }
             if(books.isNotEmpty())diaryHeatmap(body,DiaryIndex.entries(books.associate{it.name to it.draft}))
             for(n in DiaryFormat.books){

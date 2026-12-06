@@ -228,7 +228,7 @@ internal class DiaryRemote(context:Context,private val token:String) {
         return book.draft.toByteArray(Charsets.UTF_8).also{check(it.size<=MAX_GIT_FILE_BYTES){"超过 GitHub 单文件上限"}}
     }
     /** One non-force Git ref update for every changed book, including cross-book moves. */
-    fun sync(store:DiaryStore):Outcome {
+    fun sync(store:DiaryStore,includeJots:Boolean=true,onlyJots:Boolean=false):Outcome {
         val branch=checkPrivate()
         val ref="/git/ref/heads/"+enc(branch)
         val updateRef="/git/refs/heads/"+enc(branch)
@@ -236,7 +236,7 @@ internal class DiaryRemote(context:Context,private val token:String) {
         val changes=mutableListOf<Pair<DiaryStore.Book?,DiaryStore.Book>>()
         val writes=mutableListOf<DiaryStore.Book>()
         var loaded=0;var recovered=0
-        for(name in DiaryFormat.books){
+        for(name in if(onlyJots)emptyList() else DiaryFormat.books){
             val local=store.read(name)
             val remote=remote(name,head)
             when{
@@ -247,7 +247,7 @@ internal class DiaryRemote(context:Context,private val token:String) {
                 else->writes.add(local)
             }
         }
-        val pendingJots=store.jots().filterNot{it.synced}.sortedBy{it.created}
+        val pendingJots=if(includeJots)store.jots().filterNot{it.synced}.sortedBy{it.created} else emptyList()
         val jotsRemote=if(pendingJots.isEmpty())null else remoteFile("/contents/"+enc("碎碎念.txt"),head,optional=true)
         val jotsCurrent=jotsRemote?.text.orEmpty()
         val jotsNext=DiaryJotInbox.append(jotsCurrent,pendingJots)
