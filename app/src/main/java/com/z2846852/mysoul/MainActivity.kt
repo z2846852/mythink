@@ -868,7 +868,18 @@ class MainActivity:Activity() {
             requestPermissions(gallery.permissions(),6181)
         }
     }
-    private fun editDiary(book:DiaryStore.Book,section:DiaryFormat.Section,resumeCursor:Int=-1,resumeScroll:Int=0,startEditing:Boolean=true,returnScreen:Int=2){
+    internal fun openCognitionDiary(book:String,revision:String,first:Int,last:Int){
+        CognitionDiaryLink.open(this,token,diaryExecutor,prefs,book,revision,first,last){passage->
+            val local=runCatching{diaryStore.read(book.removeSuffix(".txt"))}.getOrNull()
+            val match=local?.let{CognitionDiaryLink.match(it.draft,passage)}
+            if(local==null||match==null||diaryRunning||diaryFlush!=null)false
+            else{
+                editDiary(local,match.section,startEditing=false,returnScreen=screen,evidenceAnchor=match.anchor)
+                true
+            }
+        }
+    }
+    private fun editDiary(book:DiaryStore.Book,section:DiaryFormat.Section,resumeCursor:Int=-1,resumeScroll:Int=0,startEditing:Boolean=true,returnScreen:Int=2,evidenceAnchor:String?=null){
         if(diaryRunning||diaryFlush!=null)return
         if(diaryStore.read(book.name)!=book||section !in DiaryFormat.parse(book.draft).sections){toast("日记已变化，请重新打开章节");return}
         val structured=DiaryFormat.isStructured(book.draft)
@@ -1030,7 +1041,8 @@ class MainActivity:Activity() {
                 v.hyphenationFrequency=android.text.Layout.HYPHENATION_FREQUENCY_NONE
             }
             heading.typeface=Typeface.create(a.family,Typeface.BOLD)
-            reader.text=DiaryPageAppearance.readingText(input.text.toString(),a.size*resources.displayMetrics.scaledDensity,a.indent,dp(a.paragraphExtra))
+            val styled=DiaryPageAppearance.readingText(input.text.toString(),a.size*resources.displayMetrics.scaledDensity,a.indent,dp(a.paragraphExtra))
+            reader.text=if(evidenceAnchor==null)styled else CognitionDiaryLink.highlight(styled,evidenceAnchor).first
         }
         fun remember(){
             if(!editing)return
@@ -1241,7 +1253,7 @@ class MainActivity:Activity() {
             if(!isDestroyed){
                 val next=nextPage
                 if(next!=null){diaryBook=next.first.name;diaryVolume=next.second.volume;editDiary(next.first,next.second,startEditing=nextEditing,returnScreen=returnScreen)}
-                else show(returnScreen)
+                else if(evidenceAnchor==null)show(returnScreen)
             }
         }
         d.show()
@@ -1261,7 +1273,12 @@ class MainActivity:Activity() {
         }
         applyAppearance();updateStatus()
         if(structured&&(startEditing||resumeCursor>=0))enterEdit(false)
-        else readerScroll.post{readerScroll.scrollTo(0,prefs.getInt(readKey,0))}
+        else readerScroll.post{
+            val offset=evidenceAnchor?.let{CognitionDiaryLink.highlight(reader.text,it).second}?:-1
+            val layout=reader.layout
+            if(offset>=0&&layout!=null)readerScroll.scrollTo(0,paper.top+reader.top+layout.getLineTop(layout.getLineForOffset(offset)))
+            else readerScroll.scrollTo(0,prefs.getInt(readKey,0))
+        }
     }
     private fun diaryApply(book:DiaryStore.Book,change:(String)->String,after:(DiaryStore.Book)->Unit={show(2)}){
         if(diaryRunning||diaryFlush!=null){toast("正在同步或编辑");return}
