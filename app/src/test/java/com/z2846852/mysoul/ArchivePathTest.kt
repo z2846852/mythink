@@ -14,7 +14,7 @@ class ArchivePathTest {
 
     @Test fun onlyUsefulRecordsAreUploadable(){
         val id="12345678-1234-1234-1234-123456789abc"
-        for(kind in listOf("belief")){
+        for(kind in listOf("belief","experiment")){
             assertTrue(ArchivePath.syncablePath("data/events/$kind/2026-12-02/$id.json"))
         }
         for(kind in listOf("repositories","development","releases","diary","downloads")){
@@ -26,6 +26,7 @@ class ArchivePathTest {
         assertTrue(ArchivePath.disposableKind("repositories"))
         assertTrue(ArchivePath.disposableKind("diary"))
         assertFalse(ArchivePath.disposableKind("belief"))
+        assertFalse(ArchivePath.disposableKind("experiment"))
         assertFalse(ArchivePath.disposableKind("downloads"))
     }
 }

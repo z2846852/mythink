@@ -57,7 +57,7 @@ class Archive(context:Context){
         try{
             val event=data(file);val payload=event.getJSONObject("payload")
             val title=payload.optString("topic")
-            val description=payload.optString("belief").take(180)
+            val description=if(kind=="experiment") ExperimentRecord.parse(payload).summary().take(180) else payload.optString("belief").take(180)
             Record(p,kind,file.length(),sent,failure,title,event.optString("captured_at"),description)
         }catch(e:Exception){Record(p,kind,file.length(),sent,failure?:"本地记录读取失败",file.name,"","无法解析本地 JSON")}
     }.sortedByDescending{it.capturedAt}
@@ -69,6 +69,7 @@ class Archive(context:Context){
         val time=runCatching{Instant.parse(utc).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))}.getOrDefault(utc)
         return when(event.optString("kind")){
             "belief" -> "主题："+payload.optString("topic")+"\n\n观点：\n"+payload.optString("belief")+"\n\n修改原因 / 证据：\n"+payload.optString("reason").ifBlank{"未填写"}+"\n\n记录时间："+time
+            "experiment" -> ExperimentRecord.parse(payload).detail()+"\n\n记录时间："+time
             else -> "不支持的记录类型"
         }
     }

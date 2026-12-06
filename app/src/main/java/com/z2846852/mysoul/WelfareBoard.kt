@@ -184,7 +184,7 @@ internal class WelfareBoard(
         actions.addView(text(when (mode) {
             Mode.STARS -> "单击看关联 · 双击点亮/熄灭 · 双指缩放"
             Mode.GRID -> "双指缩放切换 2–6 列，点卡片写一句备注。"
-            Mode.LIST -> "勾选表示点亮；备注可以写做了什么、花了多少。"
+            Mode.LIST -> "勾选表示点亮；点击项目可记录实验和反馈。"
         }, 12f, muted).apply { setPadding(dp(3), dp(7), dp(3), dp(3)) })
     }
 
@@ -490,6 +490,7 @@ internal class WelfareBoard(
             setText(initialNote)
         }
         form.addView(entry)
+        form.addView(button("记录实验 / 查看反馈") { ExperimentDialog.open(activity, option) })
         val editor = AlertDialog.Builder(activity).setTitle(option.title).setView(form)
             .setNegativeButton("取消", null).setPositiveButton("保存", null).create()
         editor.show()

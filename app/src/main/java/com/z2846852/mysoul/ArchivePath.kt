@@ -1,11 +1,11 @@
 package com.z2846852.mysoul
 
 object ArchivePath {
-    private val kinds=setOf("belief","repositories","development","releases","diary","downloads")
+    private val kinds=setOf("belief","experiment","repositories","development","releases","diary","downloads")
     fun validRepo(repo:String):Boolean = repo.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")) && repo.split('/').none{it=="."||it==".."}
     fun validKind(kind:String)=kind in kinds
     // Only user-authored records are eligible for upload. Legacy API dumps are disposable.
-    fun syncableKind(kind:String)=kind=="belief"
+    fun syncableKind(kind:String)=kind=="belief"||kind=="experiment"
     fun disposableKind(kind:String)=kind in setOf("repositories","development","releases","diary")
     fun syncablePath(path:String)=validPath(path)&&syncableKind(path.split('/')[2])
     fun validId(id:String)=id.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))

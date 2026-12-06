@@ -199,7 +199,7 @@ class MainActivity:Activity() {
         val g=generation
         val today=java.time.LocalDate.now()
         val version=packageManager.getPackageInfo(packageName,0).versionName?:"?"
-        val kindNames=listOf("全部","日记","认知","财务","照片关联")
+        val kindNames=listOf("全部","日记","认知","实验","财务","照片关联")
         val scopes=mutableListOf("全部日期","那年今日","无日期")
         val filters=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         body.addView(filters)
@@ -250,6 +250,15 @@ class MainActivity:Activity() {
                 }
             }.onFailure{errors.add("认知")}
             runCatching{
+                for(event in archive.entries("experiment")){
+                    val record=ExperimentRecord.parse(event.getJSONObject("payload"))
+                    val date=runCatching{java.time.Instant.parse(event.optString("captured_at")).atZone(java.time.ZoneId.systemDefault()).toLocalDate()}.getOrNull()
+                    items.add(SoulTimeline.Item(date,"实验",record.title,record.summary().take(120)){
+                        AlertDialog.Builder(this).setTitle(record.title).setMessage(record.detail()).setPositiveButton("关闭",null).show()
+                    })
+                }
+            }.onFailure{errors.add("实验")}
+            runCatching{
                 val book=bookList.firstOrNull{it.name=="杂记"}
                 val current=book?.let{FinanceDiary.extract(it.draft,if(it.pending)"本地未同步草稿" else "本地 blob "+it.sha.take(8))}.orEmpty()
                 for(e in FinanceDiary.merge(current,currentFinance)){
@@ -287,7 +296,7 @@ class MainActivity:Activity() {
                         if(date!=null)header.addView(diaryTap("照片","查看 "+date+" 的照片",13f){diaryPhotos(date.toString()){if(!isDestroyed&&screen==0)show(0)}},LinearLayout.LayoutParams(dp(54),dp(48)))
                         list.addView(header)
                         for(item in day.value){
-                            val accent=when(item.kind){"日记"->colors.green;"认知"->colors.purple;"财务"->colors.amber;else->colors.blue}
+                            val accent=when(item.kind){"日记"->colors.green;"认知"->colors.purple;"实验"->colors.green;"财务"->colors.amber;else->colors.blue}
                             val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;minimumHeight=dp(52);setPadding(dp(4),dp(6),dp(4),dp(6));isFocusable=true
                                 val v=android.util.TypedValue()
                                 if(theme.resolveAttribute(android.R.attr.selectableItemBackground,v,true)&&v.resourceId!=0)setBackgroundResource(v.resourceId)
@@ -1640,8 +1649,8 @@ class MainActivity:Activity() {
     private fun openWelfare(){WelfareBoard(this,prefs){if(!isDestroyed&&screen==3)show(3)}.open()}
     private fun welfarePanel(){
         val selected=WelfareCatalog.decode(prefs.getStringSet("cognition_welfare_selection_v1",emptySet()).orEmpty())
-        actionCard(body,"福利清单 · 已选 ${selected.size}/${WelfareCatalog.options.size}",
-            "星图、相册和列表 · 勾选后可以写一句备注",colors.purple){
+        actionCard(body,"福利星球 · 已点亮 ${selected.size}/${WelfareCatalog.options.size}",
+            "星图 · 双击点亮 · 编辑可记录实验反馈",colors.purple){
             openWelfare()
         }
     }
@@ -1651,6 +1660,9 @@ class MainActivity:Activity() {
             CognitionEvidenceDialog.open(this,token,executor)
         }
         welfarePanel()
+        actionCard(body,"现实反馈 · 实验记录","从福利星球记录假设、投入和真实反馈；按时间查看",colors.green){
+            timelineKind="实验";timelineScope="全部日期";timelinePage=0;show(0)
+        }
         val cached=runCatching{CognitionRun.parse(String(cognitionFile.readFully(),Charsets.UTF_8))}.getOrNull()
         val overview=LinearLayout(this).apply{
             orientation=LinearLayout.VERTICAL;setPadding(dp(12),dp(8),dp(12),dp(9))
@@ -1806,7 +1818,7 @@ class MainActivity:Activity() {
         renderAnswers()
     }
     private fun kindTitle(kind:String)=when(kind){
-        "repositories"->"仓库列表";"development"->"构建 / 测试";"releases"->"版本 / 下载统计";"diary"->"日记提交";"downloads"->"下载趋势";"belief"->"认知观点";else->kind
+        "repositories"->"仓库列表";"development"->"构建 / 测试";"releases"->"版本 / 下载统计";"diary"->"日记提交";"downloads"->"下载趋势";"belief"->"认知观点";"experiment"->"实验记录";else->kind
     }
     private fun showRecord(r:Archive.Record,repo:String){
         val box=ScrollView(this)
@@ -1822,7 +1834,7 @@ class MainActivity:Activity() {
         }
     }
     private fun sync(){
-        label(body,"只同步你主动保存的个人观点；浏览、刷新仓库不会产生待上传记录。")
+        label(body,"只同步你主动保存的个人观点与实验记录；浏览、刷新仓库不会产生待上传记录。")
         try{records()}catch(e:Exception){label(body,"旧数据迁移失败："+e.message);return}
         val repo=prefs.getString("data_repo",DIARY_REPO).orEmpty()
             .takeUnless{it.isBlank()||it.equals("$owner/mysoul",true)||it.equals("z2846852/mysoul",true)}?:DIARY_REPO
@@ -1899,7 +1911,7 @@ class MainActivity:Activity() {
                     label(list,"$syncFilter · ${selected.size} 条",19f)
                     val maxPage=((selected.size-1).coerceAtLeast(0))/20
                     syncPage=syncPage.coerceIn(0,maxPage)
-                    if(selected.isEmpty())label(list,if(all.isEmpty())"没有需要同步的个人记录。在「认知」保存观点后才会出现。" else "没有符合条件的记录")
+                    if(selected.isEmpty())label(list,if(all.isEmpty())"没有需要同步的个人记录。保存观点或实验后才会出现。" else "没有符合条件的记录")
                     for(r in selected.drop(syncPage*20).take(20)){
                         val c=card(list,if(r.sent)colors.green else if(r.error!=null)colors.red else colors.amber)
                         label(c,kindTitle(r.kind)+" · "+(if(r.sent)"已上传" else if(r.error!=null)"失败" else "待上传"),17f)
