@@ -16,10 +16,11 @@ internal object CognitionEvidenceDialog {
     private fun status(s:String):String = when(s){
         "supported_pattern_not_causal"->"有迹象 · 不推断因果"
         "hypothesis","tentative"->"待确认"
+        "descriptive_dream_only"->"仅描述梦境 · 非现实判断"
         else->"未定"
     }
     private fun kind(e:CognitionEvidence):String{
-        if(e.book=="梦.txt")return "梦境内容 · 非现实证据"
+        if(e.kind=="dream_content"||e.book=="梦.txt")return "梦境内容 · 非现实证据"
         return when(e.kind){"retrospective"->"事后回看";"intention"->"计划或愿望 · 不等于已行动";"self_report"->"日记自述";else->"原文记录"}
     }
     private class Panel(private val activity:Activity){
