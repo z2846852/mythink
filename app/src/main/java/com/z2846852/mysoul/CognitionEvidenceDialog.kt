@@ -61,7 +61,8 @@ internal object CognitionEvidenceDialog {
             panel.clear()
             if(message.isNotBlank())panel.text(message)
             val d=data?:return
-            panel.text("${d.models.size} 个模型 · ${d.evidence.size} 条可追溯证据")
+            val pending=d.models.count{it.status=="legacy_unreviewed"}
+            panel.text("${d.models.size-pending} 个分析模型 · $pending 个待复核模型 · ${d.evidence.size} 条证据")
             if(d.coverage.isNotBlank())panel.text(d.coverage)
             if(d.remaining.isNotBlank())panel.text("尚未覆盖：${d.remaining}")
             buttons.forEachIndexed{i,b->b.isEnabled=i!=mode}
@@ -129,7 +130,7 @@ internal object CognitionEvidenceDialog {
                     busy=false
                     dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled=true
                     result.getOrNull()?.let{data=it}
-                    if(!remote&&data==null&&token.isNotBlank())reload(true)
+                    if(!remote&&(data?.version?:0)<3&&token.isNotBlank())reload(true)
                     else render(if(data==null||remote&&result.isFailure)
                         "暂未读到可用的认知数据。请刷新，保留原缓存。" else "")
                 }
