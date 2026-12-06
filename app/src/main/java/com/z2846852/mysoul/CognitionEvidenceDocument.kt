@@ -16,10 +16,36 @@ internal data class CognitionEvidenceModel(
     val hypotheses:List<CognitionHypothesis>,val evolution:List<CognitionEvolution>,
     val theme:String="未分类",val legacyClues:List<CognitionLegacyClue> = emptyList(),val internalRelations:List<String> = emptyList()
 )
+internal data class CognitionChapterCoverage(
+    val indexed:Int,val closeRead:Int,val excerptReviewed:Int,val headingTriaged:Int,val indexedOnly:Int
+){
+    companion object {
+        fun parse(source:JSONObject?):CognitionChapterCoverage?{
+            if(source==null)return null
+            val counts=source.optJSONObject("chapter_review_counts")?:return null
+            val indexed=source.optInt("indexed_chapters",-1)
+            val read=counts.optInt("close_read",-1)
+            val excerpts=counts.optInt("excerpt_reviewed",-1)
+            val headings=counts.optInt("heading_triaged",-1)
+            val only=counts.optInt("indexed_only",-1)
+            if(indexed<0||listOf(read,excerpts,headings,only).any{it<0}||
+                read.toLong()+excerpts+headings+only!=indexed.toLong())return null
+            return CognitionChapterCoverage(indexed,read,excerpts,headings,only)
+        }
+    }
+}
+
+internal object CognitionRefreshPolicy {
+    private const val MAX_CACHE_AGE_MS=10*60*1000L
+    fun shouldRefresh(version:Int,lastSuccessMs:Long,nowMs:Long):Boolean =
+        version<3||lastSuccessMs<=0L||lastSuccessMs>nowMs||nowMs-lastSuccessMs>=MAX_CACHE_AGE_MS
+}
+
 internal data class CognitionEvidenceDocument(
     val version:Int,val coverage:String,val remaining:String,
     val evidence:Map<String,CognitionEvidence>,val models:List<CognitionEvidenceModel>,
-    val relations:List<CognitionModelRelation> = emptyList()
+    val relations:List<CognitionModelRelation> = emptyList(),
+    val chapterCoverage:CognitionChapterCoverage?=null
 ){
     companion object {
         const val PATH="data/cognition/model-v2-pilot.json"
@@ -97,7 +123,7 @@ internal data class CognitionEvidenceDocument(
             require(relations.map{listOf(it.from,it.to).sorted()}.distinct().size==relations.size)
             val coverage=doc.optJSONObject("coverage")
             return CognitionEvidenceDocument(version,coverage?.optString("method").orEmpty(),
-                coverage?.optString("remaining").orEmpty(),evidence,models,relations)
+                coverage?.optString("remaining").orEmpty(),evidence,models,relations,CognitionChapterCoverage.parse(coverage))
         }
     }
 }

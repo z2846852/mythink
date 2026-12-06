@@ -56,15 +56,31 @@ internal object CognitionEvidenceDialog {
         val cache=AtomicFile(File(activity.noBackupFilesDir,"cognition-evidence-v2.json"))
         var data:CognitionEvidenceDocument?=null
         var busy=false
+        var lastSuccessfulRead=0L
+        var notice=""
         var focused:String?=null
-        fun render(message:String=""){
+        fun render(message:String?=null){
+            if(message!=null)notice=message
             panel.clear()
-            if(message.isNotBlank())panel.text(message)
+            if(notice.isNotBlank())panel.text(notice)
             val d=data?:return
             val pending=d.models.count{it.status=="legacy_unreviewed"}
             panel.text("${d.models.size-pending} 个分析模型 · $pending 个待复核模型 · ${d.evidence.size} 条证据")
-            if(d.coverage.isNotBlank())panel.text(d.coverage)
-            if(d.remaining.isNotBlank())panel.text("尚未覆盖：${d.remaining}")
+            panel.text(if(lastSuccessfulRead>0) "上次成功刷新："+java.text.DateFormat
+                .getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT)
+                .format(java.util.Date(lastSuccessfulRead)) else "上次成功刷新：未知")
+            d.chapterCoverage?.let{c->
+                panel.text("章节 ${c.indexed} · 通读 ${c.closeRead} · 抽读 ${c.excerptReviewed}")
+                panel.text("只看标题 ${c.headingTriaged} · 仅建索引 ${c.indexedOnly}",false)
+            }
+            if(mode==2){
+                val migrated=d.models.flatMap{it.legacyClues}.map{it.id}.distinct().size
+                if(migrated>0)panel.text("保留旧版线索 $migrated 条（点开模型查看）")
+            }
+            if(mode==3){
+                if(d.coverage.isNotBlank())panel.text(d.coverage)
+                if(d.remaining.isNotBlank())panel.text("尚未覆盖：${d.remaining}")
+            }
             buttons.forEachIndexed{i,b->b.isEnabled=i!=mode}
             if(d.version<3)panel.text("当前缓存为旧数据，刷新即可读取统一版。")
             when(mode){
@@ -123,16 +139,22 @@ internal object CognitionEvidenceDialog {
                         try{output.write(raw.toByteArray(Charsets.UTF_8));cache.finishWrite(output)}
                         catch(e:Exception){cache.failWrite(output);throw e}
                     }
-                    parsed
+                    parsed to cache.baseFile.lastModified()
                 }
                 activity.runOnUiThread{
                     if(!dialog.isShowing||activity.isDestroyed||activity.isFinishing)return@runOnUiThread
                     busy=false
                     dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled=true
-                    result.getOrNull()?.let{data=it}
-                    if(!remote&&(data?.version?:0)<3&&token.isNotBlank())reload(true)
-                    else render(if(data==null||remote&&result.isFailure)
-                        "暂未读到可用的认知数据。请刷新，保留原缓存。" else "")
+                    result.getOrNull()?.let{(parsed,savedAt)->data=parsed;lastSuccessfulRead=savedAt}
+                    if(!remote&&token.isNotBlank()&&CognitionRefreshPolicy.shouldRefresh(
+                            data?.version?:0,lastSuccessfulRead,System.currentTimeMillis())){
+                        reload(true)
+                    }else render(when{
+                        remote&&result.isFailure&&data!=null->"刷新失败，正在显示上次成功保存的内容。"
+                        remote&&result.isFailure->"刷新失败，且本机没有可用缓存。请检查网络或 My Diary 权限后重试。"
+                        data==null->"本机暂无认知数据，请先配置 GitHub PAT，再点刷新。"
+                        else->""
+                    })
                 }
             }
         }

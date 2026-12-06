@@ -2,6 +2,8 @@ package com.z2846852.mysoul
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class CognitionEvidenceDocumentTest {
@@ -45,6 +47,26 @@ class CognitionEvidenceDocumentTest {
         assertEquals(0,d.models.first().support.size)
         assertEquals("b",d.relations.single().to)
     }
+    @Test fun chapterCoverageSeparatesReadFromIndexed(){
+        val json=raw.replace("\"method\":\"test\"",
+            "\"method\":\"test\",\"indexed_chapters\":10,\"chapter_review_counts\":{\"indexed_only\":4,\"heading_triaged\":1,\"excerpt_reviewed\":2,\"close_read\":3}")
+        val c=CognitionEvidenceDocument.parse(json).chapterCoverage!!
+        assertEquals(10,c.indexed)
+        assertEquals(3,c.closeRead)
+        assertEquals(2,c.excerptReviewed)
+        assertNull(CognitionEvidenceDocument.parse(raw).chapterCoverage)
+        assertNull(CognitionEvidenceDocument.parse(json.replace("\"close_read\":3","\"close_read\":4")).chapterCoverage)
+    }
+
+    @Test fun refreshesStaleOrOldSchemaCachesButNotRecentReads(){
+        val time=1_000_000L
+        assertTrue(CognitionRefreshPolicy.shouldRefresh(2,time,time))
+        assertTrue(CognitionRefreshPolicy.shouldRefresh(3,0L,time))
+        assertTrue(CognitionRefreshPolicy.shouldRefresh(3,time,time+600_000L))
+        assertTrue(CognitionRefreshPolicy.shouldRefresh(3,time+1,time))
+        assertFalse(CognitionRefreshPolicy.shouldRefresh(3,time,time+599_999L))
+    }
+
     @Test(expected=IllegalArgumentException::class) fun rejectsDanglingUnifiedRelation(){
         CognitionEvidenceDocument.parse(unified.replace("\"to\":\"b\"","\"to\":\"missing\""))
     }
