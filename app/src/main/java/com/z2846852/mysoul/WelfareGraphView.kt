@@ -22,6 +22,8 @@ internal class WelfareGraphView(
     nodes: List<Node>,
     catalog: List<Node>,
     private val explicitRelations: List<Pair<Int, Int>>? = null,
+    private val onToggle: ((Int) -> Unit)? = null,
+    private val persistentSelection: Boolean = onToggle != null,
     private val onFocusChanged: (Int?) -> Unit
 ) : View(context) {
     data class Node(val id: Int, val title: String, val category: String, val selected: Boolean, val hasNote: Boolean, val keyword: String)
@@ -42,6 +44,8 @@ internal class WelfareGraphView(
     private var visibleStars = starsById.values.filter { it.id in dataById }
     private var visibleClusters = clusters.filter { cluster -> cluster.members.any { it.id in dataById } }
     private var activeRelations = emptyList<Pair<Star, Boolean>>()
+    private var litRelations = emptyList<WelfareGraphLayout.Edge>()
+    private var doubleTapId: Int? = null
     private var scale = 1f
     private var baseScale = 1f
     private var offsetX = 0f
@@ -67,7 +71,8 @@ internal class WelfareGraphView(
     }
 
     init {
-        contentDescription = "福利星图，双指缩放，拖动平移；点一颗星显示关联。需要使用读屏逐项勾选时，请切到列表。"
+        contentDescription = if (onToggle != null) "福利星图，单击查看关联，双击星星点亮或熄灭，双指缩放，拖动平移。读屏操作请切到列表。" else "星图，双指缩放，拖动平移；点一颗星显示关联。"
+        updateLitRelations()
         isClickable = true
     }
 
@@ -82,7 +87,14 @@ internal class WelfareGraphView(
             if (focusedId?.let { it !in next } == true) focus(null)
             else updateRelations()
         }
+        updateLitRelations()
         invalidate()
+    }
+
+    private fun updateLitRelations() {
+        if (!persistentSelection) return
+        val all = starsById.values.map { WelfareGraphLayout.Star(it.id, it.group, WelfareGraphLayout.Point(it.position.x, it.position.y)) }
+        litRelations = WelfareGraphLayout.litRelations(all, dataById.keys, dataById.values.filter { it.selected }.mapTo(hashSetOf()) { it.id }, bridges)
     }
 
     private fun place(nodes: List<Node>): List<Cluster> {
@@ -180,19 +192,25 @@ internal class WelfareGraphView(
             canvas.drawCircle(x, y, 175f, paint)
             paint.shader = null
         }
+        litRelations.forEach { edge ->
+            val from = starsById.getValue(edge.from)
+            val to = starsById.getValue(edge.to)
+            line(canvas, from, to, edge.crossCategory, if (dataById[from.id]?.selected == true && dataById[to.id]?.selected == true) 1f else .62f)
+        }
         val focused = focusedId?.let(starsById::get)
         if (focused != null) activeRelations.forEach { (neighbor, shared) -> line(canvas, focused, neighbor, shared) }
         visibleStars.forEach { star ->
             val node = dataById[star.id] ?: return@forEach
             val p = star.position
-            val highlighted = node.selected || star.id == focusedId
+            val highlighted = node.selected || (!persistentSelection && star.id == focusedId)
             val r = if (highlighted) 11.5f else 7.5f + (star.id % 3)
             if (highlighted) {
                 circle(canvas, p.x, p.y, r + 13f, alpha(star.color, 32))
                 circle(canvas, p.x, p.y, r + 6f, alpha(star.color, 172), 2f)
             }
-            circle(canvas, p.x, p.y, r, alpha(star.color, if (highlighted) 255 else 222))
-            circle(canvas, p.x - 2f, p.y - 2f, r * 0.32f, alpha(Color.WHITE, 194))
+            if (persistentSelection && star.id == focusedId) circle(canvas, p.x, p.y, r + 10f, alpha(Color.WHITE, 210), 1.5f)
+            circle(canvas, p.x, p.y, r, alpha(star.color, if (highlighted) 255 else if (persistentSelection) 118 else 222))
+            circle(canvas, p.x - 2f, p.y - 2f, r * 0.32f, alpha(Color.WHITE, if (highlighted || !persistentSelection) 194 else 85))
             if (node.hasNote) {
                 circle(canvas, p.x + r + 6f, p.y - r - 5f, 4.2f, Color.rgb(255, 215, 141))
             }
@@ -243,9 +261,9 @@ internal class WelfareGraphView(
         return lines
     }
 
-    private fun line(canvas: Canvas, from: Star, to: Star, shared: Boolean) {
+    private fun line(canvas: Canvas, from: Star, to: Star, shared: Boolean, strength: Float = 1f) {
         paint.shader = LinearGradient(from.position.x, from.position.y, to.position.x, to.position.y,
-            alpha(from.color, if (shared) 224 else 176), alpha(to.color, if (shared) 196 else 140),
+            alpha(from.color, ((if (shared) 224 else 176) * strength).toInt()), alpha(to.color, ((if (shared) 196 else 140) * strength).toInt()),
             Shader.TileMode.CLAMP)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = if (shared) 3.6f else 2.6f
@@ -307,6 +325,33 @@ internal class WelfareGraphView(
         }
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (hadMultiplePointers) return false
+            focus(hitStar(e)?.takeUnless { it == focusedId })
+            performClick()
+            return true
+        }
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            if (hadMultiplePointers) return false
+            doubleTapId = if (onToggle != null) hitStar(e) else null
+            if (doubleTapId == null) {
+                if (scale >= baseScale * 8f) fit() else zoomAt(e.x, e.y, 1.85f)
+            }
+            return true
+        }
+        override fun onDoubleTapEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_UP) {
+                val id = doubleTapId
+                doubleTapId = null
+                if (!hadMultiplePointers && id != null && id == hitStar(e)) {
+                    focus(id)
+                    onToggle?.invoke(id)
+                    performClick()
+                }
+            } else if (e.actionMasked == MotionEvent.ACTION_CANCEL) doubleTapId = null
+            return true
+        }
+    })
+
+    private fun hitStar(e: MotionEvent): Int? {
             val worldX = (e.x - offsetX) / scale
             val worldY = (e.y - offsetY) / scale
             val hitRadius = maxOf(17f * density / scale, 16f)
@@ -330,15 +375,8 @@ internal class WelfareGraphView(
                 }
                 star to score
             }.minByOrNull { it.second }?.first
-            focus(nearest?.id?.takeUnless { it == focusedId })
-            performClick()
-            return true
-        }
-        override fun onDoubleTap(e: MotionEvent): Boolean {
-            if (scale >= baseScale * 8f) fit() else zoomAt(e.x, e.y, 1.85f)
-            return true
-        }
-    })
+            return nearest?.id
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {

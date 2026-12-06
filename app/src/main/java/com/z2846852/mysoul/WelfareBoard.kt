@@ -103,6 +103,7 @@ internal class WelfareBoard(
         header.addView(syncRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         addButton(syncRow, button("拉取") { synchronize(upload = false) })
         addButton(syncRow, button("上传") { synchronize(upload = true) })
+        addButton(syncRow, button("历史星图") { openHistory() })
         addButton(syncRow, button("GitHub") { openGitHub() })
         syncStatus = text("", 11f, muted).apply { setPadding(dp(3), dp(4), dp(3), 0) }
         header.addView(syncStatus)
@@ -116,6 +117,7 @@ internal class WelfareBoard(
         dialog.show()
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         prefs.registerOnSharedPreferenceChangeListener(syncObserver)
+        WelfareHistory.capture(activity, prefs)
         redraw()
         showSyncStatus()
         WelfareSyncJobs.prepareBoard(activity)
@@ -127,7 +129,7 @@ internal class WelfareBoard(
         } ?: WelfareCatalog.options
 
     private fun categories() = catalog.map { it.category }.distinct()
-    private fun updateStatus() { status.text = "已选 ${selected.size}/${catalog.size}" }
+    private fun updateStatus() { status.text = "已点亮 ${selected.size}/${catalog.size}" }
     private fun options() = catalog.filter { (category == null || it.category == category) && (!selectedOnly || it.id in selected) }
     private fun note(id: Int) = notes[id].orEmpty()
     private fun asStar(item: WelfareCatalog.Option) =
@@ -168,7 +170,7 @@ internal class WelfareBoard(
         val filters = row()
         actions.addView(filters, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
         addButton(filters, button((category ?: "全部分类") + " ▾") { chooseCategory() })
-        addButton(filters, button(if (selectedOnly) "✓ 只看已选" else "只看已选", selectedOnly) {
+        addButton(filters, button(if (selectedOnly) "✓ 只看点亮" else "只看点亮", selectedOnly) {
             selectedOnly = !selectedOnly
             refreshContent()
             graph?.fit()
@@ -180,9 +182,9 @@ internal class WelfareBoard(
             addButton(filters, button("大图", columns == 2) { resize(2) })
         }
         actions.addView(text(when (mode) {
-            Mode.STARS -> "缩小看关键词，放大看标题。点一颗星看关联。"
+            Mode.STARS -> "单击看关联 · 双击点亮/熄灭 · 双指缩放"
             Mode.GRID -> "双指缩放切换 2–6 列，点卡片写一句备注。"
-            Mode.LIST -> "勾选只是「我喜欢」；备注可以写做了什么、花了多少。"
+            Mode.LIST -> "勾选表示点亮；备注可以写做了什么、花了多少。"
         }, 12f, muted).apply { setPadding(dp(3), dp(7), dp(3), dp(3)) })
     }
 
@@ -205,10 +207,10 @@ internal class WelfareBoard(
         starTitle = null; starMeta = null; starEdit = null
         if (mode == Mode.STARS) {
             if (options().isEmpty()) {
-                host.addView(text("这里还没有符合条件的已选项。", 15f, muted).apply { gravity = Gravity.CENTER },
+                host.addView(text("这里还没有符合条件的点亮项。", 15f, muted).apply { gravity = Gravity.CENTER },
                     LinearLayout.LayoutParams(-1, 0, 1f))
             } else {
-                val surface = WelfareGraphView(activity, stars(), catalog.map(::asStar)) { showStarFocus() }
+                val surface = WelfareGraphView(activity, stars(), catalog.map(::asStar), onToggle = ::toggleStar) { showStarFocus() }
                 graph = surface
                 host.addView(surface, LinearLayout.LayoutParams(-1, 0, 1f))
                 addStarInspector()
@@ -265,16 +267,74 @@ internal class WelfareBoard(
         val surface = graph ?: return
         val item = surface.focusedId?.let { id -> catalog.firstOrNull { it.id == id } }
         starTitle?.text = item?.title ?: "点一颗星，看看它和什么有关"
-        starMeta?.text = if (item == null) "亮环：已选 · 金点：有备注" else {
+        starMeta?.text = if (item == null) "亮环：已点亮 · 金点：有备注" else {
             val count = surface.relationCount()
             listOfNotNull(
                 item.category,
                 if (count > 0) "当前关联 $count 项" else "当前无关联",
-                if (item.id in selected) "已选" else null,
+                if (item.id in selected) "已点亮" else "未点亮",
                 if (note(item.id).isNotBlank()) "有备注" else null
             ).joinToString(" · ")
         }
         starEdit?.visibility = if (item == null) View.INVISIBLE else View.VISIBLE
+    }
+
+    private fun openHistory() {
+        WelfareHistory.capture(activity, prefs)
+        val snapshots = WelfareHistory.read(prefs)
+        if (snapshots.isEmpty()) return
+        val history = Dialog(activity, android.R.style.Theme_Material_NoActionBar)
+        val root = column().apply { setBackgroundColor(bg); setPadding(dp(10), dp(8), dp(10), dp(8)) }
+        val header = row()
+        root.addView(header)
+        addButton(header, button("返回") { history.dismiss() })
+        val title = text("", 15f)
+        header.addView(title, LinearLayout.LayoutParams(0, -2, 2f))
+        val nav = row()
+        root.addView(nav)
+        val diffLabel = text("", 12f, muted).apply { setPadding(dp(5), dp(5), dp(5), dp(5)) }
+        root.addView(diffLabel)
+        val map = column()
+        root.addView(map, LinearLayout.LayoutParams(-1, 0, 1f))
+        val detail = text("单击星星查看历史详情；历史图只读", 13f, muted)
+        root.addView(detail)
+        var index = snapshots.lastIndex
+        val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
+        fun render() {
+            val current = snapshots[index]
+            title.text = "${index + 1}/${snapshots.size} · ${date.format(java.util.Date(current.time))}"
+            val change = if (index > 0) WelfareHistory.diff(snapshots[index - 1], current) else null
+            diffLabel.text = if (change == null) "初始快照 · 点亮 ${current.lit.size} 项（旧版已选沿用）" else
+                "点亮 ${current.lit.size} 项 · 新亮 ${change.on.size} · 熄灭 ${change.off.size}" +
+                    if (change.catalogChanged) " · 星图已更新" else ""
+            diffLabel.setOnClickListener {
+                if (change != null) AlertDialog.Builder(activity).setTitle("与上一快照对比")
+                    .setMessage("点亮：${change.on.joinToString("、").ifBlank { "无" }}\n熄灭：${change.off.joinToString("、").ifBlank { "无" }}")
+                    .setPositiveButton("关闭", null).show()
+            }
+            detail.text = "单击星星查看历史详情；历史图只读"
+            map.removeAllViews()
+            val nodes = current.catalog.map { WelfareGraphView.Node(it.id, it.title, it.category, it.id in current.lit, current.notes[it.id].orEmpty().isNotBlank(), it.keyword) }
+            val surface = WelfareGraphView(activity, nodes, nodes, persistentSelection = true) { id ->
+                val item = current.catalog.firstOrNull { it.id == id }
+                detail.text = if (item == null) "单击星星查看历史详情；历史图只读" else
+                    item.title + (if (item.id in current.lit) " · 已点亮" else " · 未点亮") +
+                        current.notes[item.id].orEmpty().let { if (it.isBlank()) "" else " · $it" }
+            }
+            map.addView(surface, LinearLayout.LayoutParams(-1, -1))
+        }
+        addButton(nav, button("上一张") { if (index > 0) { index--; render() } })
+        addButton(nav, button("选择日期") {
+            val labels = snapshots.map { date.format(java.util.Date(it.time)) + " · 点亮 " + it.lit.size }
+            AlertDialog.Builder(activity).setTitle("历史星图").setSingleChoiceItems(labels.toTypedArray(), index) { picker, which ->
+                index = which; picker.dismiss(); render()
+            }.setNegativeButton("取消", null).show()
+        })
+        addButton(nav, button("下一张") { if (index < snapshots.lastIndex) { index++; render() } })
+        history.setContentView(root)
+        history.show()
+        history.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        render()
     }
 
     private fun resize(value: Int) {
@@ -340,7 +400,7 @@ internal class WelfareBoard(
         root.removeAllViews()
         val rows = options()
         if (rows.isEmpty()) {
-            root.addView(text("这里还没有符合条件的已选项。", 15f, muted).apply { setPadding(dp(5), dp(14), 0, 0) })
+            root.addView(text("这里还没有符合条件的点亮项。", 15f, muted).apply { setPadding(dp(5), dp(14), 0, 0) })
             return
         }
         rows.groupBy { it.category }.forEach { (name, entries) ->
@@ -373,7 +433,7 @@ internal class WelfareBoard(
         box.addView(top)
         if (!compact) {
             val mark = CheckBox(activity).apply {
-                contentDescription = "选中" + option.title
+                contentDescription = "点亮" + option.title
                 buttonTintList = ColorStateList.valueOf(lavender)
                 isChecked = chosen
             }
@@ -401,6 +461,12 @@ internal class WelfareBoard(
         return box
     }
 
+    private fun toggleStar(id: Int) {
+        if (!setSelected(id, id !in selected)) { busyMessage(); return }
+        graph?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+        refreshContent()
+    }
+
     private fun setSelected(id: Int, checked: Boolean): Boolean {
         val next = if (checked) selected + id else selected - id
         if (!WelfareSyncJobs.saveLocal(activity, next, notes)) return false
@@ -414,7 +480,7 @@ internal class WelfareBoard(
         val form = column().apply { setPadding(dp(20), dp(5), dp(20), dp(8)) }
         val initialPicked = id in selected
         val initialNote = note(id)
-        val check = CheckBox(activity).apply { text = "我想要"; isChecked = initialPicked }
+        val check = CheckBox(activity).apply { text = "已点亮（已体验）"; isChecked = initialPicked }
         form.addView(check)
         val entry = EditText(activity).apply {
             hint = "一句话记下做了什么、花了多少"

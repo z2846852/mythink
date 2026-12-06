@@ -1,10 +1,19 @@
 package com.z2846852.mysoul
 
-/** Keep overview positions independent of selection and filter; show only one constellation's links. */
+/** Keep overview positions independent of selection and filter. */
 internal object WelfareGraphLayout {
     data class Point(val x: Float, val y: Float)
     data class Star(val id: Int, val group: Int, val point: Point)
     data class Relation(val id: Int, val crossCategory: Boolean)
+    data class Edge(val from: Int, val to: Int, val crossCategory: Boolean)
+
+    /** Keep links stable under filtering and deduplicate undirected pairs. */
+    fun litRelations(all: List<Star>, visible: Set<Int>, lit: Set<Int>, bridges: List<Pair<Int, Int>>): List<Edge> =
+        lit.sorted().filter { it in visible }.flatMap { id ->
+            relations(id, all, bridges).filter { it.id in visible }.map {
+                Edge(minOf(id, it.id), maxOf(id, it.id), it.crossCategory)
+            }
+        }.distinctBy { it.from to it.to }
 
     fun center(group: Int) = Point(250f + group % 2 * 500f, 143f + group / 2 * 267f)
 

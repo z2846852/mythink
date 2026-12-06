@@ -50,9 +50,11 @@ internal object WelfareSyncJobs {
         if (busy) return false
         val prefs = prefs(context)
         if (this.selected(prefs) == selected && this.notes(prefs) == notes) return true
+        WelfareHistory.capture(context, prefs)
         storeState(prefs.edit(), selected, notes).putBoolean(DIRTY, true)
             .putLong(LAST_EDIT, System.currentTimeMillis())
             .putString(STATUS, "本机待上传 · 最后改动约 5 分钟后同步").apply()
+        WelfareHistory.capture(context, prefs)
         schedule(context)
         return true
     }
@@ -112,6 +114,7 @@ internal object WelfareSyncJobs {
                         return@post
                     }
                     result.onSuccess { record ->
+                        WelfareHistory.capture(app, prefs)
                         val updated = storeState(prefs.edit(), record.selected, record.notes)
                             .putBoolean(DIRTY, record.dirty)
                             .putString(STATUS, if (record.dirty) "已拉取 · 本机还有改动待上传"
@@ -121,6 +124,7 @@ internal object WelfareSyncJobs {
                         }
                         updated.apply()
                         sync.remember(record)
+                        WelfareHistory.capture(app, prefs)
                         prefs.edit().putLong(REFRESH, System.currentTimeMillis()).apply()
                         if (record.dirty) schedule(app)
                         else if (upload && manual) scheduler(app)?.cancel(JOB_ID)
