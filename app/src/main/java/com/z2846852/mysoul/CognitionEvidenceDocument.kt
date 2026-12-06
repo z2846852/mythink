@@ -8,14 +8,18 @@ internal data class CognitionEvidence(
 )
 internal data class CognitionHypothesis(val claim:String,val status:String,val test:String)
 internal data class CognitionEvolution(val event:String,val claim:String,val evidence:List<String>)
+internal data class CognitionLegacyClue(val id:Int,val label:String,val summary:String,val status:String,val period:String,val evidence:List<GraphEvidence>)
+internal data class CognitionModelRelation(val from:String,val to:String,val kind:String,val reasons:List<String>)
 internal data class CognitionEvidenceModel(
     val id:String,val title:String,val status:String,val observations:List<String>,
     val support:List<String>,val counterevidence:List<String>,
-    val hypotheses:List<CognitionHypothesis>,val evolution:List<CognitionEvolution>
+    val hypotheses:List<CognitionHypothesis>,val evolution:List<CognitionEvolution>,
+    val theme:String="未分类",val legacyClues:List<CognitionLegacyClue> = emptyList(),val internalRelations:List<String> = emptyList()
 )
 internal data class CognitionEvidenceDocument(
     val version:Int,val coverage:String,val remaining:String,
-    val evidence:Map<String,CognitionEvidence>,val models:List<CognitionEvidenceModel>
+    val evidence:Map<String,CognitionEvidence>,val models:List<CognitionEvidenceModel>,
+    val relations:List<CognitionModelRelation> = emptyList()
 ){
     companion object {
         const val PATH="data/cognition/model-v2-pilot.json"
@@ -60,12 +64,40 @@ internal data class CognitionEvidenceDocument(
                     CognitionEvolution(e.getString("event"),e.getString("claim"),e.strings("evidence",100,false))
                 }
                 require((support+counters+evolution.flatMap{it.evidence}).all{it in evidence})
-                CognitionEvidenceModel(id,title,row.getString("status"),row.strings("observations",100),support,counters,hypotheses,evolution)
+                val legacy=row.read("legacy_clues",150,false){a,j->
+                    val c=a.getJSONObject(j)
+                    val refs=c.read("evidence",30){b,k->
+                        val e=b.getJSONObject(k)
+                        val book=e.getString("book")
+                        val line=if(e.isNull("line"))null else e.getInt("line")
+                        val revision=e.readOptional("revision")
+                        if(book in books)require(line!=null&&line>0&&revision!=null&&revisionPattern.matches(revision))
+                        else require(book=="与小v的对话"&&line==null&&revision==null)
+                        GraphEvidence(book,line,e.readOptional("date"),e.optString("event"),e.optString("kind"),revision)
+                    }
+                    CognitionLegacyClue(c.getInt("id"),c.getString("label"),c.getString("summary"),c.getString("status"),c.getString("period"),refs)
+                }
+                val internal=row.read("internal_legacy_relations",900,false){a,j->
+                    val e=a.getJSONObject(j)
+                    e.getString("kind")+" · "+e.getString("reason")
+                }
+                CognitionEvidenceModel(id,title,row.getString("status"),row.strings("observations",100),support,counters,hypotheses,evolution,
+                    row.optString("theme","未分类"),legacy,internal)
             }
             require(models.isNotEmpty()&&models.map{it.id}.distinct().size==models.size)
+            val modelIds=models.map{it.id}.toSet()
+            val relations=doc.read("relations",900,false){a,i->
+                val e=a.getJSONObject(i);val from=e.getString("from");val to=e.getString("to")
+                require(from in modelIds&&to in modelIds&&from!=to)
+                val reasons=e.read("reasons",150,false){b,j->
+                    val x=b.getJSONObject(j);x.getString("kind")+" · "+x.getString("reason")
+                }
+                CognitionModelRelation(from,to,e.getString("kind"),reasons)
+            }
+            require(relations.map{listOf(it.from,it.to).sorted()}.distinct().size==relations.size)
             val coverage=doc.optJSONObject("coverage")
             return CognitionEvidenceDocument(version,coverage?.optString("method").orEmpty(),
-                coverage?.optString("remaining").orEmpty(),evidence,models)
+                coverage?.optString("remaining").orEmpty(),evidence,models,relations)
         }
     }
 }
