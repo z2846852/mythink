@@ -460,7 +460,7 @@ class MainActivity:Activity() {
         button(panel,"检查并更新"){dialog.dismiss();updater.menu()}
         button(panel,"个人记录同步"){dialog.dismiss();show(4)}
         button(panel,"导出旧开发配置与草稿 → My Dev"){dialog.dismiss();exportDevMigration()}
-        button(panel,"My Dev 独立应用下载"){dialog.dismiss();link("https://github.com/z2846852/mydev/releases/latest")}
+        button(panel,"My Plan 独立应用下载"){dialog.dismiss();link("https://github.com/z2846852/myplan/releases/latest")}
         label(panel,"GitHub 账号",19f)
         label(panel,"用户名",12f)
         val name=EditText(this).apply{setText(owner);hint="GitHub 用户名";isSingleLine=true}
