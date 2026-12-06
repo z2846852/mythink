@@ -24,4 +24,28 @@ class CognitionEvidenceDocumentTest {
     @Test(expected=IllegalArgumentException::class) fun rejectsUnexpectedBook(){
         CognitionEvidenceDocument.parse(raw.replace("杂记.txt","other.txt"))
     }
+
+    private val unified="""{"schema_version":2,"version":3,"coverage":{"method":"synthetic"},
+      "evidence":[],
+      "models":[
+        {"id":"a","title":"A","status":"legacy_unreviewed","observations":["Pending review"],
+         "support":[],"counterevidence":[],"theme":"T","legacy_clues":[
+           {"id":1,"label":"Old","summary":"Old claim","status":"SELF","period":"Early",
+            "evidence":[{"book":"与小v的对话","line":null,"revision":null,"date":null,"event":"unknown","kind":"chat"}]}],
+         "internal_legacy_relations":[{"kind":"Contrast","reason":"Pending"}]},
+        {"id":"b","title":"B","status":"hypothesis","observations":["Test"],"support":[],"counterevidence":[]}],
+      "relations":[{"from":"a","to":"b","kind":"Pending","reasons":[{"kind":"Contrast","reason":"Review"}]}]}"""
+    @Test fun unifiedKeepsLegacyCluesSeparateFromReviewedEvidence(){
+        val d=CognitionEvidenceDocument.parse(unified)
+        assertEquals(3,d.version)
+        assertEquals("T",d.models.first().theme)
+        assertEquals(1,d.models.first().legacyClues.size)
+        assertEquals(1,d.models.first().internalRelations.size)
+        assertEquals(0,d.evidence.size)
+        assertEquals(0,d.models.first().support.size)
+        assertEquals("b",d.relations.single().to)
+    }
+    @Test(expected=IllegalArgumentException::class) fun rejectsDanglingUnifiedRelation(){
+        CognitionEvidenceDocument.parse(unified.replace("\"to\":\"b\"","\"to\":\"missing\""))
+    }
 }
