@@ -2,8 +2,6 @@ package com.z2846852.mysoul
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
@@ -15,7 +13,7 @@ import java.time.LocalDate
 import java.util.concurrent.Executor
 
 internal object DiaryJotDialog {
-    fun open(activity:Activity,store:DiaryStore,worker:Executor,mayFile:()->Boolean){
+    fun open(activity:Activity,store:DiaryStore,worker:Executor,sync:()->Unit){
         fun alive()=!activity.isDestroyed&&!activity.isFinishing
         fun feedback(message:String)=Toast.makeText(activity,message,Toast.LENGTH_SHORT).show()
         fun dp(n:Int)=(n*activity.resources.displayMetrics.density+.5f).toInt()
@@ -58,69 +56,9 @@ internal object DiaryJotDialog {
                 }
             }
         }
-        fun preview(j:DiaryJot,json:String){
-            val parts=runCatching{DiaryJotPlan.parse(j.text,json)}.getOrElse{
-                feedback(if(it is IllegalArgumentException)it.message?:"结果不合格式" else "没有读到有效的整理 JSON")
-                return
-            }
-            val content=parts.joinToString("\n\n"){p->"${j.date}  ·  ${p.book} / 碎碎念整理\n${p.title}\n${p.text}"}
-            val dialog=AlertDialog.Builder(activity).setTitle("归档预览 · ${parts.size} 段")
-                .setView(scroll(content)).setNegativeButton("取消",null)
-                .setPositiveButton("确认写入",null).create()
-            dialog.show()
-            val save=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            save.setOnClickListener{
-                if(!mayFile()){feedback("日记正在保存或同步，请稍后");return@setOnClickListener}
-                save.isEnabled=false
-                worker.execute{
-                    val result=runCatching{store.fileJot(j.id,json)}
-                    activity.runOnUiThread{
-                        if(!alive()||!dialog.isShowing)return@runOnUiThread
-                        if(result.isSuccess){dialog.dismiss();feedback("已写入日记草稿，原话仍保留");inbox()}
-                        else{save.isEnabled=true;feedback(result.exceptionOrNull()?.message?:"归档失败，原话仍保留")}
-                    }
-                }
-            }
-        }
-        fun importSuggestion(j:DiaryJot){
-            val edit=input("把 AI 返回的 JSON 粘贴到这里",160_000)
-            val dialog=AlertDialog.Builder(activity).setTitle("导入 AI 归类建议")
-                .setView(edit).setNegativeButton("取消",null).setPositiveButton("预览",null).create()
-            dialog.show()
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-                val json=edit.text.toString()
-                if(runCatching{DiaryJotPlan.parse(j.text,json)}.isFailure){
-                    edit.error="不是有效的归档建议，或改写、遗漏了原话"
-                }else{dialog.dismiss();preview(j,json)}
-            }
-        }
         fun view(j:DiaryJot){
-            val panel=android.widget.LinearLayout(activity).apply{orientation=android.widget.LinearLayout.VERTICAL}
-            panel.addView(scroll(j.text),android.widget.LinearLayout.LayoutParams(-1,0,1f))
-            val d=AlertDialog.Builder(activity).setTitle(j.date.toString()+(if(j.filed)" · 已归档" else " · 待整理"))
-                .setView(panel).setNegativeButton("返回"){_,_->inbox()}.create()
-            if(!j.filed)d.setButton(AlertDialog.BUTTON_POSITIVE,"整理"){_,_->
-                AlertDialog.Builder(activity).setTitle("怎么整理")
-                    .setItems(arrayOf("复制给 AI","粘贴 AI 建议","手动选一本书")){_,i->
-                        when(i){
-                            0->AlertDialog.Builder(activity).setTitle("复制原话与分类指令")
-                                .setMessage("会把这条碎碎念放入系统剪贴板。你可以贴给选定的 AI；My Think 不会自动上传或调用 AI。")
-                                .setNegativeButton("取消",null).setPositiveButton("复制"){_,_->
-                                    val clipboard=activity.getSystemService(ClipboardManager::class.java)
-                                    val clip=ClipData.newPlainText("碎碎念整理",DiaryJotPlan.prompt(j))
-                                    if(android.os.Build.VERSION.SDK_INT>=24)
-                                        clip.description.extras=android.os.PersistableBundle().apply{putBoolean("android.content.extra.IS_SENSITIVE",true)}
-                                    clipboard?.setPrimaryClip(clip)
-                                    feedback("已复制，回来后选择「粘贴 AI 建议」");inbox()
-                                }.show()
-                            1->importSuggestion(j)
-                            else->AlertDialog.Builder(activity).setTitle("选择一本书")
-                                .setItems(DiaryFormat.books.toTypedArray()){_,n->preview(j,DiaryJotPlan.whole(j,DiaryFormat.books[n]))}.show()
-                        }
-                    }.show()
-            }
-            d.show()
-            d.window?.setLayout(-1,(activity.resources.displayMetrics.heightPixels*.72).toInt())
+            AlertDialog.Builder(activity).setTitle(j.date.toString()+(if(j.synced)" · 已上传" else " · 待同步"))
+                .setView(scroll(j.text)).setPositiveButton("返回"){_,_->inbox()}.show()
         }
         inbox={
             if(alive()){
@@ -129,11 +67,12 @@ internal object DiaryJotDialog {
                 val builder=AlertDialog.Builder(activity).setTitle("碎碎念")
                     .setPositiveButton("＋ 新增"){_,_->capture()}.setNegativeButton("关闭",null)
                 if(rows.isEmpty())builder.setMessage(if(notes.isFailure)"读取失败，原记录未被改动。"
-                    else "按下新增，日期自动填。原话先存在本机，有空再归档。")
+                    else "按下新增，日期自动填。同步后，原话会进入私有 My Diary 的「碎碎念.txt」。")
                 else builder.setItems(rows.map{j->
-                    j.date.toString()+" · "+(if(j.filed)"已归档" else "待整理")+"\n"+
+                    j.date.toString()+" · "+(if(j.synced)"已上传" else "待同步")+"\n"+
                         j.text.trim().replace(Regex("\\s+")," ").take(52)
                 }.toTypedArray()){_,i->view(rows[i])}
+                if(rows.any{!it.synced})builder.setNeutralButton("同步"){_,_->sync()}
                 builder.show()
             }
         }

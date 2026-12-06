@@ -556,7 +556,7 @@ class MainActivity:Activity() {
             val result=runCatching{DiaryRemote(applicationContext,credential).sync(diaryStore)}
             runOnUiThread{
                 diaryRunning=false
-                diaryStatus=result.fold({r->"上传 "+r.uploaded+" 本 · 拉取 "+r.loaded+" 本"+if(r.errors.isEmpty())" · 完成" else "\n"+r.errors.joinToString("\n")},
+                diaryStatus=result.fold({r->"上传 "+r.uploaded+" 本 · 拉取 "+r.loaded+" 本 · 碎碎念 "+r.jots+" 条"+if(r.errors.isEmpty())" · 完成" else "\n"+r.errors.joinToString("\n")},
                     {e->"同步失败："+(e.message?:e.javaClass.simpleName).replace(credential,"[PAT]").take(200)})
                 if(!isDestroyed&&diaryFlush==null){if(screen==2)show(2) else if(screen==0)show(0)}
             }
@@ -1496,8 +1496,9 @@ class MainActivity:Activity() {
                 maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(4),0,dp(4))
                 setOnClickListener{diaryDiff("同步详情",diaryStatus)};body.addView(this)
             }
-            actionCard(body,"碎碎念","＋ 随手记 · 自动带日期 · 稍后归类",colors.purple){
-                DiaryJotDialog.open(this,diaryStore,diaryExecutor){!diaryRunning&&diaryFlush==null}
+            val jotPending=runCatching{diaryStore.jots().count{!it.synced}}.getOrDefault(0)
+            actionCard(body,"碎碎念","＋ 自动填日期 · 同步到 My Diary"+if(jotPending>0)" · 待同步 ${jotPending} 条" else "",colors.purple){
+                DiaryJotDialog.open(this,diaryStore,diaryExecutor){diarySync()}
             }
             if(books.isNotEmpty())diaryHeatmap(body,DiaryIndex.entries(books.associate{it.name to it.draft}))
             for(n in DiaryFormat.books){

@@ -69,21 +69,6 @@ internal class DiaryStore(context:Context) {
         val jot=DiaryJot(java.util.UUID.randomUUID().toString(),date,System.currentTimeMillis(),text)
         save(s.copy(jots=s.jots+jot))
     }
-    /** Preserve the note and update every target book plus the inbox receipt in one state write. */
-    @Synchronized fun fileJot(id:String,suggestion:String){
-        val s=load()
-        val jot=s.jots.firstOrNull{it.id==id}?:error("找不到这条碎碎念")
-        check(!jot.filed){"这条已经归档"}
-        val parts=DiaryJotPlan.parse(jot.text,suggestion)
-        val changed=parts.groupBy{it.book}.mapValues{(name,group)->
-            val old=s.books.firstOrNull{it.name==name}?:error(name+"尚未下载，请先同步")
-            val next=DiaryJotPlan.append(old.draft,jot.date,group)
-            old.copy(draft=next)
-        }
-        changed.keys.forEach{name->checkpoint(s.books.first{it.name==name},"碎碎念归档")}
-        save(s.copy(books=s.books.map{changed[it.name]?:it},
-            jots=s.jots.map{if(it.id==id)it.copy(filed=true)else it}))
-    }
     @Synchronized fun trash()=load().trash.sortedByDescending{it.time}
     @Synchronized fun snapshots(name:String):List<Snapshot>{
         require(name in DiaryFormat.books)
@@ -135,23 +120,24 @@ internal class DiaryStore(context:Context) {
         save(s.copy(books=s.books.map{if(it.name==target.name)it.copy(draft=next)else it},trash=s.trash.filter{it.id!=item.id}))
     }
     @Synchronized fun accept(expected:Book?,next:Book){acceptTogether(listOf(expected to next))}
-    @Synchronized fun acceptTogether(changes:List<Pair<Book?,Book>>){
+    @Synchronized fun acceptTogether(changes:List<Pair<Book?,Book>>,syncedJots:Set<String> = emptySet()){
         val s=load()
         check(changes.all{(old,next)->s.books.firstOrNull{it.name==next.name}==old}){"本地日记已变化，保留草稿，请重试"}
         changes.forEach{(old,next)->if(old!=null&&old.draft!=next.draft)checkpoint(old,"远端同步前")}
         val names=changes.map{it.second.name}.toSet()
-        save(s.copy(books=s.books.filter{it.name !in names}+changes.map{it.second}))
+        save(s.copy(books=s.books.filter{it.name !in names}+changes.map{it.second},
+            jots=s.jots.map{if(it.id in syncedJots)it.copy(synced=true)else it}))
     }
 }
 
 internal class DiaryRemote(context:Context,private val token:String) {
     private val client=GitHubClient(context,DIARY_REPO)
     data class RemoteBook(val sha:String,val text:String)
-    data class Outcome(val uploaded:Int,val loaded:Int,val errors:List<String>)
+    data class Outcome(val uploaded:Int,val loaded:Int,val errors:List<String>,val jots:Int=0)
     private fun checkPrivate():String{
         require(token.isNotBlank()){"请配置日记仓库 PAT"}
         val info=client.repositoryInfo(token)
-        check(info.optString("full_name").equals(DIARY_REPO,true)&&info.optBoolean("private")&&info.optString("visibility","private")=="private"){
+        check(info.optString("full_name").equals(DIARY_REPO,true)&&info.optLong("id")==1480750895L&&info.optBoolean("private")&&info.optString("visibility","private")=="private"){
             "仅允许同步指定的私有日记仓库"
         }
         return info.optString("default_branch").also{check(it.isNotBlank()){"日记仓库无默认分支"}}
@@ -169,6 +155,7 @@ internal class DiaryRemote(context:Context,private val token:String) {
     private companion object {
         const val MAX_GIT_FILE_BYTES=100*1024*1024
     }
+    private class MissingFile:java.io.IOException("日记文件不存在")
     private fun readApi(endpoint:String,accept:String,maxBytes:Int):ByteArray {
         val c=(URL(client.repositoryUrl+endpoint).openConnection() as HttpURLConnection).apply{
             instanceFollowRedirects=false;connectTimeout=15000;readTimeout=90000
@@ -178,6 +165,7 @@ internal class DiaryRemote(context:Context,private val token:String) {
         }
         try{
             val code=c.responseCode
+            if(code==404)throw MissingFile()
             check(code==200){"读取日记失败 HTTP "+code}
             return c.inputStream.use{input->
                 val out=java.io.ByteArrayOutputStream()
@@ -192,10 +180,13 @@ internal class DiaryRemote(context:Context,private val token:String) {
             }
         }finally{c.disconnect()}
     }
-    private fun remote(name:String,branch:String):RemoteBook{
+    private fun remote(name:String,branch:String):RemoteBook = remoteFile(path(name),branch)?:error("日记文件不存在")
+    private fun remoteFile(filePath:String,branch:String,optional:Boolean=false):RemoteBook?{
         // Object media type also returns metadata for files above 1 MiB, where
         // GitHub omits inline Base64 content. Fetch raw bytes from the immutable blob SHA.
-        val j=JSONObject(readApi(path(name)+"?ref="+enc(branch),"application/vnd.github.object+json",4_000_000).toString(Charsets.UTF_8))
+        val metadata=try{readApi(filePath+"?ref="+enc(branch),"application/vnd.github.object+json",4_000_000)}
+            catch(e:MissingFile){if(optional)return null else throw e}
+        val j=JSONObject(metadata.toString(Charsets.UTF_8))
         check(j.optString("type")=="file"){"不支持的日记文件格式"}
         val id=j.getString("sha")
         check(id.matches(Regex("[0-9a-f]{40}"))){"无效的远端文件 SHA"}
@@ -256,7 +247,12 @@ internal class DiaryRemote(context:Context,private val token:String) {
                 else->writes.add(local)
             }
         }
-        if(writes.isNotEmpty()){
+        val pendingJots=store.jots().filterNot{it.synced}.sortedBy{it.created}
+        val jotsRemote=if(pendingJots.isEmpty())null else remoteFile("/contents/"+enc("碎碎念.txt"),head,optional=true)
+        val jotsCurrent=jotsRemote?.text.orEmpty()
+        val jotsNext=DiaryJotInbox.append(jotsCurrent,pendingJots)
+        val writeJots=jotsNext!=jotsCurrent
+        if(writes.isNotEmpty()||writeJots){
             val tree=JSONArray()
             val parentTree=checkedSha(jsonRequest("GET","/git/commits/"+head).getJSONObject("tree").getString("sha"))
             for(book in writes){
@@ -266,14 +262,23 @@ internal class DiaryRemote(context:Context,private val token:String) {
                 tree.put(JSONObject().put("path",book.name+".txt").put("mode","100644").put("type","blob").put("sha",blob))
                 changes.add(book to book.copy(sha=blob,baseline=book.draft))
             }
+            if(writeJots){
+                val bytes=jotsNext.toByteArray(Charsets.UTF_8)
+                check(bytes.size<=MAX_GIT_FILE_BYTES){"碎碎念超过 GitHub 单文件上限，本机记录保留"}
+                check(!jotsNext.contains(token)&&!Regex("(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})").containsMatchIn(jotsNext)){"碎碎念含疑似 GitHub 凭据，未上传"}
+                val blob=checkedSha(jsonRequest("POST","/git/blobs",JSONObject().put("encoding","base64")
+                    .put("content",Base64.encodeToString(bytes,Base64.NO_WRAP))).getString("sha"))
+                check(blob==sha(bytes)){"碎碎念上传校验失败"}
+                tree.put(JSONObject().put("path","碎碎念.txt").put("mode","100644").put("type","blob").put("sha",blob))
+            }
             val treeSha=checkedSha(jsonRequest("POST","/git/trees",JSONObject().put("base_tree",parentTree).put("tree",tree)).getString("sha"))
-            val commit=checkedSha(jsonRequest("POST","/git/commits",JSONObject().put("message","diary: update "+writes.joinToString("、"){it.name}).put("tree",treeSha).put("parents",JSONArray().put(head))).getString("sha"))
+            val commit=checkedSha(jsonRequest("POST","/git/commits",JSONObject().put("message","diary: update "+(writes.map{it.name}+(if(writeJots)listOf("碎碎念") else emptyList())).joinToString("、")).put("tree",treeSha).put("parents",JSONArray().put(head))).getString("sha"))
             check(jsonRequest("GET",ref).getJSONObject("object").getString("sha")==head){"远端分支已更新，草稿保留"}
             val result=jsonRequest("PATCH",updateRef,JSONObject().put("sha",commit).put("force",false))
             check(result.getJSONObject("object").getString("sha")==commit){"Git 提交回执校验失败"}
         }
-        if(changes.isNotEmpty())store.acceptTogether(changes)
-        return Outcome(writes.size+recovered,loaded,emptyList())
+        if(changes.isNotEmpty()||pendingJots.isNotEmpty())store.acceptTogether(changes,pendingJots.map{it.id}.toSet())
+        return Outcome(writes.size+recovered,loaded,emptyList(),pendingJots.size)
     }
     fun history(page:Int):JSONArray {
         val branch=checkPrivate()
