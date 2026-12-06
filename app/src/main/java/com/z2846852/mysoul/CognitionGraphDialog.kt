@@ -2,8 +2,6 @@ package com.z2846852.mysoul
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Intent
-import android.net.Uri
 import android.util.AtomicFile
 import android.view.WindowManager
 import android.widget.Button
@@ -61,11 +59,10 @@ internal object CognitionGraphDialog {
             x.evidence.forEach{e->
                 val row=text(e.book+" · "+e.kind+"\n条目前缀："+(e.date?:"未标")+" · 叙述时期："+e.event+(e.line?.let{" · 第 ${it} 行"}?:""))
                 if(e.revision!=null&&e.line!=null){
-                    row.text=row.text.toString()+" · 查看原处"
+                    row.text=row.text.toString()+" · 在日记中查看"
                     row.isFocusable=true
                     row.setOnClickListener{
-                        val url="https://github.com/"+CognitionRun.REPO+"/blob/"+e.revision+"/"+Uri.encode(e.book)+"#L"+e.line
-                        runCatching{activity.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}
+                        (activity as? MainActivity)?.openCognitionDiary(e.book,e.revision,e.line,e.line)
                     }
                 }
             }
