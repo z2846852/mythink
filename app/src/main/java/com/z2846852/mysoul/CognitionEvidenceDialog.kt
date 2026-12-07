@@ -72,7 +72,7 @@ internal object CognitionEvidenceDialog {
             val config=activity.resources.configuration
             val columns=if(config.screenWidthDp<340||config.fontScale>=1.3f)1 else 2
             groups.entries.toList().chunked(columns).forEachIndexed{rowIndex,entries->
-                val row=LinearLayout(activity).apply{baselineAligned=false}
+                val row=LinearLayout(activity).apply{setBaselineAligned(false)}
                 list.addView(row,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(12)})
                 entries.forEachIndexed{column,entry->
                     val index=rowIndex*columns+column

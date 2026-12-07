@@ -62,7 +62,8 @@ class MainActivity:Activity() {
     private var token=""
     private var vaultError=""
     private var owner="z2846852"
-    private val tabs=listOf("时间线","","日记","认知","","财务")
+    private val tabs=listOf("时间线","","日记","认知","","财务","破茧")
+    private var horizonKind=HorizonKind.FACT
     override fun onCreate(state:Bundle?){super.onCreate(state)
         val oldVersionPrefs=getSharedPreferences("mykit-update-z2846852:mysoul",MODE_PRIVATE)
         val nextVersionPrefs=getSharedPreferences("mykit-update-z2846852:mythink",MODE_PRIVATE)
@@ -150,8 +151,8 @@ class MainActivity:Activity() {
             root.addView(header)
         }else{
             val heading=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
-            label(heading,if(n==4)"同步" else tabs[n],27f)
-            label(heading,if(n==4)"个人记录同步" else "MY THINK / "+listOf("","","DIARY","BRAIN","","FINANCE")[n],11f)
+            label(heading,when(n){4->"同步";6->"破除信息茧房";else->tabs[n]},27f)
+            label(heading,if(n==4)"个人记录同步" else "MY THINK / "+listOf("","","DIARY","BRAIN","","FINANCE","EXPLORE")[n],11f)
             header.addView(heading,LinearLayout.LayoutParams(0,-2,1f))
             val settings=TextView(this).apply{text="设置";textSize=14f;setTextColor(colors.muted);gravity=Gravity.CENTER;setPadding(dp(14),dp(12),dp(14),dp(12));background=shape(colors.panel,14,colors.line);setOnClickListener{settings()}}
             if(n==3)header.addView(diaryTap("福利清单","打开福利清单",14f,colors.purple){openWelfare()},LinearLayout.LayoutParams(dp(72),dp(48)))
@@ -170,10 +171,10 @@ class MainActivity:Activity() {
         body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(0,dp(if(n==1)0 else 6),0,dp(if(n==1)4 else 10))}
         scroll.addView(body);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         val nav=LinearLayout(this).apply{background=shape(colors.panel,22,colors.line);setPadding(dp(4),dp(5),dp(4),dp(5))}
-        val glyphs=listOf("◉","⌘","▤","◇","⇅","¥")
+        val glyphs=listOf("◉","⌘","▤","◇","⇅","¥","✧")
         tabs.forEachIndexed{i,t->
             if(i==1||i==4)return@forEachIndexed
-            val item=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6));isFocusable=true;isClickable=true;contentDescription=t;isSelected=i==n
+            val item=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6));isFocusable=true;isClickable=true;contentDescription=if(i==6)"破除信息茧房" else t;isSelected=i==n
                 if(i==n)background=shape(colors.selected,16);setOnClickListener{show(i)}}
             val symbol=TextView(this).apply{text=glyphs[i];textSize=20f;gravity=Gravity.CENTER;setTextColor(if(i==n)colors.purple else colors.muted)}
             val caption=TextView(this).apply{text=t;textSize=11f;gravity=Gravity.CENTER;setTextColor(if(i==n)colors.text else colors.muted)}
@@ -189,7 +190,7 @@ class MainActivity:Activity() {
         }
         if(n!=2||diaryBook==null)root.addView(nav)
         setContentView(root);root.requestApplyInsets()
-        when(n){0->home();2->diary();3->brain();4->sync();5->finance()}
+        when(n){0->home();2->diary();3->brain();4->sync();5->finance();6->horizon()}
     }
     private var timelineScope="全部日期"
     private var timelineKind="全部"
@@ -1444,7 +1445,7 @@ class MainActivity:Activity() {
     }
     @Suppress("DEPRECATION")
     override fun onBackPressed(){
-        if(screen==4||screen==5)show(0) else if(screen==2&&diaryBook!=null&&diaryFlush==null)diaryBack() else super.onBackPressed()
+        if(screen in setOf(4,5,6))show(0) else if(screen==2&&diaryBook!=null&&diaryFlush==null)diaryBack() else super.onBackPressed()
     }
     private fun diaryText(value:String,size:Float,color:Int,bold:Boolean=false)=TextView(this).apply{
         text=value;textSize=size;setTextColor(color)
@@ -1677,6 +1678,68 @@ class MainActivity:Activity() {
     private var cognitionCategory=""
     private var cognitionQuery=""
     private var cognitionChanges=false
+    private fun horizon(){
+        val storage=getSharedPreferences("horizon_notes",MODE_PRIVATE)
+        val loaded=runCatching{HorizonNotes.decode(storage.getString("notes",null)?:"[]")}
+        val filter=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setBaselineAligned(false)}
+        body.addView(filter)
+        HorizonKind.entries.forEach{kind->
+            val selected=kind==horizonKind
+            val tab=diaryTap(kind.label,kind.label,12f,if(selected)colors.purple else colors.muted){
+                horizonKind=kind;show(6)
+            }
+            tab.isSelected=selected
+            tab.background=shape(if(selected)colors.selected else colors.panel,12,colors.line)
+            filter.addView(tab,LinearLayout.LayoutParams(0,dp(48),1f).apply{marginEnd=dp(3)})
+        }
+        label(body,horizonKind.description,14f)
+        val current=loaded.getOrElse{
+            label(body,"本机记录无法读取，已保留原数据。",14f);return
+        }
+        button(body,"＋ 添加"+horizonKind.label){editHorizon(current,null)}
+        val matching=current.filter{it.kind==horizonKind}
+        if(matching.isEmpty())label(body,"还没有记录。此页仅保存在本机，不写入认知模型。",14f)
+        matching.forEach{n->actionCard(body,n.title,n.detail,colors.purple){editHorizon(current,n)}}
+    }
+    private fun editHorizon(current:List<HorizonNote>,old:HorizonNote?){
+        val kind=old?.kind?:horizonKind
+        val editor=LinearLayout(this).apply{
+            orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(4),dp(20),dp(8))
+        }
+        val title=android.widget.EditText(this).apply{
+            hint="标题";setSingleLine(true);setText(old?.title.orEmpty())
+            filters=arrayOf(android.text.InputFilter.LengthFilter(120))
+        }
+        val detail=android.widget.EditText(this).apply{
+            hint=kind.prompt;gravity=Gravity.TOP;minLines=3;maxLines=6
+            inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            setText(old?.detail.orEmpty())
+            filters=arrayOf(android.text.InputFilter.LengthFilter(2000))
+        }
+        editor.addView(title);editor.addView(detail)
+        val dialog=AlertDialog.Builder(this).setTitle(kind.label)
+            .setView(editor).setNegativeButton("取消",null).setPositiveButton("保存",null).create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            val heading=title.text.toString().trim()
+            val bodyText=detail.text.toString().trim()
+            if(heading.isEmpty()){title.error="请填标题";return@setOnClickListener}
+            if(bodyText.isEmpty()){detail.error="请填内容";return@setOnClickListener}
+            val note=HorizonNote(old?.id?:java.util.UUID.randomUUID().toString(),kind,heading,bodyText)
+            val next=HorizonNotes.upsert(current,note)
+            val storage=getSharedPreferences("horizon_notes",MODE_PRIVATE)
+            val save=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            save.isEnabled=false
+            executor.execute{
+                val saved=runCatching{storage.edit().putString("notes",HorizonNotes.encode(next)).commit()}.getOrDefault(false)
+                runOnUiThread{
+                    if(isDestroyed||isFinishing)return@runOnUiThread
+                    if(saved){dialog.dismiss();if(screen==6)show(6)}
+                    else {save.isEnabled=true;toast("保存失败，原记录未改动")}
+                }
+            }
+        }
+    }
     private fun openWelfare(){WelfareBoard(this,prefs){if(!isDestroyed&&screen==3)show(3)}.open()}
     private fun welfarePanel(){
         val selected=WelfareCatalog.decode(prefs.getStringSet("cognition_welfare_selection_v1",emptySet()).orEmpty())
