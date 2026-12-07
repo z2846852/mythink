@@ -60,6 +60,7 @@ class MainActivity:Activity() {
     private var diaryPage=1
     private var diaryRepo=""
     private var token=""
+    private val featureUsage by lazy{ThinkFeatureUsage.get(this)}
     private var vaultError=""
     private var owner="z2846852"
     private val tabs=listOf("时间线","","日记","认知","","财务","茧房")
@@ -85,6 +86,7 @@ class MainActivity:Activity() {
         if(intent.getBooleanExtra("open_diary",false)&&screen!=2)show(2)
     }
     private fun openGallery(){
+        featureUsage.record(ThinkFeature.ALBUM)
         startActivity(Intent(this,GalleryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
     }
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
@@ -175,7 +177,7 @@ class MainActivity:Activity() {
         listOf(0,2,3,6,5).forEach{i->
             val t=tabs[i]
             val item=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6));isFocusable=true;isClickable=true;contentDescription=t;isSelected=i==n
-                if(i==n)background=shape(colors.selected,16);setOnClickListener{show(i)}}
+                if(i==n)background=shape(colors.selected,16);setOnClickListener{openFeatureTab(i)}}
             val symbol=TextView(this).apply{text=glyphs[i];textSize=20f;gravity=Gravity.CENTER;setTextColor(if(i==n)colors.purple else colors.muted)}
             val caption=TextView(this).apply{text=t;textSize=11f;gravity=Gravity.CENTER;setTextColor(if(i==n)colors.text else colors.muted)}
             item.addView(symbol);item.addView(caption);nav.addView(item,LinearLayout.LayoutParams(0,-2,1f))
@@ -192,11 +194,16 @@ class MainActivity:Activity() {
         setContentView(root);root.requestApplyInsets()
         when(n){0->home();2->diary();3->brain();4->sync();5->finance();6->horizon()}
     }
+    private fun openFeatureTab(next:Int){
+        ThinkFeature.forTabEntry(screen,next)?.let(featureUsage::record)
+        show(next)
+    }
     private var timelineScope="全部日期"
     private var timelineKind="全部"
     private var timelinePage=0
 
     private fun openThisDayReplay(){
+        featureUsage.record(ThinkFeature.THIS_DAY)
         val gallery=DiaryPhotoGallery(this,prefs,diaryExecutor)
         ThisDayReplay.open(this,diaryExecutor,diaryStore,gallery,
             requestPhotos={refresh->
@@ -396,7 +403,7 @@ class MainActivity:Activity() {
         val book=runCatching{diaryStore.read("杂记")}.getOrNull()
         if(book==null){
             label(body,"尚无本地杂记，请先在日记模块同步。")
-            button(body,"打开日记"){show(2)}
+            button(body,"打开日记"){openFeatureTab(2)}
         }
         val current=book?.let{FinanceDiary.extract(it.draft,if(it.pending)"本地未同步草稿" else "本地 blob "+it.sha.take(8))}.orEmpty()
         val all=FinanceDiary.merge(current,financeOld)
@@ -494,6 +501,7 @@ class MainActivity:Activity() {
             .setPositiveButton("保存",null).setNegativeButton("关闭",null).create()
         button(panel,"检查并更新"){dialog.dismiss();updater.menu()}
         button(panel,"个人记录同步"){dialog.dismiss();show(4)}
+        button(panel,"功能使用统计"){dialog.dismiss();ThinkUsageSettings.show(this,featureUsage,token)}
         button(panel,"导出旧开发配置与草稿 → My Plan"){dialog.dismiss();exportDevMigration()}
         button(panel,"My Plan 独立应用下载"){dialog.dismiss();link("https://github.com/z2846852/myplan/releases/latest")}
         label(panel,"GitHub 账号",19f)
@@ -545,7 +553,7 @@ class MainActivity:Activity() {
         prefs.edit().putString("diary_auto_day",day).apply()
         diarySync(includeJots=false)
     }
-    override fun onResume(){super.onResume();diaryDaily()}
+    override fun onResume(){super.onResume();diaryDaily();featureUsage.onOpen(token)}
     override fun onPause(){diaryFlush?.invoke();super.onPause()}
     private fun diarySync(includeJots:Boolean=true,onlyJots:Boolean=false){
         if(diaryRunning||diaryFlush!=null)return
@@ -1493,6 +1501,7 @@ class MainActivity:Activity() {
                 row.addView(diaryTap("同步",syncDescription,14f,syncTint){diarySync()},LinearLayout.LayoutParams(dp(52),dp(44)))
                 row.addView(diaryTap("搜索","全局搜索",14f){diaryGlobalSearch()},LinearLayout.LayoutParams(dp(46),dp(44)))
                 row.addView(diaryTap("碎碎念","新增碎碎念",13f,colors.purple){
+                    featureUsage.record(ThinkFeature.JOTS)
                     DiaryJotDialog.open(this,diaryStore,diaryExecutor){if(!isDestroyed&&screen==2)show(2)}
                 },LinearLayout.LayoutParams(dp(62),dp(44)))
                 row.addView(diaryTap("⋯","更多日记功能",24f){
@@ -1864,7 +1873,10 @@ class MainActivity:Activity() {
             }
         }
     }
-    private fun openWelfare(){WelfareBoard(this,prefs){if(!isDestroyed&&screen==3)show(3)}.open()}
+    private fun openWelfare(){
+        featureUsage.record(ThinkFeature.WELFARE)
+        WelfareBoard(this,prefs){if(!isDestroyed&&screen==3)show(3)}.open()
+    }
     private fun welfarePanel(){
         val selected=WelfareCatalog.decode(prefs.getStringSet("cognition_welfare_selection_v1",emptySet()).orEmpty())
         actionCard(body,"福利星球 · 已点亮 ${selected.size}/${WelfareCatalog.options.size}",
@@ -1875,6 +1887,7 @@ class MainActivity:Activity() {
 
     private fun brain(){
         actionCard(body,"认知星图与模型","星图 · 时间轴 · 模型 · 原文证据",colors.purple){
+            featureUsage.record(ThinkFeature.COGNITION_MODELS)
             CognitionEvidenceDialog.open(this,token,executor)
         }
         welfarePanel()
