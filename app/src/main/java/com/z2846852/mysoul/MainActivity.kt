@@ -1519,6 +1519,9 @@ class MainActivity:Activity() {
                 maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(4),0,dp(4))
                 setOnClickListener{diaryDiff("同步详情",diaryStatus)};body.addView(this)
             }
+            actionCard(body,"我的餐桌","想试 · 做过 · 口味偏好",colors.purple){
+                MealBoard(this,token,diaryExecutor).open()
+            }
             if(books.isNotEmpty())diaryHeatmap(body,DiaryIndex.entries(books.associate{it.name to it.draft}))
             for(n in DiaryFormat.books){
                 val b=books.firstOrNull{it.name==n}
