@@ -469,7 +469,7 @@ internal class WelfareBoard(
         val option=catalog.firstOrNull{it.id==id}?:return
         val key=ResearchRecords.Key(id,option.title,option.category)
         val policy=runCatching{ResearchRecords.policies(prefs)[key]?:ResearchRecords.Policy()}.getOrElse{
-            android.widget.Toast.makeText(activity,"研究资料读取失败",0).show();return
+            android.widget.Toast.makeText(activity,"研究资料读取失败",android.widget.Toast.LENGTH_SHORT).show();return
         }
         val state=policy.state?:if(id in selected)ResearchRecords.State.EXPERIENCED else ResearchRecords.State.UNEXPLORED
         val choices=ResearchRecords.State.values()
@@ -487,7 +487,7 @@ internal class WelfareBoard(
             val target=if(scope.isChecked)ResearchRecords.Scope.RESEARCH else ResearchRecords.Scope.MISC
             runCatching{ResearchRecords.save(prefs,mapOf(key to policy.copy(state=s,scope=target)))}
                 .onSuccess{setSelected(id,s.lit);d.dismiss();refreshContent()}
-                .onFailure{android.widget.Toast.makeText(activity,"保存失败："+it.message,1).show()}
+                .onFailure{android.widget.Toast.makeText(activity,"保存失败："+it.message,android.widget.Toast.LENGTH_LONG).show()}
         }
         group.check(choices.indexOf(state)+1000)
         d.setButton(AlertDialog.BUTTON_POSITIVE,"保存"){_,_->save(choices[(group.checkedRadioButtonId-1000).coerceIn(0,choices.lastIndex)])}

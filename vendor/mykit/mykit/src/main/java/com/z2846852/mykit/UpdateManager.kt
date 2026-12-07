@@ -227,7 +227,7 @@ class UpdateManager(private val activity: android.app.Activity, private val conf
             var failure:String?=null
             var upToDate=false
             try{
-                val pat=token();require(!config.requiresToken || pat.isNotBlank()){"请配置 PAT"};dir.mkdirs()
+                val pat=if(config.requiresToken)token() else "";require(!config.requiresToken || pat.isNotBlank()){"请配置 PAT"};dir.mkdirs()
                 val meta=File(dir,"release.json");download(repo+"/releases/latest",pat,false,meta,2_000_000)
                 val release=JSONObject(meta.readText())
                 val version=config.parseVersion(release.getString("tag_name"))
@@ -239,18 +239,25 @@ class UpdateManager(private val activity: android.app.Activity, private val conf
                     error("Release 缺少 "+name)
                 }
                 fun address(a:JSONObject)=repo+"/releases/assets/"+a.getLong("id")+"?download=1"
+                fun direct(name:String)="https://github.com/${config.repository}/releases/download/${config.tagPrefix}${version}/${name}"
                 fun fetchAsset(name:String,file:File,expected:Long,hash:String,desc:String){
                     stage=desc
                     val a=asset(name)
                     require(a.getLong("size")==expected){"Release 与更新索引大小不一致"}
                     val digest=a.optString("digest").removePrefix("sha256:")
                     if(digest.matches(Regex("[a-f0-9]{64}")))require(digest==hash){"Release 与索引 SHA256 不一致"}
-                    downloadAsset(address(a),pat,file,expected,hash,desc)
+                    // Public Releases have a direct browser route and require no personal token.
+                    // Keep the same size, hash and package checks on either network route.
+                    if(config.requiresToken)downloadAsset(address(a),pat,file,expected,hash,desc)
+                    else try{downloadAsset(direct(name),"",file,expected,hash,desc)}
+                    catch(e:IOException){downloadAsset(address(a),"",file,expected,hash,desc)}
                 }
                 stage="获取差分索引";report(Transfer(stage))
                 val mf=File(dir,"manifest.json")
                 val ma=asset(config.manifestAsset)
-                download(address(ma),pat,true,mf,1_000_000)
+                if(config.requiresToken)download(address(ma),pat,true,mf,1_000_000)
+                else try{download(direct(config.manifestAsset),"",true,mf,1_000_000)}
+                catch(e:IOException){download(address(ma),"",true,mf,1_000_000)}
                 require(mf.length()==ma.getLong("size")){"索引长度不一致"}
                 val md=ma.optString("digest").removePrefix("sha256:")
                 if(md.matches(Regex("[a-f0-9]{64}")))require(ApkDeltaPatch.sha256(mf)==md){"索引 SHA256 不一致"}
@@ -348,6 +355,14 @@ class UpdateManager(private val activity: android.app.Activity, private val conf
             toast("无法打开系统安装权限设置："+(e.message?:""))
         }
     }
+    private fun openSystemInstaller(apk:File){
+        val uri=FileProvider.getUriForFile(activity,activity.packageName+".mykit.updates",apk)
+        val intent=Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        intent.clipData=android.content.ClipData.newRawUri("APK",uri)
+        activity.startActivity(intent)
+    }
+
     private fun install(apk:File){
         if(!activity.packageManager.canRequestPackageInstalls()){
             requestInstallPermission(apk)
@@ -361,6 +376,9 @@ class UpdateManager(private val activity: android.app.Activity, private val conf
             require(pi.packageName==activity.packageName && cert(apk.absolutePath)==cert()){"包名或签名不匹配"}
             val code=if(Build.VERSION.SDK_INT>=28)pi.longVersionCode else pi.versionCode.toLong()
             require(code>currentVersion){"安装包不是更新版本"}
+            // For affected hosts open the system installer directly from the foreground screen.
+            // If the ROM cannot handle it, keep the session route available as a fallback.
+            if(config.preferSystemInstaller&&runCatching{openSystemInstaller(apk)}.isSuccess)return
             val installer=pm.packageInstaller
             val params=PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(activity.packageName)
@@ -387,13 +405,7 @@ class UpdateManager(private val activity: android.app.Activity, private val conf
             installPrefs.edit().putString("last_result",detail).apply()
             AlertDialog.Builder(activity).setTitle("无法提交安装").setMessage(detail).setPositiveButton("确定",null)
                 .setNeutralButton("传统安装"){_,_->
-                    try{
-                        val uri=FileProvider.getUriForFile(activity,activity.packageName+".mykit.updates",apk)
-                        val intent=Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        intent.clipData=android.content.ClipData.newRawUri("APK",uri)
-                        activity.startActivity(intent)
-                    }catch(ex:Exception){toast(ex.message?:"无法打开安装器")}
+                    try{openSystemInstaller(apk)}catch(ex:Exception){toast(ex.message?:"无法打开安装器")}
                 }.show()
         }
     }

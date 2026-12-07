@@ -24,6 +24,7 @@ internal class WelfareGraphView(
     private val explicitRelations: List<Pair<Int, Int>>? = null,
     private val onToggle: ((Int) -> Unit)? = null,
     private val persistentSelection: Boolean = onToggle != null,
+    private val centerSparse: Boolean = false,
     private val onFocusChanged: (Int?) -> Unit
 ) : View(context) {
     data class Node(val id: Int, val title: String, val category: String, val selected: Boolean, val hasNote: Boolean, val keyword: String)
@@ -39,6 +40,7 @@ internal class WelfareGraphView(
     private val normalFace = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
     private val palette = listOf("#7AEBD4", "#72B8FF", "#AEA0FF", "#EA96EF", "#FF9CB5", "#FDB78A", "#F9DA7F", "#AFF0A0", "#77E1FF", "#98A8FF").map { Color.parseColor(it) }
     private var dataById = nodes.associateBy { it.id }
+    private val sparse = centerSparse && catalog.map { it.category }.distinct().size == 1 && catalog.size <= 5
     private val clusters = place(catalog)
     private val starsById = clusters.flatMap { it.members }.associateBy { it.id }
     private var visibleStars = starsById.values.filter { it.id in dataById }
@@ -94,17 +96,18 @@ internal class WelfareGraphView(
     private fun updateLitRelations() {
         if (!persistentSelection) return
         val all = starsById.values.map { WelfareGraphLayout.Star(it.id, it.group, WelfareGraphLayout.Point(it.position.x, it.position.y)) }
-        litRelations = WelfareGraphLayout.litRelations(all, dataById.keys, dataById.values.filter { it.selected }.mapTo(hashSetOf()) { it.id }, bridges)
+        litRelations = if(explicitRelations!=null)emptyList() else WelfareGraphLayout.litRelations(all, dataById.keys, dataById.values.filter { it.selected }.mapTo(hashSetOf()) { it.id }, bridges)
     }
 
     private fun place(nodes: List<Node>): List<Cluster> {
         return nodes.sortedBy { it.id }.groupBy { it.category }.entries.mapIndexed { index, (category, items) ->
             // Freeze the positions from the complete catalog, never from a filter or a selection.
-            val (x, y) = WelfareGraphLayout.center(index)
+            val (x, y) = if(sparse) WelfareGraphLayout.Point(500f,195f) else WelfareGraphLayout.center(index)
             val center = PointF(x, y)
             val color = palette[index % palette.size]
             val members = items.mapIndexed { i, node ->
-                val (px, py) = WelfareGraphLayout.position(index, i, items.size)
+                val (px, py) = if(sparse) WelfareGraphLayout.Point(x+(i-(items.size-1)/2f)*158f,
+                    y+if(i%2==0)24f else -18f) else WelfareGraphLayout.position(index, i, items.size)
                 Star(node.id, PointF(px, py), color, index)
             }
             val glow = RadialGradient(x, y, 175f, intArrayOf(
@@ -223,6 +226,7 @@ internal class WelfareGraphView(
         visibleStars.forEach { star ->
             val node = dataById[star.id] ?: return@forEach
             val active = node.selected || star.id == focusedId
+            if (node.keyword.isBlank()) return@forEach
             val tint = if (active) star.color else soften(star.color)
             val showDetail = zoom >= 2.35f
             val rows = if (showDetail) labelRows(node.title, node.keyword, labelSize) else listOf(node.keyword)

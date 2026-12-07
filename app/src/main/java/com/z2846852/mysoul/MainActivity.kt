@@ -48,7 +48,7 @@ class MainActivity:Activity() {
     private val vault by lazy{SecureStore(this,"soul_vault","soul_token_v1")}
     private val updater by lazy{UpdateManager(this,UpdateConfig(
         repository="z2846852/mythink",tagPrefix="v0.1.",apkAsset="MyThink-release.apk",
-        manifestAsset="MyThink-updates.json",requiresToken=false))}
+        manifestAsset="MyThink-updates.json",requiresToken=false,preferSystemInstaller=true))}
     private val colors=SoulColors
     private var syncRunning=false
     private var syncStatus:TextView?=null
@@ -62,8 +62,7 @@ class MainActivity:Activity() {
     private var token=""
     private var vaultError=""
     private var owner="z2846852"
-    private val tabs=listOf("时间线","","日记","认知","","财务","破茧")
-    private var horizonKind=HorizonKind.FACT
+    private val tabs=listOf("时间线","","日记","认知","","财务","茧房")
     override fun onCreate(state:Bundle?){super.onCreate(state)
         val oldVersionPrefs=getSharedPreferences("mykit-update-z2846852:mysoul",MODE_PRIVATE)
         val nextVersionPrefs=getSharedPreferences("mykit-update-z2846852:mythink",MODE_PRIVATE)
@@ -151,7 +150,7 @@ class MainActivity:Activity() {
             root.addView(header)
         }else{
             val heading=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
-            label(heading,when(n){4->"同步";6->"破除信息茧房";else->tabs[n]},27f)
+            label(heading,when(n){4->"同步";6->"茧房";else->tabs[n]},27f)
             label(heading,if(n==4)"个人记录同步" else "MY THINK / "+listOf("","","DIARY","BRAIN","","FINANCE","EXPLORE")[n],11f)
             header.addView(heading,LinearLayout.LayoutParams(0,-2,1f))
             val settings=TextView(this).apply{text="设置";textSize=14f;setTextColor(colors.muted);gravity=Gravity.CENTER;setPadding(dp(14),dp(12),dp(14),dp(12));background=shape(colors.panel,14,colors.line);setOnClickListener{settings()}}
@@ -169,12 +168,13 @@ class MainActivity:Activity() {
         }
         val scroll=ScrollView(this).apply{isFillViewport=true;clipToPadding=n==2;isVerticalScrollBarEnabled=n!=1&&n!=2}
         body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(0,dp(if(n==1)0 else 6),0,dp(if(n==1)4 else 10))}
-        scroll.addView(body);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        if(n==6)root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
+        else {scroll.addView(body);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))}
         val nav=LinearLayout(this).apply{background=shape(colors.panel,22,colors.line);setPadding(dp(4),dp(5),dp(4),dp(5))}
         val glyphs=listOf("◉","⌘","▤","◇","⇅","¥","✧")
-        tabs.forEachIndexed{i,t->
-            if(i==1||i==4)return@forEachIndexed
-            val item=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6));isFocusable=true;isClickable=true;contentDescription=if(i==6)"破除信息茧房" else t;isSelected=i==n
+        listOf(0,2,3,6,5).forEach{i->
+            val t=tabs[i]
+            val item=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6));isFocusable=true;isClickable=true;contentDescription=t;isSelected=i==n
                 if(i==n)background=shape(colors.selected,16);setOnClickListener{show(i)}}
             val symbol=TextView(this).apply{text=glyphs[i];textSize=20f;gravity=Gravity.CENTER;setTextColor(if(i==n)colors.purple else colors.muted)}
             val caption=TextView(this).apply{text=t;textSize=11f;gravity=Gravity.CENTER;setTextColor(if(i==n)colors.text else colors.muted)}
@@ -1681,28 +1681,79 @@ class MainActivity:Activity() {
     private fun horizon(){
         val storage=getSharedPreferences("horizon_notes",MODE_PRIVATE)
         val loaded=runCatching{HorizonNotes.decode(storage.getString("notes",null)?:"[]")}
-        val filter=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setBaselineAligned(false)}
-        body.addView(filter)
-        HorizonKind.entries.forEach{kind->
-            val selected=kind==horizonKind
-            val tab=diaryTap(kind.label,kind.label,12f,if(selected)colors.purple else colors.muted){
-                horizonKind=kind;show(6)
-            }
-            tab.isSelected=selected
-            tab.background=shape(if(selected)colors.selected else colors.panel,12,colors.line)
-            filter.addView(tab,LinearLayout.LayoutParams(0,dp(48),1f).apply{marginEnd=dp(3)})
-        }
-        label(body,horizonKind.description,14f)
-        val current=loaded.getOrElse{
+        val notes=loaded.getOrElse{
             label(body,"本机记录无法读取，已保留原数据。",14f);return
         }
-        button(body,"＋ 添加"+horizonKind.label){editHorizon(current,null)}
-        val matching=current.filter{it.kind==horizonKind}
-        if(matching.isEmpty())label(body,"还没有记录。此页仅保存在本机，不写入认知模型。",14f)
-        matching.forEach{n->actionCard(body,n.title,n.detail,colors.purple){editHorizon(current,n)}}
+        val tools=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
+        body.addView(tools)
+        tools.addView(diaryText("${notes.size+HorizonFacts.entries.size} 颗星",14f,colors.muted).apply{
+            gravity=Gravity.CENTER_VERTICAL
+        },LinearLayout.LayoutParams(0,dp(48),1f))
+        val ordered=HorizonFacts.allWith(notes)
+        fun marks(id:String)=HorizonMarks.decode(storage.getInt("marks:"+id,0))
+        fun choose(){
+            if(ordered.isEmpty()){toast("还没有记录");return}
+            AlertDialog.Builder(this).setTitle("茧房 · 全部记录")
+                .setItems(ordered.map{it.kind.label+" · "+it.title}.toTypedArray()){_,index->
+                    showHorizonNote(notes,ordered[index])
+                }.setNegativeButton("关闭",null).show()
+        }
+        tools.addView(diaryTap("列表","查看全部记录",14f){choose()},LinearLayout.LayoutParams(dp(48),dp(48)))
+        tools.addView(diaryTap("＋ 添加","新增茧房记录",14f){
+            val kinds=HorizonKind.entries
+            AlertDialog.Builder(this).setTitle("添加哪种记录？")
+                .setItems(kinds.map{it.label+"｜"+it.description}.toTypedArray()){_,index->
+                    editHorizon(notes,null,kinds[index])
+                }.setNegativeButton("取消",null).show()
+        },LinearLayout.LayoutParams(dp(72),dp(48)))
+        val nodes=ordered.mapIndexed{i,n->
+            WelfareGraphView.Node(i+1,n.title,n.kind.label,marks(n.id).known,marks(n.id).tried,HorizonFacts.find(n.id)?.keyword.orEmpty())
+        }
+        val inspector=diaryText("点星查看事实和出处",15f,colors.muted).apply{
+            gravity=Gravity.CENTER_VERTICAL;setPadding(dp(10),dp(7),dp(10),dp(7))
+            maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
+        }
+        val surface=WelfareGraphView(this,nodes,nodes,explicitRelations=emptyList(),persistentSelection=true,centerSparse=true){id->
+            val n=id?.let{ordered.getOrNull(it-1)}
+            inspector.text=n?.let{listOfNotNull(it.title, "已知道".takeIf{_->marks(it.id).known}, "已尝试".takeIf{_->marks(it.id).tried}).joinToString(" · ")+"  ›"}?:
+                ("点星查看事实和出处")
+            inspector.setOnClickListener(if(n==null)null else android.view.View.OnClickListener{showHorizonNote(notes,n)})
+            inspector.isFocusable=n!=null
+            inspector.isClickable=n!=null
+        }
+        surface.contentDescription="茧房星图，点一颗星可选中记录，可缩放拖动。也可用列表查看全部记录。"
+        body.addView(surface,LinearLayout.LayoutParams(-1,0,1f))
+        body.addView(inspector,LinearLayout.LayoutParams(-1,dp(56)))
     }
-    private fun editHorizon(current:List<HorizonNote>,old:HorizonNote?){
-        val kind=old?.kind?:horizonKind
+    private fun showHorizonNote(notes:List<HorizonNote>,note:HorizonNote){
+        val storage=getSharedPreferences("horizon_notes",MODE_PRIVATE)
+        val key="marks:"+note.id
+        val marks=HorizonMarks.decode(storage.getInt(key,0))
+        val fact=HorizonFacts.find(note.id)
+        val view=LinearLayout(this).apply{
+            orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(4),dp(20),dp(8))
+        }
+        label(view,note.kind.label+"\n\n"+note.detail,16f)
+        listOfNotNull(fact?.source,fact?.extraSource).forEachIndexed{i,url->
+            button(view,if(fact?.extraSource==null)"查看出处" else "查看出处 ${i+1}"){
+                runCatching{startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)))}
+                    .onFailure{toast("无法打开出处")}
+            }
+        }
+        val known=android.widget.CheckBox(this).apply{text="已知道";isChecked=marks.known}
+        val tried=android.widget.CheckBox(this).apply{text="已尝试";isChecked=marks.tried}
+        view.addView(known);view.addView(tried)
+        val builder=AlertDialog.Builder(this).setTitle(note.title)
+            .setView(ScrollView(this).apply{addView(view)})
+            .setNegativeButton("取消",null)
+            .setPositiveButton("保存"){_,_->
+                storage.edit().putInt(key,HorizonMarks(known.isChecked,tried.isChecked).encode()).apply()
+                if(screen==6)show(6)
+            }
+        if(fact==null)builder.setNeutralButton("编辑"){_,_->editHorizon(notes,note,note.kind)}
+        builder.show()
+    }
+    private fun editHorizon(current:List<HorizonNote>,old:HorizonNote?,kind:HorizonKind){
         val editor=LinearLayout(this).apply{
             orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(4),dp(20),dp(8))
         }
