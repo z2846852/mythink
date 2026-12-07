@@ -9,6 +9,8 @@ import android.graphics.PointF
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.text.TextPaint
+import android.text.TextUtils
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -32,11 +34,20 @@ internal class WelfareGraphView(
     private data class Star(val id: Int, val position: PointF, val color: Int, val group: Int)
     private data class Cluster(val name: String, val center: PointF, val color: Int, val members: List<Star>, val glow: RadialGradient)
     private data class Spark(val x: Float, val y: Float, val radius: Float, val alpha: Int)
+    private data class Caption(
+        val starId: Int?, val text: String, val bold: Boolean, val color: Int,
+        val pixelSize: Float, val baselineInset: Float, val candidate: GraphCaptionLayout.Candidate
+    )
 
     private val density = resources.displayMetrics.density
     private val worldWidth = 1000f
     private val worldHeight = maxOf(if(explicitRelations==null)1360f else 390f, ((catalog.map { it.category }.distinct().size + 1) / 2) * 267f + 25f)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    // The tap targets come from the last rendered frame, never from suppressed labels.
+    private var renderedCaptions = emptyList<GraphCaptionLayout.Placed>()
+    private var renderedCaptionOwners = emptyMap<Int, Int>()
+    private var renderedLabelState: List<Float>? = null
     private val titleFace = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     private val normalFace = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
     private val palette = listOf("#7AEBD4", "#72B8FF", "#AEA0FF", "#EA96EF", "#FF9CB5", "#FDB78A", "#F9DA7F", "#AFF0A0", "#77E1FF", "#98A8FF").map { Color.parseColor(it) }
@@ -219,51 +230,86 @@ internal class WelfareGraphView(
                 circle(canvas, p.x + r + 6f, p.y - r - 5f, 4.2f, Color.rgb(255, 215, 141))
             }
         }
+        canvas.restore()
+        drawCaptions(canvas)
+    }
+
+    private fun drawCaptions(canvas: Canvas) {
+        val edge = 6f * density
+        val pixelWidth = width - edge * 2
+        if (pixelWidth <= 0 || height <= edge * 2) return
+        val viewport = GraphCaptionLayout.Bounds(edge, edge, width - edge, height - edge)
         val zoom = scale / baseScale
-        visibleClusters.forEach { cluster ->
-            caption(canvas, cluster.name, cluster.center.x, cluster.center.y - 103f, 28f, cluster.color, true)
+        val fontScale = resources.configuration.fontScale.coerceIn(1f, 1.45f)
+        val gap = 2f * density
+        val captions = mutableListOf<Caption>()
+
+        fun add(value: String, starId: Int?, x: Float, anchors: List<Float>, priority: Int,
+                size: Float, bold: Boolean, color: Int, maxWidth: Float) {
+            captionPaint.typeface = if (bold) titleFace else normalFace
+            captionPaint.textSize = size * density * fontScale
+            val padding = 3f * density
+            val room = minOf(pixelWidth, maxWidth * density) - padding * 2
+            if (room <= 0f) return
+            val title = TextUtils.ellipsize(value, captionPaint, room, TextUtils.TruncateAt.END).toString()
+            if (title.isBlank() || title == "…") return
+            val pixelSize = captionPaint.textSize
+            val metrics = captionPaint.fontMetrics
+            val halfWidth = (captionPaint.measureText(title) / 2f + padding).coerceAtMost(pixelWidth / 2)
+            val center = x.coerceIn(edge + halfWidth, width - edge - halfWidth)
+            val height = metrics.descent - metrics.ascent + padding * 2f
+            val placements = anchors.map { top ->
+                GraphCaptionLayout.Bounds(center - halfWidth, top, center + halfWidth, top + height)
+            }
+            captions += Caption(starId, title, bold, color, pixelSize, padding - metrics.ascent,
+                GraphCaptionLayout.Candidate(captions.size, priority, placements))
         }
-        val labelSize = labelSize(zoom)
-        visibleStars.forEach { star ->
-            val node = dataById[star.id] ?: return@forEach
-            val active = node.selected || star.id == focusedId
-            if (node.keyword.isBlank() || (quietOverview && zoom<1.65f && star.id!=focusedId)) return@forEach
-            val tint = if (active) star.color else soften(star.color)
-            val showDetail = zoom >= 2.35f
-            val rows = if (showDetail) labelRows(node.title, node.keyword, labelSize) else listOf(node.keyword)
-            rows.forEachIndexed { index, title ->
-                caption(canvas, title, star.position.x, star.position.y + 15f + labelSize * (index + 1),
-                    labelSize, tint, active)
+
+        visibleClusters.forEach { cluster ->
+            val x = cluster.center.x * scale + offsetX
+            val y = (cluster.center.y - 114f) * scale + offsetY
+            if (x in 0f..width.toFloat() && y in -20f * density..height.toFloat()) {
+                add(cluster.name, null, x, listOf(y, y - 19f * density, y + 18f * density),
+                    priority = 30, size = 13f, bold = true, color = cluster.color, maxWidth = 142f)
             }
         }
-        canvas.restore()
+        val protectedPoints = mutableListOf<GraphCaptionLayout.Bounds>()
+        visibleStars.forEach { star ->
+            val node = dataById.getValue(star.id)
+            val x = star.position.x * scale + offsetX
+            val y = star.position.y * scale + offsetY
+            if (x !in 0f..width.toFloat() || y !in 0f..height.toFloat()) return@forEach
+            // Guard the point and note badge, not the translucent halo.
+            val r = maxOf(3f * density, (if (node.selected || star.id == focusedId) 13f else 10f) * scale)
+            val badge = if (node.hasNote) 14f * scale else 0f
+            protectedPoints += GraphCaptionLayout.Bounds(x - r, y - r - badge, x + r + badge, y + r)
+            val focused = star.id == focusedId
+            if (!focused && (node.keyword.isBlank() || (quietOverview && zoom < 1.65f))) return@forEach
+            val title = (if (focused || zoom >= 2.35f) node.title else node.keyword).ifBlank { node.keyword }
+            val color = if (focused || node.selected) star.color else soften(star.color)
+            val below = y + r + gap
+            val size = if (focused) 14f else if (zoom >= 1.65f) 13f else 12f
+            val above = y - r - gap - 24f * density * fontScale
+            val anchors = if (focused) listOf(below, above) else listOf(below)
+            add(title, star.id, x, anchors, priority = if (focused) 40 else if (node.selected) 20 else 10,
+                size = size, bold = focused || node.selected, color = color,
+                maxWidth = if (focused) 242f else if (zoom >= 2.35f) 142f else 106f)
+        }
+        val placed = GraphCaptionLayout.place(viewport, captions.map { it.candidate }, protectedPoints, gap)
+        renderedCaptions = placed
+        renderedCaptionOwners = captions.mapNotNull { c -> c.starId?.let { c.candidate.key to it } }.toMap()
+        renderedLabelState = listOf(scale, offsetX, offsetY)
+        placed.forEach { item ->
+            val c = captions[item.key]
+            val bounds = item.bounds
+            caption(canvas, c.text, (bounds.left + bounds.right) / 2f, bounds.top + c.baselineInset,
+                c.pixelSize, c.color, c.bold)
+        }
     }
 
     private fun soften(color: Int): Int {
         fun lift(channel: Int) = channel + (255 - channel) * 21 / 100
         return Color.rgb(lift(Color.red(color)), lift(Color.green(color)), lift(Color.blue(color)))
-    }
-
-    private fun labelSize(zoom: Float) =
-        if (zoom < 1.5f) 26f else (14f * density / scale).coerceIn(12f, 26f)
-
-    private fun labelRows(title: String, fallback: String, size: Float): List<String> {
-        paint.typeface = titleFace
-        paint.textSize = size
-        var remaining = title
-        val lines = mutableListOf<String>()
-        val maxWidth = 85f
-        repeat(3) { line ->
-            if (remaining.isEmpty()) return lines
-            if (paint.measureText(remaining) <= maxWidth) return lines + remaining
-            val suffix = if (line == 2) "…" else ""
-            var take = paint.breakText(remaining, true, maxWidth - paint.measureText(suffix), null)
-            if (take in 1 until remaining.length && remaining[take - 1].isHighSurrogate()) take--
-            if (take <= 0) return if (lines.isEmpty()) listOf(fallback) else lines
-            lines.add(remaining.take(take) + suffix)
-            remaining = remaining.drop(take).trimStart()
-        }
-        return lines
     }
 
     private fun line(canvas: Canvas, from: Star, to: Star, shared: Boolean, strength: Float = 1f) {
@@ -284,7 +330,7 @@ internal class WelfareGraphView(
         paint.color = alpha(0x090F21, 232)
         paint.style = Paint.Style.STROKE
         paint.strokeJoin = Paint.Join.ROUND
-        paint.strokeWidth = 4f
+        paint.strokeWidth = 2.5f * density
         canvas.drawText(title, x, baseline, paint)
         paint.style = Paint.Style.FILL
         paint.color = color
@@ -357,30 +403,18 @@ internal class WelfareGraphView(
     })
 
     private fun hitStar(e: MotionEvent): Int? {
-            val worldX = (e.x - offsetX) / scale
-            val worldY = (e.y - offsetY) / scale
-            val hitRadius = maxOf(17f * density / scale, 16f)
-            val zoom = scale / baseScale
-            val font = labelSize(zoom)
-            val nearest = visibleStars.asSequence().mapNotNull { star ->
-                val x = worldX - star.position.x
-                val y = worldY - star.position.y
-                val dot = hypot(x, y)
-                val node = dataById.getValue(star.id)
-                val labelLines = if (zoom >= 2.35f) labelRows(node.title, node.keyword, font) else listOf(node.keyword)
-                paint.typeface = titleFace
-                paint.textSize = font
-                val halfWidth = labelLines.maxOf { paint.measureText(it) } / 2f + 8f
-                val labelHit = node.keyword.isNotBlank() && (!quietOverview || zoom>=1.65f || star.id==focusedId) && kotlin.math.abs(x) <= halfWidth && y in 14f..(20f + font * labelLines.size)
-                val score = when {
-                    dot <= 15f -> dot
-                    labelHit -> 16f + kotlin.math.abs(x) * .1f
-                    dot <= hitRadius -> 26f + dot
-                    else -> return@mapNotNull null
-                }
-                star to score
-            }.minByOrNull { it.second }?.first
-            return nearest?.id
+        val worldX = (e.x - offsetX) / scale
+        val worldY = (e.y - offsetY) / scale
+        val nearest = visibleStars.asSequence().map { star ->
+            star to hypot(worldX - star.position.x, worldY - star.position.y)
+        }.minByOrNull { it.second }
+        if (nearest != null && nearest.second <= 14f) return nearest.first.id
+        if (renderedLabelState == listOf(scale, offsetX, offsetY)) {
+            val label = GraphCaptionLayout.labelAt(renderedCaptions, e.x, e.y)
+            if (label != null) return renderedCaptionOwners[label]?.takeIf { it in dataById }
+        }
+        val hitRadius = maxOf(17f * density / scale, 16f)
+        return nearest?.takeIf { it.second <= hitRadius }?.first?.id
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

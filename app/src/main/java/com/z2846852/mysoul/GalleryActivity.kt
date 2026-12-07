@@ -82,6 +82,7 @@ class GalleryActivity:Activity(){
     }
     private lateinit var calendar:FourQuadrantCalendar
     private lateinit var calendarHost:FrameLayout
+    private lateinit var memoryButton:Button
     private var filteredCalendar:FourQuadrantCalendar?=null
     private lateinit var filterToggle:Button
     private lateinit var filterButton:Button
@@ -112,6 +113,15 @@ class GalleryActivity:Activity(){
     private var matchingItems=emptyList<Item>()
     private var indexedDays=emptyList<GalleryTimeline.Day>()
     private var calendarInitialized=false
+    private data class BrowseInput(val query:String,val mode:Int,val scope:GalleryDateScope,val columns:Int,val groupDates:Boolean)
+    private data class PreparedBrowse(
+        val input:BrowseInput,val matching:List<Item>,val byDay:Map<String,List<Item>>,val days:List<GalleryTimeline.Day>,
+        val visible:List<Item>,val rows:List<GalleryBrowseLayout.Row>
+    )
+    private var memoryDays:List<GalleryTimeline.Day>?=null
+    private var memoryDate:java.time.LocalDate?=null
+    private var memories=GalleryMemories.Choices(emptyList(),emptyList())
+    private var lastMemory:String?=null
     private var scope=GalleryDateScope()
     private val day get()=scope.day
     private lateinit var scopeButton:Button
@@ -193,14 +203,17 @@ class GalleryActivity:Activity(){
         scopeRow.addView(button("近7天"){recentScope(7)},LinearLayout.LayoutParams(dp(62),dp(48)))
         scopeRow.addView(button("近30天"){recentScope(30)},LinearLayout.LayoutParams(dp(70),dp(48)))
         browseHeader.addView(scopeRow)
-        calendar=FourQuadrantCalendar(this).apply{
-            onDaySelected={key->openDay(if(key=="unknown")GalleryTimeline.UNKNOWN else key)}
-            onCategorySelected={i->toggleCalendarCategory(i+1)}
+        memoryButton=button("那年今日"){openMemory()}.apply{
+            visibility=View.GONE;gravity=Gravity.START or Gravity.CENTER_VERTICAL
+            setTextColor(SoulColors.blue)
         }
+        browseHeader.addView(memoryButton,LinearLayout.LayoutParams(-1,dp(48)))
         filterToggle=button("原始日历"){toggleAdvanced()}.apply{visibility=View.GONE}
         browseHeader.addView(filterToggle,LinearLayout.LayoutParams(-1,dp(48)))
         calendarHost=FrameLayout(this)
-        calendarHost.addView(calendar,FrameLayout.LayoutParams(-1,-1))
+        calendarHost.addView(label("相册日历").apply{
+            gravity=Gravity.CENTER;setTextColor(SoulColors.muted)
+        },FrameLayout.LayoutParams(-1,-1))
         browseHeader.addView(calendarHost,LinearLayout.LayoutParams(-1,dp(264)))
         dayBack=button("取消选中日期"){closeDay()}.apply{visibility=View.GONE;gravity=Gravity.START or Gravity.CENTER_VERTICAL;contentDescription="取消选中日期"}
         browseHeader.addView(dayBack,LinearLayout.LayoutParams(-1,dp(48)))
@@ -542,24 +555,34 @@ class GalleryActivity:Activity(){
         status.visibility=View.VISIBLE
         filterRun++;advancedRunning=false
         busy=true;val serial=++revision;status.text="读取本机媒体…";readingError=""
+        val input=browseInput()
         worker.execute{
-            val data=runCatching{Triple(scan(),journal.marks(),runCatching{GalleryMetadataIndex(applicationContext).use{it.load()}}.getOrDefault(emptyMap()))}
+            val data=runCatching{
+                val items=scan()
+                val state=journal.marks()
+                val meta=runCatching{GalleryMetadataIndex(applicationContext).use{it.load()}}.getOrDefault(emptyMap())
+                Triple(items to state,meta,prepareBrowse(items,state,input))
+            }
             runOnUiThread{
                 if(destroyed||serial!=revision)return@runOnUiThread
                 busy=false
-                data.fold({(items,state,meta)->all=items;marks=state;if(!indexing)indexedMeta=meta;matchedKeys=null;matchedScope=null},{readingError="读取失败，请检查媒体权限"})
-                selected.clear();filter()
+                val prepared=data.fold({(source,meta,prepared)->
+                    all=source.first;marks=source.second
+                    if(!indexing)indexedMeta=meta;matchedKeys=null;matchedScope=null
+                    prepared
+                },{readingError="读取失败，请检查媒体权限";null})
+                selected.clear()
+                applyBrowse(prepared?.takeIf{it.input==browseInput()}?:prepareBrowse(all,marks,browseInput()))
                 if(advancedEnabled&&criteria.active&&!advancedRunning)startAdvanced()
             }
         }
     }
-    private fun filter(){
-        if(!::adapter.isInitialized)return
-        val query=search.text.toString().trim()
-        val tokens=query.split(Regex("\\s+")).filter{it.isNotBlank()}
-        val matching=all.filter{item->
-            val mark=marks[item.key]?:GalleryMark()
-            val pass=when(stateFilter.selectedItemPosition){
+    private fun browseInput()=BrowseInput(search.text.toString().trim(),stateFilter.selectedItemPosition,scope,columns,groupDates)
+    private fun prepareBrowse(items:List<Item>,state:Map<String,GalleryMark>,input:BrowseInput):PreparedBrowse{
+        val tokens=input.query.split(Regex("\\s+")).filter{it.isNotBlank()}
+        val matching=items.filter{item->
+            val mark=state[item.key]?:GalleryMark()
+            val pass=when(input.mode){
                 0->GalleryActions.active(mark)
                 1->mark.state==GalleryState.INBOX&&!mark.hidden
                 2->mark.state==GalleryState.REVIEWED&&!mark.hidden
@@ -569,17 +592,48 @@ class GalleryActivity:Activity(){
                 6->mark.hidden&&mark.state!=GalleryState.TRASH
                 else->true
             }
-            pass&&tokens.all{t->listOf(item.name,item.album,item.date).any{it.contains(t,true)}||mark.tags.any{it.contains(t,true)}}
+            pass&&tokens.all{t->item.name.contains(t,true)||item.album.contains(t,true)||item.date.contains(t,true)||mark.tags.any{it.contains(t,true)}}
         }
-        matchingItems=matching
-        baseByDay=matching.groupBy{it.date}
+        val byDay=matching.groupBy{it.date}
         val days=GalleryTimeline.categorizedDays(matching,{it.date},{it.kind})
-        if(!calendarInitialized||days!=baseDays){
-            baseDays=days;calendarInitialized=true
-            putCalendar(calendar,baseDays,"相册日历")
+        val visible=when{
+            !input.scope.active->emptyList()
+            input.scope.all->matching
+            input.scope.day!=null->byDay[input.scope.day].orEmpty()
+            else->matching.filter{input.scope.includes(it.date)}
+        }
+        return PreparedBrowse(input,matching,byDay,days,visible,
+            GalleryBrowseLayout.groupRows(visible.map{it.date},input.columns,input.groupDates&&input.scope.day==null))
+    }
+    private fun filter(){
+        if(!::adapter.isInitialized||busy||!calendarInitialized)return
+        applyBrowse(prepareBrowse(all,marks,browseInput()))
+    }
+    private fun applyBrowse(prepared:PreparedBrowse){
+        matchingItems=prepared.matching;baseByDay=prepared.byDay
+        if(!calendarInitialized||prepared.days!=baseDays){
+            baseDays=prepared.days
+            if(::calendar.isInitialized)putCalendar(calendar,baseDays,"相册日历")
+        }
+        if(!calendarInitialized){
+            calendarInitialized=true
+            // Let the native album shell draw before WebView initialization and asset parsing.
+            calendarHost.postOnAnimation{
+                calendarHost.postOnAnimation deferred@{
+                    if(destroyed||::calendar.isInitialized)return@deferred
+                    calendar=FourQuadrantCalendar(this).apply{
+                        onDaySelected={key->openDay(if(key=="unknown")GalleryTimeline.UNKNOWN else key)}
+                        onCategorySelected={i->toggleCalendarCategory(i+1)}
+                    }
+                    calendarHost.removeViewAt(0)
+                    calendarHost.addView(calendar,0,FrameLayout.LayoutParams(-1,-1))
+                    putCalendar(calendar,baseDays,"相册日历")
+                    syncCalendar()
+                }
+            }
         }
         syncCalendar()
-        renderDay()
+        renderDay(prepared)
     }
     private fun toggleCalendarCategory(index:Int){
         if(busy||waitingLocation)return
@@ -589,7 +643,7 @@ class GalleryActivity:Activity(){
         renderDay()
     }
     private fun redrawCalendarCategories(){
-        putCalendar(calendar,baseDays,"相册日历")
+        if(::calendar.isInitialized)putCalendar(calendar,baseDays,"相册日历")
         filteredCalendar?.let{putCalendar(it,filteredDays,"筛选日历")}
     }
     private fun putCalendar(view:FourQuadrantCalendar,days:List<GalleryTimeline.Day>,title:String){
@@ -621,9 +675,9 @@ class GalleryActivity:Activity(){
             if(renderedFilteredDays!=filteredDays){putCalendar(view,filteredDays,"筛选日历");renderedFilteredDays=filteredDays}
             indexedDays=filteredDays
         }else indexedDays=baseDays
-        calendar.visibility=if(showFiltered)View.GONE else View.VISIBLE
+        if(::calendar.isInitialized)calendar.visibility=if(showFiltered)View.GONE else View.VISIBLE
         filteredCalendar?.visibility=if(showFiltered)View.VISIBLE else View.GONE
-        (if(showFiltered)filteredCalendar else calendar)?.selectDay(calendarKey(day))
+        (if(showFiltered)filteredCalendar else if(::calendar.isInitialized)calendar else null)?.selectDay(calendarKey(day))
         filterToggle.visibility=if(criteria.active)View.VISIBLE else View.GONE
         filterToggle.text=if(advancedEnabled)"切回原始" else "恢复筛选"
         filterButton.text=if(advancedEnabled) (if(globalFilter)"全局" else "当日") else "筛选"
@@ -873,13 +927,14 @@ class GalleryActivity:Activity(){
         }
     }
     private fun calendarKey(key:String?)=if(key==GalleryTimeline.UNKNOWN)"unknown" else key
-    private fun renderDay(){
+    private fun renderDay(prepared:PreparedBrowse?=null){
         val current=scope.key()
-        val base=when{!scope.active->emptyList();scope.all->matchingItems;day!=null->day?.let{baseByDay[it]}.orEmpty();else->matchingItems.filter{scope.includes(it.date)}}
+        val base=prepared?.visible?:when{!scope.active->emptyList();scope.all->matchingItems;day!=null->day?.let{baseByDay[it]}.orEmpty();else->matchingItems.filter{scope.includes(it.date)}}
         val filtered=if(!advancedEnabled)base else if(matchedKeys!=null&&(globalFilter||matchedScope==current))base.filter{it.key in matchedKeys.orEmpty()} else emptyList()
         visible=if(categories.isEmpty())filtered else filtered.filter{it.kind in categories}
-        rebuildRows()
-        val visibleKeys=visible.mapTo(HashSet()){it.key};selected.retainAll(visibleKeys)
+        if(prepared!=null&&!advancedEnabled&&categories.isEmpty())photoRows=prepared.rows else rebuildRows()
+        if(selected.isNotEmpty())selected.retainAll(visible.mapTo(HashSet()){it.key})
+        updateMemory()
         scopeButton.text=scope.label()+" ▾"
         dayBack.visibility=if(current==null)View.GONE else View.VISIBLE
         categoryBar.visibility=dayBack.visibility
@@ -915,7 +970,7 @@ class GalleryActivity:Activity(){
         if(rangePick){
             if(key==GalleryTimeline.UNKNOWN){toast("未知日期不能作为区间端点");return}
             val start=rangeStart
-            if(start==null){rangeStart=key;calendar.selectDay(calendarKey(key));filteredCalendar?.selectDay(calendarKey(key));toast("起点 "+key+"，请选择终点");return}
+            if(start==null){rangeStart=key;if(::calendar.isInitialized)calendar.selectDay(calendarKey(key));filteredCalendar?.selectDay(calendarKey(key));toast("起点 "+key+"，请选择终点");return}
             rangePick=false;rangeStart=null
             setScope(GalleryDateScope(start=minOf(start,key),end=maxOf(start,key)))
         }else setScope(GalleryDateScope(day=key))
@@ -943,10 +998,27 @@ class GalleryActivity:Activity(){
             .putString("anchor",visible.getOrNull(anchorIndex())?.key).apply()
     }
     override fun onPause(){saveBrowse();super.onPause()}
-    private fun showAnniversary(){
+    private fun updateMemory(){
         val today=java.time.LocalDate.now()
-        val dates=baseDays.map{it.key}.filter{runCatching{java.time.LocalDate.parse(it).let{date->date.month==today.month&&date.dayOfMonth==today.dayOfMonth&&date.year<today.year}}.getOrDefault(false)}
-        AlertDialog.Builder(this).setTitle("那年今日").setItems(dates.ifEmpty{listOf("暂无历史照片")}.toTypedArray()){_,i->dates.getOrNull(i)?.let{setScope(GalleryDateScope(day=it))}}.setNegativeButton("关闭",null).show()
+        if(memoryDays!==indexedDays||memoryDate!=today){
+            memoryDays=indexedDays;memoryDate=today
+            memories=GalleryMemories.choices(indexedDays,today)
+        }
+        val allowed=!scope.active&&!busy&&!advancedEnabled&&readingError.isEmpty()&&search.text.isBlank()&&stateFilter.selectedItemPosition==0
+        memoryButton.visibility=if(allowed&&(memories.anniversaries.isNotEmpty()||memories.surprises.isNotEmpty()))View.VISIBLE else View.GONE
+        memoryButton.text=if(memories.anniversaries.isNotEmpty())"✦  那年今日  ·  "+memories.anniversaries.size+" 个往年日期  ›" else "✦  手气不错  ·  看一天旧照片  ›"
+    }
+    private fun openMemory(){
+        if(memoryButton.visibility!=View.VISIBLE)return
+        if(memories.anniversaries.isNotEmpty()){showAnniversary();return}
+        GalleryMemories.surprise(memories.surprises,lastMemory)?.let{date->lastMemory=date;setScope(GalleryDateScope(day=date))}
+    }
+    private fun showAnniversary(){
+        val dates=GalleryMemories.choices(indexedDays,java.time.LocalDate.now()).anniversaries
+        val dialog=AlertDialog.Builder(this).setTitle("那年今日").setNegativeButton("关闭",null)
+        if(dates.isEmpty())dialog.setMessage("暂无往年同一天的照片")
+        else dialog.setItems(dates.toTypedArray()){_,i->dates.getOrNull(i)?.let{setScope(GalleryDateScope(day=it))}}
+        dialog.show()
     }
     private fun showReviewStats(){
         val items=if(scope.active)visible else matchingItems
