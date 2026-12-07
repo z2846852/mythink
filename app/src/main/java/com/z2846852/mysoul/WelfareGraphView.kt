@@ -25,6 +25,7 @@ internal class WelfareGraphView(
     private val onToggle: ((Int) -> Unit)? = null,
     private val persistentSelection: Boolean = onToggle != null,
     private val centerSparse: Boolean = false,
+    private val quietOverview: Boolean = false,
     private val onFocusChanged: (Int?) -> Unit
 ) : View(context) {
     data class Node(val id: Int, val title: String, val category: String, val selected: Boolean, val hasNote: Boolean, val keyword: String)
@@ -226,7 +227,7 @@ internal class WelfareGraphView(
         visibleStars.forEach { star ->
             val node = dataById[star.id] ?: return@forEach
             val active = node.selected || star.id == focusedId
-            if (node.keyword.isBlank()) return@forEach
+            if (node.keyword.isBlank() || (quietOverview && zoom<1.65f && star.id!=focusedId)) return@forEach
             val tint = if (active) star.color else soften(star.color)
             val showDetail = zoom >= 2.35f
             val rows = if (showDetail) labelRows(node.title, node.keyword, labelSize) else listOf(node.keyword)
@@ -370,7 +371,7 @@ internal class WelfareGraphView(
                 paint.typeface = titleFace
                 paint.textSize = font
                 val halfWidth = labelLines.maxOf { paint.measureText(it) } / 2f + 8f
-                val labelHit = kotlin.math.abs(x) <= halfWidth && y in 14f..(20f + font * labelLines.size)
+                val labelHit = node.keyword.isNotBlank() && (!quietOverview || zoom>=1.65f || star.id==focusedId) && kotlin.math.abs(x) <= halfWidth && y in 14f..(20f + font * labelLines.size)
                 val score = when {
                     dot <= 15f -> dot
                     labelHit -> 16f + kotlin.math.abs(x) * .1f

@@ -34,7 +34,7 @@ internal object HorizonNotes{
 
 /** Public, sourced starter facts; unrelated to a user's private notes or ratings. */
 internal object HorizonFacts {
-    data class Entry(val id:String,val keyword:String,val title:String,val detail:String,val source:String,val extraSource:String?=null){
+    data class Entry(val id:String,val keyword:String,val title:String,val detail:String,val source:String,val extraSource:String?=null,val topic:String="金钱与制度"){
         fun asNote()=HorizonNote(id,HorizonKind.FACT,title,detail)
     }
     val entries=listOf(
@@ -49,6 +49,23 @@ internal object HorizonFacts {
             "香港金管局说明，定期存款等零售利率由市场决定，并受银行间资金成本影响。联系汇率会影响货币市场，不等于所有银行必须报同样的定存利率。",
             "https://www.hkma.gov.hk/eng/smart-consumers/frequently-asked-questions/")
     )
+    fun parse(text:String):List<Entry>{
+        val doc=JSONObject(text);require(doc.getInt("schema")==1)
+        val rows=doc.getJSONArray("facts");require(rows.length() in 1..500)
+        fun url(input:String):String {
+            val uri=java.net.URI(input)
+            require(uri.scheme=="https"&&!uri.host.isNullOrBlank()&&uri.userInfo==null)
+            return input
+        }
+        return List(rows.length()){i->
+            val x=rows.getJSONObject(i)
+            Entry(x.getString("id"),x.getString("keyword"),x.getString("title"),x.getString("detail"),
+                url(x.getString("source")),x.optString("extraSource").takeIf{it.isNotBlank()}?.let(::url),x.getString("topic")).also{
+                require(it.id.matches(Regex("fact-[a-z0-9-]{1,80}"))&&it.keyword.length in 1..8&&
+                    it.title.length in 1..120&&it.detail.length in 1..2000&&it.topic.length in 1..20)
+            }
+        }.also{list->require(list.map{it.id}.distinct().size==list.size)}
+    }
     fun find(id:String)=entries.firstOrNull{it.id==id}
     fun allWith(notes:List<HorizonNote>)=entries.map{it.asNote()}+notes
 }

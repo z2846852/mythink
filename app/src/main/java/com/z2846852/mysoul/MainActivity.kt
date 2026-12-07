@@ -1678,80 +1678,153 @@ class MainActivity:Activity() {
     private var cognitionCategory=""
     private var cognitionQuery=""
     private var cognitionChanges=false
+    private var horizonSyncing=false
+    private var horizonMessage=""
+    private fun syncHorizon(upload:Boolean){
+        if(horizonSyncing)return
+        if(token.isBlank()){toast("请先在设置里配置私有 My Diary 的 GitHub 凭据");return}
+        val local=HorizonLocal(this)
+        val snapshot=runCatching{local.state()}.getOrElse{
+            toast("本机茧房历史无法读取，已保留原数据");return
+        }
+        val credentials=token
+        horizonSyncing=true
+        horizonMessage=if(upload)"正在上传标记…" else "正在下载卡片与标记…"
+        if(screen==6)show(6)
+        executor.execute{
+            val result=runCatching{
+                val cloud=HorizonCloud(applicationContext,credentials)
+                val catalog=if(upload)null else cloud.catalog()
+                val remote=if(upload)cloud.upload(snapshot.events,snapshot.remoteSeen) else cloud.read()
+                require(remote.sha!=null||!snapshot.remoteSeen){"远端历史文件找不到，本机记录保留"}
+                remote to catalog
+            }
+            runOnUiThread{
+                if(isDestroyed||isFinishing)return@runOnUiThread
+                horizonSyncing=false
+                val merged=result.mapCatching{(remote,catalog)->
+                    val latest=local.state()
+                    val events=HorizonHistory.merge(latest.events,remote.events)
+                    local.persist(HorizonLocal.State(events,remote.events,latest.remoteSeen||remote.sha!=null))
+                    catalog?.let(local::saveCatalog)
+                    if(upload)"上传已核对" else "下载完成"
+                }
+                horizonMessage=merged.getOrElse{
+                    "同步未完成，本机保留："+(it.message?:"请重试").replace(credentials,"[凭据]").take(110)
+                }
+                if(screen==6)show(6)
+            }
+        }
+    }
     private fun horizon(){
         val storage=getSharedPreferences("horizon_notes",MODE_PRIVATE)
-        val loaded=runCatching{HorizonNotes.decode(storage.getString("notes",null)?:"[]")}
-        val notes=loaded.getOrElse{
+        val local=HorizonLocal(this)
+        val notes=runCatching{HorizonNotes.decode(storage.getString("notes",null)?:"[]")}.getOrElse{
             label(body,"本机记录无法读取，已保留原数据。",14f);return
         }
+        val state=runCatching{local.state()}.getOrElse{
+            label(body,"本机反应历史无法读取，已保留原数据。",14f);return
+        }
+        val facts=local.catalog()
+        val byId=facts.associateBy{it.id}
+        val latest=HorizonHistory.latest(state.events)
+        val confirmedIds=state.confirmed.mapTo(hashSetOf()){it.id}
+        val pending=state.events.count{it.id !in confirmedIds}
+        val ordered=facts.map{it.asNote()}+notes
         val tools=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         body.addView(tools)
-        tools.addView(diaryText("${notes.size+HorizonFacts.entries.size} 颗星",14f,colors.muted).apply{
+        tools.addView(diaryText("${facts.size} 条事实 · ${pending} 待上传",13f,colors.muted).apply{
             gravity=Gravity.CENTER_VERTICAL
         },LinearLayout.LayoutParams(0,dp(48),1f))
-        val ordered=HorizonFacts.allWith(notes)
-        fun marks(id:String)=HorizonMarks.decode(storage.getInt("marks:"+id,0))
         fun choose(){
-            if(ordered.isEmpty()){toast("还没有记录");return}
             AlertDialog.Builder(this).setTitle("茧房 · 全部记录")
-                .setItems(ordered.map{it.kind.label+" · "+it.title}.toTypedArray()){_,index->
-                    showHorizonNote(notes,ordered[index])
+                .setItems(ordered.map{(byId[it.id]?.topic?:it.kind.label)+" · "+it.title}.toTypedArray()){_,index->
+                    val n=ordered[index];showHorizonNote(notes,n,byId[n.id])
                 }.setNegativeButton("关闭",null).show()
         }
-        tools.addView(diaryTap("列表","查看全部记录",14f){choose()},LinearLayout.LayoutParams(dp(48),dp(48)))
-        tools.addView(diaryTap("＋ 添加","新增茧房记录",14f){
+        tools.addView(diaryTap("列表","查看全部记录",13f){choose()},LinearLayout.LayoutParams(dp(46),dp(48)))
+        tools.addView(diaryTap("同步","下载卡片和历史，或上传标记",13f){
+            if(horizonSyncing)toast(horizonMessage) else AlertDialog.Builder(this).setTitle("茧房同步")
+                .setItems(arrayOf("下载卡片与历史","上传标记历史")){_,i->syncHorizon(i==1)}
+                .setNegativeButton("关闭",null).show()
+        },LinearLayout.LayoutParams(dp(46),dp(48)))
+        tools.addView(diaryTap("＋","新增本机记录",17f){
             val kinds=HorizonKind.entries
             AlertDialog.Builder(this).setTitle("添加哪种记录？")
-                .setItems(kinds.map{it.label+"｜"+it.description}.toTypedArray()){_,index->
-                    editHorizon(notes,null,kinds[index])
-                }.setNegativeButton("取消",null).show()
-        },LinearLayout.LayoutParams(dp(72),dp(48)))
+                .setItems(kinds.map{it.label+"｜"+it.description}.toTypedArray()){_,index->editHorizon(notes,null,kinds[index])}
+                .setNegativeButton("取消",null).show()
+        },LinearLayout.LayoutParams(dp(38),dp(48)))
+        if(horizonMessage.isNotBlank())label(body,horizonMessage,12f)
         val nodes=ordered.mapIndexed{i,n->
-            WelfareGraphView.Node(i+1,n.title,n.kind.label,marks(n.id).known,marks(n.id).tried,HorizonFacts.find(n.id)?.keyword.orEmpty())
+            val marks=latest[n.id].orEmpty()
+            val f=byId[n.id]
+            WelfareGraphView.Node(i+1,n.title,f?.topic?:n.kind.label,
+                marks.values.any{it.value.visible()},marks[HorizonAxis.ACTION]?.value==HorizonReaction.TRIED,f?.keyword.orEmpty())
         }
-        val inspector=diaryText("点星查看事实和出处",15f,colors.muted).apply{
-            gravity=Gravity.CENTER_VERTICAL;setPadding(dp(10),dp(7),dp(10),dp(7))
-            maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
+        var graph:WelfareGraphView?=null
+        val surface=WelfareGraphView(this,nodes,nodes,explicitRelations=emptyList(),persistentSelection=true,centerSparse=true,quietOverview=true){id->
+            id?.let{ordered.getOrNull(it-1)}?.let{showHorizonNote(notes,it,byId[it.id]){graph?.selectNode(null)}}
         }
-        val surface=WelfareGraphView(this,nodes,nodes,explicitRelations=emptyList(),persistentSelection=true,centerSparse=true){id->
-            val n=id?.let{ordered.getOrNull(it-1)}
-            inspector.text=n?.let{listOfNotNull(it.title, "已知道".takeIf{_->marks(it.id).known}, "已尝试".takeIf{_->marks(it.id).tried}).joinToString(" · ")+"  ›"}?:
-                ("点星查看事实和出处")
-            inspector.setOnClickListener(if(n==null)null else android.view.View.OnClickListener{showHorizonNote(notes,n)})
-            inspector.isFocusable=n!=null
-            inspector.isClickable=n!=null
-        }
-        surface.contentDescription="茧房星图，点一颗星可选中记录，可缩放拖动。也可用列表查看全部记录。"
+        graph=surface
+        surface.contentDescription="茧房星图，点击一颗星打开，缩放查看关键词；也可以用列表。"
         body.addView(surface,LinearLayout.LayoutParams(-1,0,1f))
-        body.addView(inspector,LinearLayout.LayoutParams(-1,dp(56)))
+        label(body,"点星看事实与出处，缩放看关键词",13f)
     }
-    private fun showHorizonNote(notes:List<HorizonNote>,note:HorizonNote){
-        val storage=getSharedPreferences("horizon_notes",MODE_PRIVATE)
-        val key="marks:"+note.id
-        val marks=HorizonMarks.decode(storage.getInt(key,0))
-        val fact=HorizonFacts.find(note.id)
+    private fun showHorizonNote(notes:List<HorizonNote>,note:HorizonNote,fact:HorizonFacts.Entry?,onClose:()->Unit={}){
+        val local=HorizonLocal(this)
+        val original=runCatching{local.state()}.getOrElse{toast("本机历史无法读取，未改动");return}
+        val originalMarks=HorizonHistory.latest(original.events)[note.id].orEmpty()
         val view=LinearLayout(this).apply{
             orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(4),dp(20),dp(8))
         }
-        label(view,note.kind.label+"\n\n"+note.detail,16f)
+        label(view,(fact?.topic?:note.kind.label)+"\n\n"+note.detail,16f)
         listOfNotNull(fact?.source,fact?.extraSource).forEachIndexed{i,url->
             button(view,if(fact?.extraSource==null)"查看出处" else "查看出处 ${i+1}"){
                 runCatching{startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)))}
                     .onFailure{toast("无法打开出处")}
             }
         }
-        val known=android.widget.CheckBox(this).apply{text="已知道";isChecked=marks.known}
-        val tried=android.widget.CheckBox(this).apply{text="已尝试";isChecked=marks.tried}
-        view.addView(known);view.addView(tried)
+        val choices=HorizonAxis.entries.associateWith{axis->
+            label(view,axis.label,14f)
+            val previous=originalMarks[axis]?.value
+            val options=HorizonReaction.choices(axis,previous==HorizonReaction.OLD_KNOWN).sortedBy{it.visible()}
+            val control=android.widget.Spinner(this).apply{
+                adapter=android.widget.ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,options.map{it.label})
+                setSelection(options.indexOfFirst{it==previous}.coerceAtLeast(0))
+                contentDescription=axis.label
+                minimumHeight=dp(48)
+            }
+            view.addView(control,LinearLayout.LayoutParams(-1,-2))
+            options to control
+        }
+        val entries=original.events.filter{it.card==note.id}.asReversed()
+        if(entries.isNotEmpty())button(view,"看变化历史 · ${entries.size} 次"){
+            val date=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT)
+            AlertDialog.Builder(this).setTitle("标记历史")
+                .setItems(entries.map{
+                    (if(it.time==0L)"旧版导入" else date.format(java.util.Date(it.time)))+
+                        " · "+it.value.axis.label+"："+it.value.label
+                }.toTypedArray(),null).setPositiveButton("关闭",null).show()
+        }
         val builder=AlertDialog.Builder(this).setTitle(note.title)
             .setView(ScrollView(this).apply{addView(view)})
-            .setNegativeButton("取消",null)
-            .setPositiveButton("保存"){_,_->
-                storage.edit().putInt(key,HorizonMarks(known.isChecked,tried.isChecked).encode()).apply()
-                if(screen==6)show(6)
-            }
+            .setNegativeButton("取消",null).setPositiveButton("保存",null)
         if(fact==null)builder.setNeutralButton("编辑"){_,_->editHorizon(notes,note,note.kind)}
-        builder.show()
+        val dialog=builder.create();dialog.setOnDismissListener{onClose()};dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            val result=runCatching{
+                val now=local.state()
+                val changes=choices.mapNotNull{(axis,selection)->
+                    val v=selection.first[selection.second.selectedItemPosition]
+                    val before=originalMarks[axis]?.value
+                    if(v==before||(before==null&&!v.visible()))null
+                    else HorizonEvent(java.util.UUID.randomUUID().toString(),note.id,v,System.currentTimeMillis())
+                }
+                if(changes.isNotEmpty())local.persist(now.copy(events=HorizonHistory.merge(now.events,changes)))
+            }
+            result.onSuccess{dialog.dismiss();if(screen==6)show(6)}
+                .onFailure{toast("标记未保存，原记录保留")}
+        }
     }
     private fun editHorizon(current:List<HorizonNote>,old:HorizonNote?,kind:HorizonKind){
         val editor=LinearLayout(this).apply{
