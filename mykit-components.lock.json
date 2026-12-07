@@ -3,14 +3,18 @@
   "source": "z2846852/mykit",
   "files": {
     "vendor/mykit/mykit/src/main/java/com/z2846852/mykit/UpdateManager.kt": {
-      "sha": "52264d4f282fcd8caeab67ee8d8f66d3d1daa98e",
+      "sha": "961fe677abf69138d21a45ec05cf5e0366d66587",
       "source": "mykit/src/main/java/com/z2846852/mykit/UpdateManager.kt",
-      "commit": "7edb3348759ffcb04f0dd271b6d2c7d2789955a8"
+      "commit": "9f25f73c64e8b863545ea0410df5e12e75c9fd0c",
+      "overlayBlobSha": "36698ae932a72d2551f80bc5848368d1f0133acd",
+      "mode": "local-overlay"
     },
     "vendor/mykit/mykit/src/main/java/com/z2846852/mykit/UpdateConfig.kt": {
-      "sha": "3ec3e02718df0167ea520fb7cfff25fc8c789882",
+      "sha": "1ea1f3ca407bcb1292b4b65c5f8af62fcba2e0bb",
       "source": "mykit/src/main/java/com/z2846852/mykit/UpdateConfig.kt",
-      "commit": "7edb3348759ffcb04f0dd271b6d2c7d2789955a8"
+      "commit": "9f25f73c64e8b863545ea0410df5e12e75c9fd0c",
+      "overlayBlobSha": "f71ecb9427a93f53bf3cd1bb849ff726106f40df",
+      "mode": "local-overlay"
     },
     "vendor/mykit/mykit/src/main/java/com/z2846852/mykit/ApkDeltaPatch.java": {
       "sha": "24bb2c5ce4771a4c3085ba3bce434608d86dc17f",
@@ -18,9 +22,9 @@
       "commit": "7edb3348759ffcb04f0dd271b6d2c7d2789955a8"
     },
     "vendor/mykit/mykit/src/main/java/com/z2846852/mykit/GitHubClient.kt": {
-      "sha": "be1fd905df9c99eea0e7b2c5553316719d50ca5b",
+      "sha": "9ed20034ce4ee9392def19586dd21bf16fbe2b83",
       "source": "mykit/src/main/java/com/z2846852/mykit/GitHubClient.kt",
-      "commit": "7edb3348759ffcb04f0dd271b6d2c7d2789955a8"
+      "commit": "9f25f73c64e8b863545ea0410df5e12e75c9fd0c"
     },
     "vendor/mykit/mykit/src/main/java/com/z2846852/mykit/GitHubRequestStats.java": {
       "sha": "473c329f67521a215f3e3d832637d131a8e9d7ee",

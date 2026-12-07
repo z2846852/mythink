@@ -1,10 +1,10 @@
 {
   "source": "z2846852/mykit",
-  "commit": "7edb3348759ffcb04f0dd271b6d2c7d2789955a8",
+  "commit": "9f25f73c64e8b863545ea0410df5e12e75c9fd0c",
   "sourcePath": "mykit/src/main/java/com/z2846852/mykit/UpdateManager.kt",
   "destination": "vendor/mykit/mykit/src/main/java/com/z2846852/mykit/UpdateManager.kt",
   "mode": "local-overlay",
-  "sha": "52264d4f282fcd8caeab67ee8d8f66d3d1daa98e",
-  "overlay": "My Think public release asset fallback and foreground Android installer",
-  "overlaySha": "0620a3a6b5f8dff699871203aaf0a0ac117f13d0df123e52f526fd82854651aa"
+  "sha": "961fe677abf69138d21a45ec05cf5e0366d66587",
+  "overlay": "My Think foreground Android installer; public Release direct route now upstream",
+  "overlayBlobSha": "36698ae932a72d2551f80bc5848368d1f0133acd"
 }
