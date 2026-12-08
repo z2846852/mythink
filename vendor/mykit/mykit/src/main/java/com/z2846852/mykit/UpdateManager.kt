@@ -295,7 +295,13 @@ class UpdateManager(private val activity: android.app.Activity, private val conf
                 var reason="没有匹配的差分"
                 if(!used){
                     apk.delete()
-                    for(i in 0 until patches.length()){
+                    // Like Replay, finish an already-started full download instead of restarting a patch.
+                    val fullIdentity=File(full.path+".sha256")
+                    val resumeFull=full.length() in 1..targetSize && runCatching{
+                        fullIdentity.readText()==targetHash+":"+targetSize
+                    }.getOrDefault(false)
+                    if(resumeFull)reason="继续未完成的完整包"
+                    for(i in 0 until (if(resumeFull)0 else patches.length())){
                         val p=patches.getJSONObject(i)
                         if(p.getString("from_sha256")!=oldHash || p.getLong("from_version_code")!=currentVersion)continue
                         val patchSize=p.getLong("bytes")
