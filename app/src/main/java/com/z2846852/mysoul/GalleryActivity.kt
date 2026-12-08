@@ -135,6 +135,7 @@ class GalleryActivity:Activity(){
     private val categoryNames=listOf("总览","照片","截图","视频","其他")
     private val categoryColors=listOf(SoulColors.blue,0xff4caf76.toInt(),0xff42a5f5.toInt(),0xffb58af0.toInt(),0xffb0b6bf.toInt())
     private lateinit var actions:LinearLayout
+    private lateinit var mealSelectionButton:Button
     private var matchingItems=emptyList<Item>()
     private var indexedDays=emptyList<GalleryTimeline.Day>()
     private var calendarInitialized=false
@@ -258,7 +259,20 @@ class GalleryActivity:Activity(){
         selectionStatus=label("点击日历中的日期查看照片").apply{textSize=12f;setPadding(dp(5),dp(3),dp(5),dp(3))}
         browseHeader.addView(selectionStatus)
         actions=LinearLayout(this).apply{visibility=View.GONE}
-        listOf("操作" to {chooseAction(selected.toList())},"全选" to {selectionMode=true;selected.addAll(visible.map{it.key});renderSelection()},"取消" to {selectionMode=false;selected.clear();renderSelection()},"撤销" to {undo()},"历史" to {history()}).forEach{(name,act)->actions.addView(button(name,act).apply{setPadding(dp(2),0,dp(2),0);setSingleLine(true)},LinearLayout.LayoutParams(0,dp(48),1f))}
+        listOf("整理" to {chooseAction(selected.toList())},
+            "全选" to {
+                selectionMode=true
+                selected.addAll(visible.map{it.key})
+                renderSelection()
+            },
+            "取消" to {selectionMode=false;selected.clear();renderSelection()}).forEach{(name,act)->
+            actions.addView(button(name,act).apply{setPadding(dp(2),0,dp(2),0);setSingleLine(true)},
+                LinearLayout.LayoutParams(0,dp(48),1f))
+        }
+        mealSelectionButton=button("记餐"){logSelectedMeals()}.apply{
+            setSingleLine(true);setPadding(dp(1),0,dp(1),0);setTextColor(SoulColors.blue)
+        }
+        actions.addView(mealSelectionButton,LinearLayout.LayoutParams(0,dp(48),1f))
         val viewport=FrameLayout(this)
         grid=object:ListView(this){
             override fun dispatchTouchEvent(event:MotionEvent):Boolean{
@@ -442,7 +456,8 @@ class GalleryActivity:Activity(){
         val item=visible.getOrNull(spec.start+col)?:return
         if(selected.add(item.key)){
             (row.getChildAt(col) as? FrameLayout)?.getChildAt(0)?.alpha=0.45f
-            (actions.getChildAt(0) as Button).text="操作 "+selected.size
+            (actions.getChildAt(0) as Button).text="整理 "+selected.size
+            mealSelectionButton.isEnabled=true
         }
     }
     private fun bindTile(item:Item,existing:FrameLayout?,edge:Int):FrameLayout{
@@ -664,7 +679,6 @@ class GalleryActivity:Activity(){
                     if(destroyed||::calendar.isInitialized)return@deferred
                     calendar=FourQuadrantCalendar(this).apply{
                         onDaySelected={key->openDay(if(key=="unknown")GalleryTimeline.UNKNOWN else key)}
-                        installMealLongPress(this)
                         onCategorySelected={i->toggleCalendarCategory(i+1)}
                     }
                     calendarHost.removeViewAt(0)
@@ -711,7 +725,6 @@ class GalleryActivity:Activity(){
             }
             val view=filteredCalendar?:FourQuadrantCalendar(this).also{v->
                 v.onDaySelected={key->openDay(if(key=="unknown")GalleryTimeline.UNKNOWN else key)}
-                installMealLongPress(v)
                 v.onCategorySelected={i->toggleCalendarCategory(i+1)}
                 calendarHost.addView(v,FrameLayout.LayoutParams(-1,-1));filteredCalendar=v
             }
@@ -1009,73 +1022,6 @@ class GalleryActivity:Activity(){
             if(index>=0)grid.post{grid.setSelectionFromTop(GalleryBrowseLayout.rowFor(photoRows,index)+1,dp(48))}
         }
     }
-    @android.annotation.SuppressLint("ClickableViewAccessibility")
-    private fun installMealLongPress(view:FourQuadrantCalendar){
-        var consumed=false
-        val detector=android.view.GestureDetector(this,object:android.view.GestureDetector.SimpleOnGestureListener(){
-            override fun onDown(e:MotionEvent)=true
-            override fun onLongPress(e:MotionEvent){
-                consumed=true
-                val cancel=MotionEvent.obtain(e)
-                cancel.action=MotionEvent.ACTION_CANCEL
-                try { view.onTouchEvent(cancel) } finally { cancel.recycle() }
-                val x=e.x.toInt()
-                val y=e.y.toInt()
-                view.evaluateJavascript(
-                    """(()=>{const e=document.elementFromPoint($x/window.devicePixelRatio,$y/window.devicePixelRatio);
-                        return e?.closest('.cell[data-day]')?.dataset.day ?? null})()"""
-                ){raw->
-                    if(!destroyed){
-                        val date=runCatching { LocalDate.parse(org.json.JSONTokener(raw ?: "null").nextValue() as String) }.getOrNull()
-                        if(date!=null)AlertDialog.Builder(this@GalleryActivity).setTitle(date.toString())
-                            .setItems(arrayOf("设为饮食")){_,_->pickMealPhoto(date)}.setNegativeButton("取消",null).show()
-                    }
-                }
-            }
-        })
-        detector.setIsLongpressEnabled(true)
-        view.setOnTouchListener{_,event->
-            if(event.actionMasked==MotionEvent.ACTION_DOWN)consumed=false
-            detector.onTouchEvent(event)
-            consumed
-        }
-    }
-    private fun pickMealPhoto(date:LocalDate){
-        val photos=all.filter { !it.video && it.date==date.toString() }.sortedByDescending { it.time }
-        if(photos.isEmpty()){toast("当天没有可选照片");return}
-        val chooser=GridView(this).apply{numColumns=3;verticalSpacing=dp(4);horizontalSpacing=dp(4);stretchMode=GridView.STRETCH_COLUMN_WIDTH}
-        val d=AlertDialog.Builder(this).setTitle(date.toString()+" · 选一张餐照")
-            .setView(chooser).setNegativeButton("取消",null).create()
-        chooser.adapter=object:BaseAdapter(){
-            override fun getCount()=photos.size
-            override fun getItem(position:Int)=photos[position]
-            override fun getItemId(position:Int)=position.toLong()
-            override fun getView(position:Int,convertView:View?,parent:ViewGroup?):View{
-                val tile=convertView as? ImageView ?: ImageView(this@GalleryActivity).apply{
-                    layoutParams=AbsListView.LayoutParams(-1,dp(102))
-                    scaleType=ImageView.ScaleType.CENTER_CROP
-                    setBackgroundColor(SoulColors.panel)
-                }
-                val item=photos[position]
-                tile.tag=item.key
-                tile.contentDescription=item.name
-                tile.setImageDrawable(null)
-                val cached=cache.get(item.key)
-                if(cached!=null)tile.setImageBitmap(cached)
-                else thumbs.execute{
-                    val bmp=runCatching { thumbnail(item,dp(150)) }.getOrNull()
-                    if(bmp!=null)runOnUiThread{if(d.isShowing&&tile.tag==item.key)tile.setImageBitmap(bmp)}
-                }
-                return tile
-            }
-        }
-        chooser.setOnItemClickListener{_,_,i,_->
-            val item=photos[i]
-            d.dismiss()
-            galleryMeals.add(date,item.uri,if(item.fallback)0 else item.time)
-        }
-        d.show()
-    }
     private fun openDay(key:String){
         if(busy||destroyed||indexedDays.none{it.key==key&&it.total>0})return
         if(rangePick){
@@ -1091,15 +1037,36 @@ class GalleryActivity:Activity(){
     }
     @Deprecated("Deprecated in Android")
     override fun onBackPressed(){if(selectionMode){selectionMode=false;selected.clear();renderSelection()}else if(scope.active)closeDay()else super.onBackPressed()}
+    private fun logSelectedMeals(){
+        if(!selectionMode||selected.isEmpty())return
+        if(galleryMeals.hasBatch()){galleryMeals.offerBatchResume();return}
+        val picked=visible.filter{it.key in selected}
+        val photos=picked.mapNotNull{item->
+            if(item.video||item.fallback||item.time<=0)return@mapNotNull null
+            val day=runCatching{LocalDate.parse(item.date)}.getOrNull()?:return@mapNotNull null
+            GalleryMealBatch.Photo(item.key,item.uri,day,item.time,item.kind==GalleryTimeline.Kind.SCREENSHOT)
+        }
+        val skipped=picked.size-photos.size
+        if(photos.isEmpty()){toast("只能批量记有拍摄时间的照片；可打开原图手动记餐");return}
+        val range=photos.minOf{it.date}.let{first->photos.maxOf{it.date}.let{last->if(first==last)first.toString() else "$first 至 $last"}}
+        AlertDialog.Builder(this).setTitle("记录 "+photos.size+" 张餐照")
+            .setMessage(range+"。按每张照片的拍摄时间自动归档，只上传已选的压缩图。"+
+                if(skipped>0)"\n跳过 "+skipped+" 项视频或没有拍摄时间的照片。" else "")
+            .setNegativeButton("取消",null)
+            .setPositiveButton("确认上传"){_,_->
+                if(galleryMeals.submitBatch(photos)){selectionMode=false;selected.clear();renderSelection()}
+            }.show()
+    }
     private fun renderSelection(){
         actions.visibility=if(selectionMode)View.VISIBLE else View.GONE
-        (actions.getChildAt(2) as Button).text="取消"
+        mealSelectionButton.isEnabled=selectionMode&&selected.isNotEmpty()
+        mealSelectionButton.contentDescription="记餐，当前选中 "+selected.size+" 项"
         actions.getChildAt(0).isEnabled=selectionMode&&selected.isNotEmpty()
         actions.getChildAt(1).isEnabled=visible.isNotEmpty()
         actions.getChildAt(2).isEnabled=visible.isNotEmpty()||selectionMode
         selectionStatus.text=if(advancedRunning)"正在筛选，切回原始可取消" else if(!scope.active)"选择日期、全部或时间范围查看图片" else if(selectionMode)"已选 "+selected.size+" / "+visible.size+" 项" else if(visible.isEmpty())"当前分类没有媒体" else "当前显示 "+visible.size+" 项"
         selectionStatus.visibility=if(!scope.active||visible.isEmpty()||advancedRunning)View.VISIBLE else View.GONE
-        if(selectionMode)(actions.getChildAt(0) as Button).text="操作 "+selected.size
+        if(selectionMode)(actions.getChildAt(0) as Button).text="整理 "+selected.size
         adapter.notifyDataSetChanged()
     }
     private fun saveBrowse(){

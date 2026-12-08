@@ -10,6 +10,7 @@ import android.view.ScaleGestureDetector
 import android.widget.ImageView
 
 /** Fit original image, zoom around fingers and clamp panning to image edges. */
+@android.annotation.SuppressLint("AppCompatCustomView") // This screen uses the platform Activity theme.
 internal class GalleryZoomImage(context:Context):ImageView(context){
     private val transform=Matrix()
     private var bitmapWidth=0f

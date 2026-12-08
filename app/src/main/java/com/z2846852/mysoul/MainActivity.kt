@@ -931,6 +931,7 @@ class MainActivity:Activity() {
             }
         }
     }
+    @android.annotation.SuppressLint("AppCompatCustomView") // Diary editor uses the platform Activity theme.
     private fun editDiary(book:DiaryStore.Book,section:DiaryFormat.Section,resumeCursor:Int=-1,resumeScroll:Int=0,startEditing:Boolean=true,returnScreen:Int=2,evidenceAnchor:String?=null){
         if(diaryRunning||diaryFlush!=null)return
         if(diaryStore.read(book.name)!=book||section !in DiaryFormat.parse(book.draft).sections){toast("日记已变化，请重新打开章节");return}

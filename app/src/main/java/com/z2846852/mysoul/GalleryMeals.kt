@@ -28,8 +28,13 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
     private val prefs = host.getSharedPreferences("gallery_meals_v1",Activity.MODE_PRIVATE)
     private val queue = AtomicFile(File(host.filesDir,"gallery-meal-pending.json"))
     private val batchQueue=AtomicFile(File(host.filesDir,"gallery-meal-batch.json"))
+    private val batchCursor=AtomicFile(File(host.filesDir,"gallery-meal-batch-cursor.json"))
     private var busy = false
     fun hasBatch() = batchQueue.baseFile.exists()
+    fun offerBatchResume() {
+        AlertDialog.Builder(host).setTitle("有未完成的批量上传").setMessage("从上次的位置继续，不会要求重新选择照片。")
+            .setNegativeButton("稍后",null).setPositiveButton("继续"){_,_->submitBatch(emptyList())}.show()
+    }
     private fun write(file:AtomicFile,json:JSONObject){
         val stream=file.startWrite()
         try {stream.write(json.toString().toByteArray(Charsets.UTF_8));file.finishWrite(stream)}
@@ -38,7 +43,7 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
     fun submitBatch(photos:List<GalleryMealBatch.Photo>):Boolean {
         if(busy){toast("正在上传，请稍等");return false}
         if(queue.baseFile.exists()){toast("请先在「餐照」重试上次的单张上传");return false}
-        if(photos.size>500){toast("每批最多 500 张，请先取消一部分");return false}
+        if(photos.size>100_000){toast("本次选择超过 10 万张，请缩小范围");return false}
         if(photos.isNotEmpty()&&hasBatch()){toast("请先继续上次的批量上传");return false}
         busy=true
         val progress=android.app.ProgressDialog(host).apply{
@@ -55,16 +60,20 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
                         require(!hasBatch()){"有未完成的批量上传"}
                         val list=JSONArray()
                         photos.forEach{p->
-                            val local=if(p.time>0)java.time.Instant.ofEpochMilli(p.time).atZone(ZoneId.systemDefault()).toLocalDateTime()
-                                else LocalDateTime.of(p.date,LocalTime.NOON)
-                            list.put(JSONObject().put("u",p.uri.toString()).put("t",local.atZone(ZoneId.systemDefault()).toOffsetDateTime().toString()))
+                            val zone=ZoneId.systemDefault()
+                            val time=if(p.time>0)java.time.Instant.ofEpochMilli(p.time).atZone(zone).toOffsetDateTime()
+                                else LocalDateTime.of(p.date,LocalTime.NOON).atZone(zone).toOffsetDateTime()
+                            list.put(JSONObject().put("u",p.uri.toString()).put("t",time.toString()))
                         }
-                        write(batchQueue,JSONObject().put("p",list).put("i",0))
+                        write(batchQueue,JSONObject().put("p",list).put("i",0).put("id",java.util.UUID.randomUUID().toString()))
                     }
                     val batch=JSONObject(batchQueue.readFully().toString(Charsets.UTF_8))
                     val pending=batch.getJSONArray("p")
                     val remote=remote()
+                    val id=batch.optString("id","legacy")
                     var i=batch.getInt("i")
+                    val cursor=runCatching{JSONObject(batchCursor.readFully().toString(Charsets.UTF_8))}.getOrNull()
+                    if(cursor?.optString("id")==id)i=maxOf(i,cursor.getInt("i")).coerceAtMost(pending.length())
                     while(i<pending.length()&&!pauseBatch.get()&&!host.isDestroyed){
                         val p=pending.getJSONObject(i)
                         val uri=Uri.parse(p.getString("u"))
@@ -75,9 +84,9 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
                         val current=i+1
                         host.runOnUiThread{if(progress.isShowing)progress.setMessage("正在处理 "+current+"/"+pending.length())}
                         saveCache(YearMonth.from(day),remote.upload(day,meal,"",compress(uri),time))
-                        i++;completed++;batch.put("i",i);write(batchQueue,batch)
+                        i++;completed++;write(batchCursor,JSONObject().put("id",id).put("i",i))
                     }
-                    if(i>=pending.length())batchQueue.delete()
+                    if(i>=pending.length()){batchQueue.delete();batchCursor.delete()}
                 }
             }
             host.runOnUiThread {
