@@ -41,9 +41,7 @@ internal class GalleryMealBatch(
     fun close(){thumbs.shutdownNow();work.execute{cache.close()};work.shutdown()}
     fun open(items:List<Photo>,tagMode:Boolean=false){
         if(!tagMode&&meals.hasBatch()){
-            AlertDialog.Builder(host).setTitle("有未完成的批量上传")
-                .setMessage("继续会从上次停下的位置重试，不会重传已完成的照片。")
-                .setNegativeButton("稍后",null).setPositiveButton("继续"){_,_->meals.submitBatch(emptyList())}.show()
+            meals.offerBatchResume()
             return
         }
         if(items.isEmpty()){

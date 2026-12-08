@@ -48,7 +48,8 @@ internal class GalleryJournal(context:Context):SQLiteOpenHelper(context,"gallery
     }
     /** Undo the last still-live user batch. Inverse is itself journaled.
      * Refuse if current state no longer matches recorded after-state. */
-    fun undo():Int{
+    class UndoConflict:IllegalStateException("整理记录已变化，不能安全撤销")
+    fun undo(validate:(List<String>)->Unit):Int{
         val db=writableDatabase;db.beginTransaction()
         try{
             val target=db.rawQuery("SELECT id FROM batches b WHERE undo_of IS NULL AND NOT EXISTS (SELECT 1 FROM batches u WHERE u.undo_of=b.id) ORDER BY seq DESC LIMIT 1",null).use{if(it.moveToFirst())it.getString(0)else null}
@@ -56,14 +57,32 @@ internal class GalleryJournal(context:Context):SQLiteOpenHelper(context,"gallery
             val rows=db.rawQuery("SELECT media_key,before_json,after_json FROM changes WHERE batch_id=?",arrayOf(target)).use{c->
                 buildList{while(c.moveToNext())add(Triple(c.getString(0),decode(c.getString(1)),decode(c.getString(2))))}
             }
-            check(rows.all{get(db,it.first)==it.third}){"Gallery state changed; undo requires review"}
+            if(rows.any{get(db,it.first)!=it.third})throw UndoConflict()
+            validate(rows.map{it.first})
             val id=UUID.randomUUID().toString();newBatch(db,id,"undo",target)
             rows.forEach{(key,before,after)->change(db,id,key,after,before)}
             db.setTransactionSuccessful();return rows.size
         }finally{db.endTransaction()}
     }
-    data class History(val action:String,val time:Long,val count:Int)
-    fun history():List<History> = readableDatabase.rawQuery("SELECT b.action,b.created,COUNT(c.media_key) FROM batches b JOIN changes c ON c.batch_id=b.id GROUP BY b.seq ORDER BY b.seq DESC LIMIT 100",null).use{c->
-        buildList{while(c.moveToNext())add(History(c.getString(0),c.getLong(1),c.getInt(2)))}
+    data class History(val action:String,val time:Long,val count:Int,val state:String,val unavailable:Int)
+    fun history(currentKeys:Set<String>):List<History> {
+        val db=readableDatabase
+        return db.rawQuery("""SELECT b.id,b.action,b.created,b.undo_of,
+            EXISTS(SELECT 1 FROM batches u WHERE u.undo_of=b.id)
+            FROM batches b ORDER BY b.seq DESC LIMIT 100""",null).use{c->
+            buildList{
+                while(c.moveToNext()){
+                    val keys=db.rawQuery("SELECT media_key FROM changes WHERE batch_id=?",arrayOf(c.getString(0))).use{rows->
+                        buildList{while(rows.moveToNext())add(rows.getString(0))}
+                    }
+                    val state=when{
+                        !c.isNull(3)->"撤销记录"
+                        c.getInt(4)!=0->"已撤销"
+                        else->"本机整理"
+                    }
+                    add(History(c.getString(1),c.getLong(2),keys.size,state,keys.count{it !in currentKeys}))
+                }
+            }
+        }
     }
 }

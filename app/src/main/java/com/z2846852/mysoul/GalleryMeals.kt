@@ -32,8 +32,16 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
     private var busy = false
     fun hasBatch() = batchQueue.baseFile.exists()
     fun offerBatchResume() {
-        AlertDialog.Builder(host).setTitle("有未完成的批量上传").setMessage("从上次的位置继续，不会要求重新选择照片。")
-            .setNegativeButton("稍后",null).setPositiveButton("继续"){_,_->submitBatch(emptyList())}.show()
+        if(busy){toast("正在上传，请稍等");return}
+        AlertDialog.Builder(host).setTitle("有未完成的批量上传")
+            .setMessage("继续前会重新核对照片。照片若移动、修改或不可见，将暂停，不会上传替换后的图。")
+            .setNegativeButton("稍后",null).setNeutralButton("放弃未上传部分"){_,_->
+                AlertDialog.Builder(host).setTitle("放弃未上传的任务？")
+                    .setMessage("只清除手机上的剩余上传队列。系统相册和已上传的餐照都不会删除。")
+                    .setNegativeButton("取消",null).setPositiveButton("放弃"){_,_->
+                        io.execute{synchronized(BATCH_LOCK){batchQueue.delete();batchCursor.delete()}}
+                    }.show()
+            }.setPositiveButton("继续"){_,_->submitBatch(emptyList())}.show()
     }
     private fun write(file:AtomicFile,json:JSONObject){
         val stream=file.startWrite()
@@ -63,7 +71,7 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
                             val zone=ZoneId.systemDefault()
                             val time=if(p.time>0)java.time.Instant.ofEpochMilli(p.time).atZone(zone).toOffsetDateTime()
                                 else LocalDateTime.of(p.date,LocalTime.NOON).atZone(zone).toOffsetDateTime()
-                            list.put(JSONObject().put("u",p.uri.toString()).put("t",time.toString()))
+                            list.put(JSONObject().put("u",p.uri.toString()).put("t",time.toString()).put("k",p.key))
                         }
                         write(batchQueue,JSONObject().put("p",list).put("i",0).put("id",java.util.UUID.randomUUID().toString()))
                     }
@@ -83,7 +91,13 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
                         val meal=when(time.hour){in 5..10->meals[0];in 11..14->meals[1];in 17..21->meals[2];else->meals[3]}
                         val current=i+1
                         host.runOnUiThread{if(progress.isShowing)progress.setMessage("正在处理 "+current+"/"+pending.length())}
-                        saveCache(YearMonth.from(day),remote.upload(day,meal,"",compress(uri),time))
+                        val key=p.optString("k")
+                        require(key.isNotBlank()){"旧批次未保存照片身份，请重新选择，避免传错图"}
+                        require(key.substringBefore('|')==uri.toString()){"上传队列中的照片身份不匹配"}
+                        GalleryExternalAccess.requireMatch(host.contentResolver,listOf(key))
+                        val bytes=compress(uri)
+                        GalleryExternalAccess.requireMatch(host.contentResolver,listOf(key))
+                        saveCache(YearMonth.from(day),remote.upload(day,meal,"",bytes,time))
                         i++;completed++;write(batchCursor,JSONObject().put("id",id).put("i",i))
                     }
                     if(i>=pending.length()){batchQueue.delete();batchCursor.delete()}
@@ -212,10 +226,10 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
         pickerDay = null
         if (uri != null) add(day,uri)
     }
-    fun add(day: LocalDate, uri: Uri, capturedAt: Long = 0) {
+    fun add(day: LocalDate, uri: Uri, capturedAt: Long = 0, expectedKey: String? = null) {
         if (busy) return
         if (queue.baseFile.exists()) { open(day);toast("请先重试上次未上传的餐照");return }
-        if(capturedAt>0)showForm(day,uri,java.time.Instant.ofEpochMilli(capturedAt).atZone(ZoneId.systemDefault()).toLocalDateTime())
+        if(capturedAt>0)showForm(day,uri,java.time.Instant.ofEpochMilli(capturedAt).atZone(ZoneId.systemDefault()).toLocalDateTime(),expectedKey)
         else {
             io.execute {
                 val taken=runCatching {
@@ -226,11 +240,11 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
                         }
                     }
                 }.getOrNull()
-                host.runOnUiThread {if(!host.isDestroyed&&!host.isFinishing)showForm(day,uri,taken)}
+                host.runOnUiThread {if(!host.isDestroyed&&!host.isFinishing)showForm(day,uri,taken,expectedKey)}
             }
         }
     }
-    private fun showForm(fallback:LocalDate,uri:Uri,taken:LocalDateTime?) {
+    private fun showForm(fallback:LocalDate,uri:Uri,taken:LocalDateTime?,expectedKey:String?) {
         val form = LinearLayout(host).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),0,dp(18),0)}
         val meal = Spinner(host).apply {adapter=ArrayAdapter(host,android.R.layout.simple_spinner_dropdown_item,names)}
         var whenEaten=taken ?: LocalDateTime.of(fallback,LocalTime.now().withSecond(0).withNano(0))
@@ -274,8 +288,12 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
                 val remark=note.text.toString().trim()
                 val recorded=whenEaten.atZone(ZoneId.systemDefault()).toOffsetDateTime()
                 submit {
+                    val keys=expectedKey?.let{listOf(it)}.orEmpty()
+                    GalleryExternalAccess.requireMatch(host.contentResolver,keys)
+                    val jpeg=compress(uri)
+                    GalleryExternalAccess.requireMatch(host.contentResolver,keys)
                     val data=JSONObject().put("d",recorded.toLocalDate().toString()).put("m",kind).put("n",remark).put("t",recorded.toString())
-                        .put("jpg",Base64.encodeToString(compress(uri),Base64.NO_WRAP))
+                        .put("jpg",Base64.encodeToString(jpeg,Base64.NO_WRAP))
                     val stream=queue.startWrite()
                     try { stream.write(data.toString().toByteArray(Charsets.UTF_8));queue.finishWrite(stream) }
                     catch(e:Exception){queue.failWrite(stream);throw e}
