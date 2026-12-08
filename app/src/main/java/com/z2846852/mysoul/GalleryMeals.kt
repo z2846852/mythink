@@ -43,7 +43,7 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
         busy=true
         val progress=android.app.ProgressDialog(host).apply{
             setTitle("上传餐照");setMessage("正在准备…");setCancelable(false)
-            setButton(android.app.DialogInterface.BUTTON_NEGATIVE,"暂停"){_,_-> pauseBatch.set(true)}
+            setButton(android.content.DialogInterface.BUTTON_NEGATIVE,"暂停"){_,_-> pauseBatch.set(true)}
         }
         pauseBatch.set(false)
         progress.show()
