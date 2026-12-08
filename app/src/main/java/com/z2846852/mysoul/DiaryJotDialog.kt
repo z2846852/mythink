@@ -27,7 +27,6 @@ internal object DiaryJotDialog {
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         val d=AlertDialog.Builder(activity).setTitle("碎碎念").setView(root).setNegativeButton("关闭",null).create()
         var selected=1
-        var filter:String?=null
         var busy=false
         var message=if(pull==null)"未配置 PAT，仅显示本机缓存" else "本机缓存"
         var dateDraft=LocalDate.now().toString()
@@ -76,7 +75,7 @@ internal object DiaryJotDialog {
             listOf("新增","未分类 "+pending.size,"已完成 "+done.size).forEachIndexed{i,title->
                 tabs.addView(Button(activity).apply{
                     text=title;isAllCaps=false;isEnabled=i!=selected
-                    setOnClickListener{rememberDraft();selected=i;filter=null;render()}
+                    setOnClickListener{rememberDraft();selected=i;render()}
                 },LinearLayout.LayoutParams(0,-2,1f))
             }
             status.text=(if(result.isFailure)"本机读取失败；未覆盖记录" else message)+" · 待上传 "+rows.count{!it.synced}
@@ -117,13 +116,20 @@ internal object DiaryJotDialog {
                     if(pending.isEmpty())panel.addView(line("暂无未分类碎碎念"))
                     pending.forEach{j->addButton(panel,j.date.toString()+" · "+(if(j.synced)"待归类" else "待上传")+"\n"+j.text.take(80)){view(j)}}
                 }else{
-                    val groups=done.groupBy{it.type.ifBlank{"旧记录 / 类型未知"}}
-                    if(filter==null){
-                        if(groups.isEmpty())panel.addView(line("暂无已完成碎碎念"))
-                        groups.toSortedMap().forEach{(type,items)->addButton(panel,type+" · "+items.size+" 条"){filter=type;render()}}
-                    }else{
-                        addButton(panel,"返回全部类型"){filter=null;render()}
-                        groups[filter].orEmpty().forEach{j->addButton(panel,j.date.toString()+"\n"+j.text.take(80)){view(j)}}
+                    if(done.isEmpty())panel.addView(line("暂无已完成碎碎念"))
+                    val dated=done.sortedWith(compareByDescending<DiaryJot>{it.date}.thenByDescending{it.created}).groupBy{it.date}
+                    for((day,items) in dated){
+                        panel.addView(line(day.toString()+" · "+items.size+" 条").apply{
+                            textSize=16f;setTypeface(typeface,android.graphics.Typeface.BOLD)
+                        })
+                        for(j in items){
+                            val type=j.type.ifBlank{"类型未知"}
+                            val target=if(j.targets.isEmpty())"归档去向未记录" else j.targets.joinToString("；"){it.book+" / "+it.title}
+                            addButton(panel,type+" · "+target+"\n"+j.text.trim().take(80)){view(j)}.apply{
+                                gravity=Gravity.START or Gravity.CENTER_VERTICAL
+                                setPadding(dp(12),dp(8),dp(12),dp(8))
+                            }
+                        }
                     }
                 }
             }
