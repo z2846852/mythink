@@ -28,3 +28,12 @@
 4. Pause a meal batch, change one pending file externally, then resume. It must
    not upload the replacement. Confirm the abandon prompt preserves originals
    and uploaded entries.
+
+## In-place image labels
+Open Gallery → Filters to start/pause the local scan, or choose a bilingual label.
+A match is applied to the gallery grid, together with the current date and filters.
+Matched counts refer to checked photos in the current date range; multiple
+labels can refer to the same photo. Order by local use, count, or English name.
+Pinned top/bottom labels override that order. The label table and usage stay
+on the device. The shared model cache preserves labels across updates and only
+re-runs the model when identity/version changes or the prior read failed.

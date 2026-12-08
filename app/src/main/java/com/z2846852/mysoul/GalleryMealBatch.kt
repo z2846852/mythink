@@ -3,18 +3,11 @@ package com.z2846852.mysoul
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
-import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
-import com.google.android.gms.tasks.Tasks
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.label.ImageLabeling
-import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import java.time.LocalDate
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -29,18 +22,13 @@ internal class GalleryMealBatch(
     private val work=Executors.newSingleThreadExecutor()
     private val thumbs=java.util.concurrent.ThreadPoolExecutor(2,2,0,TimeUnit.MILLISECONDS,
         java.util.concurrent.ArrayBlockingQueue<Runnable>(96),java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy())
-    private val tags=GalleryModelTags(host)
-    private data class Scan(val score:Float,val tags:Set<Int>)
-    private val cache=object:SQLiteOpenHelper(host.applicationContext,"gallery-image-labels-17.0.9.db",null,1){
-        override fun onCreate(db:SQLiteDatabase){db.execSQL("CREATE TABLE scores(key TEXT PRIMARY KEY, score REAL NOT NULL, labels TEXT NOT NULL)")}
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=Unit
-    }
+    private val cache=GalleryVisualIndex(host)
     private fun dp(x:Int)=(x*host.resources.displayMetrics.density).toInt()
     private fun label(s:String)=TextView(host).apply{text=s;setPadding(dp(6),dp(5),dp(6),dp(5))}
     private fun button(s:String,action:()->Unit)=Button(host).apply{text=s;setOnClickListener{action()}}
     fun close(){thumbs.shutdownNow();work.execute{cache.close()};work.shutdown()}
-    fun open(items:List<Photo>,tagMode:Boolean=false){
-        if(!tagMode&&meals.hasBatch()){
+    fun open(items:List<Photo>){
+        if(meals.hasBatch()){
             meals.offerBatchResume()
             return
         }
@@ -48,16 +36,16 @@ internal class GalleryMealBatch(
             Toast.makeText(host,"没有带日期的照片，请检查相册权限",Toast.LENGTH_SHORT).show()
             return
         }
-        AlertDialog.Builder(host).setTitle(if(tagMode)"标签找图 · 本机筛选" else "批量找餐照 · 本机筛选")
+        AlertDialog.Builder(host).setTitle("批量找餐照 · 本机筛选")
             .setItems(arrayOf("最近 30 天","最近 90 天","整个相册")){_,i->
                 val since=when(i){0->LocalDate.now().minusDays(29);1->LocalDate.now().minusDays(89);else->null}
-                browse(items.filter{since==null||it.date>=since},tagMode)
+                browse(items.filter{since==null||it.date>=since})
             }.setNegativeButton("取消",null).show()
     }
-    private fun browse(input:List<Photo>,tagMode:Boolean){
+    private fun browse(input:List<Photo>){
         val items=input.sortedWith(compareByDescending<Photo>{it.date}.thenByDescending{it.time})
         val panel=LinearLayout(host).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(SoulColors.bg);setPadding(dp(7),dp(7),dp(7),dp(7))}
-        val title=label(if(tagMode)"标签找图" else "批量找餐照").apply{textSize=19f}
+        val title=label("批量找餐照").apply{textSize=19f}
         val status=label("正在读取本机索引…")
         panel.addView(title);panel.addView(status)
         val progress=ProgressBar(host,null,android.R.attr.progressBarStyleHorizontal).apply{max=maxOf(1,items.size)}
@@ -68,18 +56,21 @@ internal class GalleryMealBatch(
         panel.addView(grid,LinearLayout.LayoutParams(-1,0,1f))
         val footer=LinearLayout(host);panel.addView(footer)
         val dialog=Dialog(host,android.R.style.Theme_Material_NoActionBar).apply{setContentView(panel)}
+        if(android.os.Build.VERSION.SDK_INT>=30)panel.setOnApplyWindowInsetsListener{view,insets->
+            val safe=insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+            view.setPadding(dp(7)+safe.left,dp(7)+safe.top,dp(7)+safe.right,dp(7)+safe.bottom)
+            insets
+        }
         val jpegCache=object:android.util.LruCache<String,Bitmap>(12*1024*1024){
             override fun sizeOf(key:String,value:Bitmap)=value.byteCount
         }
         val selected=linkedSetOf<String>()
-        val scores=linkedMapOf<String,Scan>()
+        val scores=linkedMapOf<String,GalleryVisualIndex.Result>()
         val itemByKey=items.associateBy{it.key}
-        val tagCounts=mutableMapOf<Int,Int>()
         val scanPause=java.util.concurrent.atomic.AtomicBoolean()
-        var activeTag:Int?=null
         var candidateCount=0
         val cancelled=java.util.concurrent.atomic.AtomicBoolean()
-        var candidatesOnly=!tagMode
+        var candidatesOnly=true
         var running=false
         var shown=emptyList<Photo>()
         var nextIndex=0
@@ -87,7 +78,6 @@ internal class GalleryMealBatch(
         lateinit var upload:Button
         lateinit var mode:Button
         lateinit var scan:Button
-        lateinit var tagsButton:Button
         val adapter=object:BaseAdapter(){
             override fun getCount()=shown.size
             override fun getItem(position:Int)=shown[position]
@@ -107,11 +97,21 @@ internal class GalleryMealBatch(
                 cap.text=(if(chosen)"✓ " else "○ ")+p.date.toString().drop(5)
                 cap.setBackgroundColor(if(chosen)0xff23664c.toInt() else 0xcc182131.toInt())
                 tile.contentDescription=p.date.toString()+"，"+state
-                img.setImageBitmap(jpegCache.get(p.key))
-                if(img.drawable==null)thumbs.execute{
-                    if(cancelled.get())return@execute
-                    val b=runCatching{thumbnail(p,dp(150))}.getOrNull()
-                    if(b!=null){jpegCache.put(p.key,b);host.runOnUiThread{if(dialog.isShowing&&img.tag==p.key)img.setImageBitmap(b)}}
+                val cached=jpegCache.get(p.key)
+                if(cached!=null)img.setImageBitmap(cached)
+                else{
+                    img.setImageDrawable(null)
+                    thumbs.execute{
+                        if(cancelled.get())return@execute
+                        val edge=dp(150)
+                        val b=runCatching{thumbnail(p,edge)}.getOrNull()
+                        if(b!=null){
+                            jpegCache.put(p.key,b)
+                            host.runOnUiThread{if(dialog.isShowing&&img.tag==p.key)img.setImageBitmap(b)}
+                        }else host.runOnUiThread{
+                            if(dialog.isShowing&&img.tag==p.key)cap.text=cap.text.toString()+" · 不可读"
+                        }
+                    }
                 }
                 return tile
             }
@@ -119,9 +119,7 @@ internal class GalleryMealBatch(
         grid.adapter=adapter
         fun redraw(gridChanged:Boolean=true){
             if(gridChanged){
-                val filterTag=activeTag
-                shown=if(filterTag!=null)scores.asSequence().filter{filterTag in it.value.tags}.mapNotNull{itemByKey[it.key]}.toList()
-                    else if(candidatesOnly)(scores.asSequence().filter{it.value.score>=GalleryMealCandidates.THRESHOLD}.map{it.key}+selected.asSequence())
+                shown=if(candidatesOnly)(scores.asSequence().filter{it.value.food>=GalleryMealCandidates.THRESHOLD}.map{it.key}+selected.asSequence())
                         .distinct().mapNotNull{itemByKey[it]}.toList() else items
                 adapter.notifyDataSetChanged()
             }
@@ -132,13 +130,12 @@ internal class GalleryMealBatch(
             progress.progress=nextIndex
             scan.isEnabled=running||nextIndex<items.size
             scan.text=if(running)"暂停扫描" else if(nextIndex==0)"开始筛选" else "继续筛选"
-            tagsButton.text=activeTag?.let{tags.caption(it)} ?: "标签"
+
             mode.text=if(candidatesOnly)"看全部" else "只看候选"
         }
-        fun applyScores(found:Map<String,Scan>){
+        fun applyScores(found:Map<String,GalleryVisualIndex.Result>){
             for((key,value) in found)if(scores.put(key,value)==null){
-                if(value.score>=GalleryMealCandidates.THRESHOLD)candidateCount++
-                for(id in value.tags)tagCounts[id]=(tagCounts[id]?:0)+1
+                if(value.food>=GalleryMealCandidates.THRESHOLD)candidateCount++
             }
         }
         fun scanNext(){
@@ -149,25 +146,19 @@ internal class GalleryMealBatch(
             redraw(false)
             work.execute {
                 val result=runCatching {
-                    val db=cache.writableDatabase
-                    val labeler=ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(0.42f).build())
-                    val result=linkedMapOf<String,Scan>()
-                    val partial=linkedMapOf<String,Scan>()
+                    val model=GalleryVisualIndex.Session()
+                    val result=linkedMapOf<String,GalleryVisualIndex.Result>()
+                    val partial=linkedMapOf<String,GalleryVisualIndex.Result>()
                     var errors=0
                     try {
                         for(i in first until end){
                             if(cancelled.get()||scanPause.get())break
                             val p=items[i]
-                            val saved=db.rawQuery("SELECT score,labels FROM scores WHERE key=?",arrayOf(p.key)).use{q->
-                                if(q.moveToFirst())Scan(q.getFloat(0),q.getString(1).split(',').mapNotNull(String::toIntOrNull).toSet()) else null
-                            }
+                            val saved=cache.read(p.key)
                             val guess=saved ?: runCatching {
                                 val bitmap=thumbnail(p,224) ?: error("照片不可读取")
-                                val guesses=Tasks.await(labeler.process(InputImage.fromBitmap(bitmap,0)),12,TimeUnit.SECONDS)
-                                Scan(GalleryMealCandidates.score(guesses.map{it.text to it.confidence},p.screenshot),
-                                    guesses.map{it.index}.toSet())
-                            }.getOrElse{errors++;Scan(-1f,emptySet())}
-                            if(saved==null&&guess.score>=0f)db.execSQL("INSERT OR REPLACE INTO scores VALUES(?,?,?)",arrayOf(p.key,guess.score,guess.tags.joinToString(",")))
+                                model.scan(bitmap,p.screenshot).also{cache.put(p.key,it)}
+                            }.getOrElse{errors++;GalleryVisualIndex.Result(-1f,emptySet())}
                             result[p.key]=guess
                             partial[p.key]=guess
                             if((i-first+1)%10==0 && !cancelled.get()){
@@ -177,7 +168,7 @@ internal class GalleryMealBatch(
                                 host.runOnUiThread{if(dialog.isShowing){applyScores(update);nextIndex=progress;redraw()}}
                             }
                         }
-                    } finally {labeler.close()}
+                    } finally {model.close()}
                     result to errors
                 }
                 host.runOnUiThread {
@@ -193,11 +184,8 @@ internal class GalleryMealBatch(
             }
         }
         fun addRow(row:LinearLayout,b:Button){row.addView(b,LinearLayout.LayoutParams(0,dp(46),1f))}
-        mode=button("看全部"){activeTag=null;candidatesOnly=!candidatesOnly;redraw()}
+        mode=button("看全部"){candidatesOnly=!candidatesOnly;redraw()}
         addRow(toolbar,mode)
-        tagsButton=button("标签"){tags.open(tagCounts){id->activeTag=id;redraw();grid.setSelection(0)}}
-        tagsButton.maxLines=1
-        addRow(toolbar,tagsButton)
         addRow(toolbar,button("全选所见"){
             val remaining=(500-selected.size).coerceAtLeast(0)
             selected.addAll(shown.asSequence().map{it.key}.filter{it !in selected}.take(remaining).toList())
@@ -225,6 +213,6 @@ internal class GalleryMealBatch(
         grid.setOnItemLongClickListener{_,_,i,_->shown.getOrNull(i)?.let{preview(it);true}?:false}
         dialog.setOnDismissListener{cancelled.set(true);jpegCache.evictAll()}
         dialog.show();dialog.window?.setLayout(-1,-1)
-        redraw();scanNext();if(tagMode)tagsButton.performClick()
+        panel.requestApplyInsets();redraw();scanNext()
     }
 }

@@ -76,6 +76,18 @@ class GalleryActivity:Activity(){
     private lateinit var calendarButton:Button
     private lateinit var searchPanel:LinearLayout
     private lateinit var filterPanel:LinearLayout
+    private lateinit var visualTagButton:Button
+    private lateinit var labelScanButton:Button
+    private lateinit var visualProgress:ProgressBar
+    private lateinit var visualStatus:TextView
+    private var visualTag:Int?=null
+    private var visualScope:String?=null
+    private var visualSource:List<Item>?=null
+    private var lastVisibleTagCount=-1
+    private val modelTags by lazy{GalleryModelTags(this)}
+    private val labels=lazy {
+        GalleryLabelFilter<Item>(this,{it.key},{it.kind==GalleryTimeline.Kind.SCREENSHOT},{thumbnail(it,224)},::renderVisualProgress)
+    }
     private lateinit var filterToggleButton:Button
     private var calendarOpen=false
     private var filtersOpen=false
@@ -130,13 +142,13 @@ class GalleryActivity:Activity(){
         if(::filterToggle.isInitialized)filterToggle.visibility=if(show&&criteria.active)View.VISIBLE else View.GONE
         if(::memoryButton.isInitialized)updateMemory()
     }
-    private fun openGalleryBatch(tagMode:Boolean){
+    private fun openGalleryBatch(){
         if(busy){toast("相册还在读取，请稍后");return}
         val dated=all.asSequence().filter{!it.video&&marks[it.key]?.hidden!=true&&marks[it.key]?.state!=GalleryState.TRASH}
             .mapNotNull{item->runCatching{LocalDate.parse(item.date)}.getOrNull()?.let{date->
                 GalleryMealBatch.Photo(item.key,item.uri,date,item.time,item.kind==GalleryTimeline.Kind.SCREENSHOT)
             }}.toList()
-        galleryMealBatch.value.open(dated,tagMode)
+        galleryMealBatch.value.open(dated)
     }
     private fun mealDay()=day?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: LocalDate.now()
     private fun updateMealBadge(){
@@ -281,14 +293,32 @@ class GalleryActivity:Activity(){
             hint="搜索文件名、相册、日期或标签";isSingleLine=true;textSize=14f;setPadding(dp(9),0,dp(9),0)
         }
         searchPanel.addView(search,LinearLayout.LayoutParams(0,dp(46),1f));root.addView(searchPanel)
-        filterPanel=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;visibility=View.GONE}
+        filterPanel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
+        val basicFilters=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         stateFilter=Spinner(this).apply{
             adapter=ArrayAdapter(this@GalleryActivity,android.R.layout.simple_spinner_dropdown_item,filters)
             contentDescription="整理状态筛选"
         }
-        filterPanel.addView(stateFilter,LinearLayout.LayoutParams(0,dp(46),1f))
+        basicFilters.addView(stateFilter,LinearLayout.LayoutParams(0,dp(46),1f))
         filterButton=toolbarChip("高级"){showAdvancedFilter()}
-        filterPanel.addView(filterButton,LinearLayout.LayoutParams(dp(84),dp(44)))
+        basicFilters.addView(filterButton,LinearLayout.LayoutParams(dp(84),dp(44)))
+        filterPanel.addView(basicFilters)
+        val tagRow=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
+        visualTagButton=toolbarChip("标签：全部 ▾"){chooseVisualTag()}
+        tagRow.addView(visualTagButton,LinearLayout.LayoutParams(0,dp(44),1f).apply{marginEnd=dp(5)})
+        labelScanButton=toolbarChip("扫描"){
+            if(labels.isInitialized()&&labels.value.progress.running)labels.value.pause() else startVisualScan(true)
+        }
+        tagRow.addView(labelScanButton,LinearLayout.LayoutParams(dp(84),dp(44)))
+        filterPanel.addView(tagRow)
+        visualStatus=label("标签仅在手机上识别；旧结果会复用").apply{textSize=11f;setTextColor(SoulColors.muted)}
+        visualProgress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
+            visibility=View.GONE
+            progressTintList=android.content.res.ColorStateList.valueOf(SoulColors.blue)
+            progressBackgroundTintList=android.content.res.ColorStateList.valueOf(SoulColors.line)
+        }
+        filterPanel.addView(visualStatus,LinearLayout.LayoutParams(-1,-2))
+        filterPanel.addView(visualProgress,LinearLayout.LayoutParams(-1,dp(10)))
         root.addView(filterPanel)
         status=label("").apply{textSize=12f;setTextColor(SoulColors.muted);setPadding(dp(8),dp(5),dp(8),dp(5))}
         root.addView(status)
@@ -592,8 +622,7 @@ class GalleryActivity:Activity(){
     }
     private fun showMenu()=galleryMenu("相册工具",
         "找照片" to {galleryMenu("找照片",
-            "标签找图" to {openGalleryBatch(true)},
-            "批量找餐照" to {openGalleryBatch(false)},
+            "批量找餐照" to {openGalleryBatch()},
             "那年今日" to {showAnniversary()},
             "在日历选起止日期" to {
                 rangePick=true;rangeStart=null;updateCalendarVisibility();returnToTop()
@@ -712,6 +741,7 @@ class GalleryActivity:Activity(){
                 if(selected.size<selectedBefore)toast("有 "+(selectedBefore-selected.size)+" 项已从选区移除：照片或权限有变化")
                 if(advancedEnabled&&criteria.active&&!advancedRunning)startAdvanced()
                 if(mediaDirty)scheduleExternalRefresh()
+                if(data.isSuccess&&visualTag!=null&&scope.active)startVisualScan(false)
             }
         }
     }
@@ -783,6 +813,50 @@ class GalleryActivity:Activity(){
         syncCalendar()
         renderDay(prepared)
     }
+    private fun chooseVisualTag(){
+        startVisualScan(false)
+        modelTags.open({if(labels.isInitialized())labels.value.counts() else emptyMap()},
+            {if(labels.isInitialized())labels.value.progress else GalleryLabelFilter.Progress()}){selectedTag->
+            visualTag=selectedTag
+            selectionMode=false;selected.clear()
+            lastVisibleTagCount=-1
+            visualTagButton.text=selectedTag?.let{modelTags.caption(it)} ?: "标签：全部 ▾"
+            filterToggleButton.text=if(selectedTag!=null)"筛选 · 1" else "筛选"
+            if(selectedTag!=null&&(!labels.isInitialized()||visualScope!=scope.key()))startVisualScan(false)
+            renderDay();returnToTop()
+        }
+    }
+    private fun startVisualScan(force:Boolean){
+        if(busy||destroyed){toast("相册还在读取，请稍后");return}
+        if(!scope.active)recentScope(30)
+        val key=scope.key()
+        if(!force&&visualScope==key&&visualSource===all)return
+        visualScope=key;visualSource=all;lastVisibleTagCount=-1
+        val photos=all.filter{!it.video&&scope.includes(it.date)&&marks[it.key]?.hidden!=true&&marks[it.key]?.state!=GalleryState.TRASH}
+        labels.value.start(photos)
+    }
+    private fun renderVisualProgress(p:GalleryLabelFilter.Progress){
+        if(!::visualStatus.isInitialized||destroyed)return
+        visualProgress.visibility=if(p.total>0)View.VISIBLE else View.GONE
+        visualProgress.max=p.total.coerceAtLeast(1);visualProgress.progress=p.done
+        visualProgress.contentDescription="标签扫描 "+p.done+" / "+p.total
+        val state=when{
+            p.running->"已检查"
+            p.total==0->"暂无可扫描照片"
+            p.done<p.total->"扫描已暂停"
+            p.failed>0->"扫描结束"
+            else->"扫描完成"
+        }
+        labelScanButton.text=when{p.running->"暂停";p.done<p.total&&p.total>0->"继续";p.failed>0->"重试";p.total>0->"检查新增";else->"扫描"}
+        visualStatus.text=p.error ?: if(p.total<=0)state
+            else state+" "+p.done+"/"+p.total+" · 缓存 "+p.cached+" · 新识别 "+p.scanned+
+                (if(p.failed>0)" · 未读 "+p.failed else "")
+        modelTags.refresh()
+        if(visualTag!=null&&::adapter.isInitialized){
+            val count=labels.value.matches(visualTag)?.size ?: 0
+            if(count!=lastVisibleTagCount){lastVisibleTagCount=count; renderDay()}
+        }
+    }
     private fun toggleCalendarCategory(index:Int){
         if(busy||waitingLocation)return
         categories=GalleryBrowseLayout.toggle(categories,index)
@@ -850,6 +924,7 @@ class GalleryActivity:Activity(){
         syncCalendar();renderDay();returnToTop()
         galleryPrefs.edit().putBoolean("scope_all",scope.all).putString("scope_day",scope.day).putString("scope_start",scope.start).putString("scope_end",scope.end).remove("anchor").apply()
         if(advancedEnabled)ensureAdvanced()
+        if(visualTag!=null&&scope.active)startVisualScan(false)
     }
     private fun recentScope(days:Int){
         val end=java.time.LocalDate.now()
@@ -1079,8 +1154,10 @@ class GalleryActivity:Activity(){
         val current=scope.key()
         val base=prepared?.visible?:when{!scope.active->emptyList();scope.all->matchingItems;day!=null->day?.let{baseByDay[it]}.orEmpty();else->matchingItems.filter{scope.includes(it.date)}}
         val filtered=if(!advancedEnabled)base else if(matchedKeys!=null&&(globalFilter||matchedScope==current))base.filter{it.key in matchedKeys.orEmpty()} else emptyList()
-        visible=if(categories.isEmpty())filtered else filtered.filter{it.kind in categories}
-        if(prepared!=null&&!advancedEnabled&&categories.isEmpty())photoRows=prepared.rows else rebuildRows()
+        val categorized=if(categories.isEmpty())filtered else filtered.filter{it.kind in categories}
+        val labelKeys=if(labels.isInitialized())labels.value.matches(visualTag) else null
+        visible=if(labelKeys==null)categorized else categorized.filter{it.key in labelKeys}
+        if(prepared!=null&&!advancedEnabled&&categories.isEmpty()&&labelKeys==null)photoRows=prepared.rows else rebuildRows()
         if(selected.isNotEmpty())selected.retainAll(visible.mapTo(HashSet()){it.key})
         updateMemory()
         updateMealBadge()
@@ -1097,7 +1174,7 @@ class GalleryActivity:Activity(){
         categoryBar.visibility=if(filtersOpen&&current!=null)View.VISIBLE else View.GONE
         if(current!=null){
             val countsByKind=IntArray(4);filtered.forEach{countsByKind[it.kind.ordinal]++}
-            dayBack.text=scope.label()+"   ·   "+filtered.size+" 项"
+            dayBack.text=scope.label()+"   ·   "+(if(visualTag==null)filtered.size else visible.size)+" 项"
             dayBack.contentDescription="清除浏览范围 "+scope.label()+"，共 "+filtered.size+" 项"
             val counts=listOf(filtered.size)+countsByKind.toList()
             categoryButtons.forEachIndexed{i,control->
@@ -1383,6 +1460,7 @@ class GalleryActivity:Activity(){
         filteredCalendar?.let{it.onDaySelected=null;(it.parent as? ViewGroup)?.removeView(it);it.destroy()}
         if(::calendar.isInitialized){calendar.onDaySelected=null;(calendar.parent as? ViewGroup)?.removeView(calendar);calendar.destroy()}
         if(galleryMealBatch.isInitialized())galleryMealBatch.value.close()
+        if(labels.isInitialized())labels.value.close()
         galleryMeals.close();worker.execute{journal.close()};worker.shutdown();super.onDestroy()
     }
 }
