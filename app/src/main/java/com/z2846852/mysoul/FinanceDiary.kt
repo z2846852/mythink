@@ -14,9 +14,13 @@ internal object FinanceDiary {
         if(raw.length==8)LocalDate.parse(raw,DateTimeFormatter.BASIC_ISO_DATE) else LocalDate.parse(raw)
     }.getOrNull()
     private fun financial(title:String)=title.contains("现金（")||title.contains("金钱历史")||title.contains("金钱doing",ignoreCase=true)
-    fun extract(text:String,source:String):List<Evidence>{
+    fun extract(text:String,source:String,jotTargets:List<DiaryJotTarget> = emptyList()):List<Evidence>{
         val out=mutableListOf<Evidence>()
-        for(s in DiaryFormat.parse(text).sections.filter{it.chapter&&financial(it.title)}){
+        val parsed=DiaryFormat.parse(text)
+        val volumes=parsed.volumes.associate{it.id to it.title}
+        for(s in parsed.sections.filter{chapter->chapter.chapter&&(financial(chapter.title)||jotTargets.any{
+            it.book=="杂记"&&it.title==chapter.title&&it.date==date(chapter.date)&&it.volume==volumes[chapter.volume]
+        })}){
             val section=s.title.replaceFirst(Regex("""^第\s*\d+\s*章\s*"""),"")
             var day=date(s.date);var planned=false
             for(raw in text.substring(s.bodyStart,s.end).lineSequence()){

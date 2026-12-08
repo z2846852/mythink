@@ -62,7 +62,11 @@ internal class DiaryStore(context:Context) {
     }
     @Synchronized fun read(name:String):Book?{require(name in DiaryFormat.books);return load().books.firstOrNull{it.name==name}}
     @Synchronized fun books()=load().books
-    @Synchronized fun jots()=load().jots.sortedByDescending{it.created}
+    @Synchronized fun jots()=load().jots.sortedWith(compareByDescending<DiaryJot>{it.date}.thenByDescending{it.created})
+    @Synchronized fun acceptRemoteJots(remote:List<DiaryJot>){
+        val s=load();val merged=DiaryJotInbox.merge(s.jots,remote)
+        if(merged!=s.jots)save(s.copy(jots=merged))
+    }
     @Synchronized fun addJot(date:java.time.LocalDate,text:String){
         require(text.isNotBlank()&&text.length<=DiaryJot.MAX_CHARS){"请填入 1 到 20,000 字"}
         val s=load()
@@ -201,6 +205,14 @@ internal class DiaryRemote(context:Context,private val token:String) {
         check(text.toByteArray(Charsets.UTF_8).contentEquals(bytes)){"原始编码无法无损往返"}
         return RemoteBook(id,text)
     }
+    /** Read original inbox and its receipts from the same immutable private commit. */
+    private fun jotReceipts(head:String)=remoteFile("/contents/"+enc("碎碎念归档.json"),head,optional=true)?.text.orEmpty()
+    fun pullJots(store:DiaryStore){
+        val branch=checkPrivate()
+        val head=checkedSha(jsonRequest("GET","/git/ref/heads/"+enc(branch)).getJSONObject("object").getString("sha"))
+        val inbox=remoteFile("/contents/"+enc("碎碎念.txt"),head,optional=true)?.text.orEmpty()
+        store.acceptRemoteJots(DiaryJotInbox.parse(inbox,jotReceipts(head)))
+    }
     /** Read historical content at an immutable commit, not the current branch. */
     fun historicalBook(name:String,commit:String):String{
         checkPrivate();require(commit.matches(Regex("[0-9a-f]{40}")))
@@ -248,9 +260,11 @@ internal class DiaryRemote(context:Context,private val token:String) {
             }
         }
         val pendingJots=if(includeJots)store.jots().filterNot{it.synced}.sortedBy{it.created} else emptyList()
-        val jotsRemote=if(pendingJots.isEmpty())null else remoteFile("/contents/"+enc("碎碎念.txt"),head,optional=true)
+        val jotsRemote=if(!includeJots)null else remoteFile("/contents/"+enc("碎碎念.txt"),head,optional=true)
         val jotsCurrent=jotsRemote?.text.orEmpty()
         val jotsNext=DiaryJotInbox.append(jotsCurrent,pendingJots)
+        val remoteJots=if(includeJots)DiaryJotInbox.parse(jotsNext,jotReceipts(head)) else emptyList()
+        if(includeJots)DiaryJotInbox.merge(store.jots(),remoteJots) // verify UUIDs before any write
         val writeJots=jotsNext!=jotsCurrent
         if(writes.isNotEmpty()||writeJots){
             val tree=JSONArray()
@@ -278,6 +292,7 @@ internal class DiaryRemote(context:Context,private val token:String) {
             check(result.getJSONObject("object").getString("sha")==commit){"Git 提交回执校验失败"}
         }
         if(changes.isNotEmpty()||pendingJots.isNotEmpty())store.acceptTogether(changes,pendingJots.map{it.id}.toSet())
+        if(includeJots)store.acceptRemoteJots(remoteJots)
         return Outcome(writes.size+recovered,loaded,emptyList(),pendingJots.size)
     }
     fun history(page:Int):JSONArray {

@@ -286,7 +286,7 @@ class MainActivity:Activity() {
             }.onFailure{errors.add("实验")}
             runCatching{
                 val book=bookList.firstOrNull{it.name=="杂记"}
-                val current=book?.let{FinanceDiary.extract(it.draft,if(it.pending)"本地未同步草稿" else "本地 blob "+it.sha.take(8))}.orEmpty()
+                val current=book?.let{FinanceDiary.extract(it.draft,if(it.pending)"本地未同步草稿" else "本地 blob "+it.sha.take(8),DiaryJotInbox.financeTargets(runCatching{diaryStore.jots()}.getOrDefault(emptyList())))}.orEmpty()
                 for(e in FinanceDiary.merge(current,currentFinance)){
                     items.add(SoulTimeline.Item(e.date,"财务",if(e.planned)"计划 · "+e.section else e.section,e.text.take(120)){financeEvidence(e)})
                 }
@@ -405,7 +405,7 @@ class MainActivity:Activity() {
             label(body,"尚无本地杂记，请先在日记模块同步。")
             button(body,"打开日记"){openFeatureTab(2)}
         }
-        val current=book?.let{FinanceDiary.extract(it.draft,if(it.pending)"本地未同步草稿" else "本地 blob "+it.sha.take(8))}.orEmpty()
+        val current=book?.let{FinanceDiary.extract(it.draft,if(it.pending)"本地未同步草稿" else "本地 blob "+it.sha.take(8),DiaryJotInbox.financeTargets(runCatching{diaryStore.jots()}.getOrDefault(emptyList())))}.orEmpty()
         val all=FinanceDiary.merge(current,financeOld)
         label(body,"当前存单候选",19f)
         val deposits=FinanceDiary.deposits(current).sortedBy{it.maturity}
@@ -480,7 +480,7 @@ class MainActivity:Activity() {
         financeBusy=true;financeMessage="读取 "+sha.take(8)+"…";show(5)
         val credential=token
         diaryExecutor.execute{
-            val result=runCatching{FinanceDiary.extract(DiaryRemote(applicationContext,credential).historicalBook("杂记",sha),sha)}
+            val result=runCatching{FinanceDiary.extract(DiaryRemote(applicationContext,credential).historicalBook("杂记",sha),sha,DiaryJotInbox.financeTargets(runCatching{diaryStore.jots()}.getOrDefault(emptyList())))}
             runOnUiThread{
                 financeBusy=false
                 if(isDestroyed)return@runOnUiThread
@@ -1501,10 +1501,13 @@ class MainActivity:Activity() {
                 row.addView(diaryTap("Diff","查看全部待上传差异",14f,if(pending>0||jotPending>0)colors.amber else colors.muted){diaryPendingDiff()},LinearLayout.LayoutParams(dp(48),dp(44)))
                 row.addView(diaryTap("同步",syncDescription,14f,syncTint){diarySync()},LinearLayout.LayoutParams(dp(52),dp(44)))
                 row.addView(diaryTap("搜索","全局搜索",14f){diaryGlobalSearch()},LinearLayout.LayoutParams(dp(46),dp(44)))
-                row.addView(diaryTap("碎碎念","新增碎碎念",13f,colors.purple){
+                val jotUnfiled=runCatching{diaryStore.jots().count{!it.filed}}.getOrNull()
+                row.addView(diaryTap("碎碎念"+(jotUnfiled?.takeIf{it>0}?.let{" "+it}?:""),"碎碎念，未分类 "+(jotUnfiled?.toString()?:"未知"),12f,colors.purple){
                     featureUsage.record(ThinkFeature.JOTS)
-                    DiaryJotDialog.open(this,diaryStore,diaryExecutor){if(!isDestroyed&&screen==2)show(2)}
-                },LinearLayout.LayoutParams(dp(62),dp(44)))
+                    val credential=token
+                    val pull:(()->Unit)?=if(credential.isBlank())null else { { DiaryRemote(applicationContext,credential).pullJots(diaryStore) } }
+                    DiaryJotDialog.open(this,diaryStore,diaryExecutor,pull){if(!isDestroyed&&screen==2)show(2)}
+                },LinearLayout.LayoutParams(dp(76),dp(44)))
                 row.addView(diaryTap("⋯","更多日记功能",24f){
                     val actions=mutableListOf<Pair<String,()->Unit>>(
                         "时间轴 / 那年今日" to {diaryTimeline()},
