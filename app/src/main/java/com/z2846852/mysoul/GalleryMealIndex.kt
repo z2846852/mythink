@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.YearMonth
 
 internal object GalleryMealIndex {
@@ -39,15 +40,16 @@ internal object GalleryMealIndex {
         if (photos.length() == 0) return null
         return if (row.optString("r") == revision(photos)) CONFIRMED else PENDING
     }
-    fun append(index: JSONObject, day: LocalDate, id: String, meal: String, note: String): Boolean {
+    fun append(index: JSONObject, day: LocalDate, id: String, meal: String, note: String, captured: OffsetDateTime? = null): Boolean {
         require(idPattern.matches(id) && meal in setOf("breakfast", "lunch", "dinner", "snack") && note.length <= 160)
+        require(captured == null || captured.toLocalDate() == day)
         val days = days(index)
         val existing = days.optJSONObject(day.toString())
         val row = existing ?: JSONObject().put("p", JSONArray())
         val photos = row.getJSONArray("p")
         if ((0 until photos.length()).any { photos.getJSONObject(it).getString("id") == id }) return false
         require(photos.length() < 24) { "当天餐照已达 24 张" }
-        photos.put(JSONObject().put("id", id).put("m", meal).apply { if (note.isNotBlank()) put("n", note) })
+        photos.put(JSONObject().put("id", id).put("m", meal).apply { if (note.isNotBlank()) put("n", note); if(captured!=null)put("t",captured.toString()) })
         row.remove("r")?.let { row.put("prev", it) }
         days.put(day.toString(), row)
         return true

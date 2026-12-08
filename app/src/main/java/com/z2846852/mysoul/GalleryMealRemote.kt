@@ -8,6 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.YearMonth
 import java.util.Locale
 
@@ -51,13 +52,13 @@ internal class GalleryMealRemote(context: Context, private val token: String) {
     fun month(month: YearMonth): JSONObject = get(GalleryMealIndex.monthPath(month), MAX_INDEX)
         ?.second?.let { JSONObject(it.toString(Charsets.UTF_8)) } ?: GalleryMealIndex.newMonth()
 
-    fun upload(day: LocalDate, meal: String, note: String, bytes: ByteArray): JSONObject {
+    fun upload(day: LocalDate, meal: String, note: String, bytes: ByteArray, captured: OffsetDateTime? = null): JSONObject {
         require(bytes.size in 1..GalleryMealIndex.MAX_IMAGE)
         val id = GalleryMealIndex.digest(bytes)
         val path = GalleryMealIndex.imagePath(day,id)
         val indexPath = GalleryMealIndex.monthPath(YearMonth.from(day))
         // Validate the month and daily capacity before adding a blob.
-        GalleryMealIndex.append(month(YearMonth.from(day)),day,id,meal,note)
+        GalleryMealIndex.append(month(YearMonth.from(day)),day,id,meal,note,captured)
         val existing = get(path,GalleryMealIndex.MAX_IMAGE)
         if (existing == null) {
             val status = put(path,bytes,null)
@@ -69,7 +70,7 @@ internal class GalleryMealRemote(context: Context, private val token: String) {
         repeat(3) {
             val prior = get(indexPath,MAX_INDEX)
             val index = prior?.second?.let { JSONObject(it.toString(Charsets.UTF_8)) } ?: GalleryMealIndex.newMonth()
-            if (!GalleryMealIndex.append(index,day,id,meal,note)) return index
+            if (!GalleryMealIndex.append(index,day,id,meal,note,captured)) return index
             val payload = index.toString().toByteArray(Charsets.UTF_8)
             require(payload.size <= MAX_INDEX)
             val code = put(indexPath,payload,prior?.first)

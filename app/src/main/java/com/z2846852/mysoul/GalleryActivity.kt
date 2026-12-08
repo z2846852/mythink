@@ -648,6 +648,7 @@ class GalleryActivity:Activity(){
                     if(destroyed||::calendar.isInitialized)return@deferred
                     calendar=FourQuadrantCalendar(this).apply{
                         onDaySelected={key->openDay(if(key=="unknown")GalleryTimeline.UNKNOWN else key)}
+                        installMealLongPress(this)
                         onCategorySelected={i->toggleCalendarCategory(i+1)}
                     }
                     calendarHost.removeViewAt(0)
@@ -694,6 +695,7 @@ class GalleryActivity:Activity(){
             }
             val view=filteredCalendar?:FourQuadrantCalendar(this).also{v->
                 v.onDaySelected={key->openDay(if(key=="unknown")GalleryTimeline.UNKNOWN else key)}
+                installMealLongPress(v)
                 v.onCategorySelected={i->toggleCalendarCategory(i+1)}
                 calendarHost.addView(v,FrameLayout.LayoutParams(-1,-1));filteredCalendar=v
             }
@@ -991,6 +993,73 @@ class GalleryActivity:Activity(){
             if(index>=0)grid.post{grid.setSelectionFromTop(GalleryBrowseLayout.rowFor(photoRows,index)+1,dp(48))}
         }
     }
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun installMealLongPress(view:FourQuadrantCalendar){
+        var consumed=false
+        val detector=android.view.GestureDetector(this,object:android.view.GestureDetector.SimpleOnGestureListener(){
+            override fun onDown(e:MotionEvent)=true
+            override fun onLongPress(e:MotionEvent){
+                consumed=true
+                val cancel=MotionEvent.obtain(e)
+                cancel.action=MotionEvent.ACTION_CANCEL
+                try { view.onTouchEvent(cancel) } finally { cancel.recycle() }
+                val x=e.x.toInt()
+                val y=e.y.toInt()
+                view.evaluateJavascript(
+                    """(()=>{const e=document.elementFromPoint($x/window.devicePixelRatio,$y/window.devicePixelRatio);
+                        return e?.closest('.cell[data-day]')?.dataset.day ?? null})()"""
+                ){raw->
+                    if(!destroyed){
+                        val date=runCatching { LocalDate.parse(org.json.JSONTokener(raw ?: "null").nextValue() as String) }.getOrNull()
+                        if(date!=null)AlertDialog.Builder(this@GalleryActivity).setTitle(date.toString())
+                            .setItems(arrayOf("设为饮食")){_,_->pickMealPhoto(date)}.setNegativeButton("取消",null).show()
+                    }
+                }
+            }
+        })
+        detector.setIsLongpressEnabled(true)
+        view.setOnTouchListener{_,event->
+            if(event.actionMasked==MotionEvent.ACTION_DOWN)consumed=false
+            detector.onTouchEvent(event)
+            consumed
+        }
+    }
+    private fun pickMealPhoto(date:LocalDate){
+        val photos=all.filter { !it.video && it.date==date.toString() }.sortedByDescending { it.time }
+        if(photos.isEmpty()){toast("当天没有可选照片");return}
+        val chooser=GridView(this).apply{numColumns=3;verticalSpacing=dp(4);horizontalSpacing=dp(4);stretchMode=GridView.STRETCH_COLUMN_WIDTH}
+        val d=AlertDialog.Builder(this).setTitle(date.toString()+" · 选一张餐照")
+            .setView(chooser).setNegativeButton("取消",null).create()
+        chooser.adapter=object:BaseAdapter(){
+            override fun getCount()=photos.size
+            override fun getItem(position:Int)=photos[position]
+            override fun getItemId(position:Int)=position.toLong()
+            override fun getView(position:Int,convertView:View?,parent:ViewGroup?):View{
+                val tile=convertView as? ImageView ?: ImageView(this@GalleryActivity).apply{
+                    layoutParams=AbsListView.LayoutParams(-1,dp(102))
+                    scaleType=ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(SoulColors.panel)
+                }
+                val item=photos[position]
+                tile.tag=item.key
+                tile.contentDescription=item.name
+                tile.setImageDrawable(null)
+                val cached=cache.get(item.key)
+                if(cached!=null)tile.setImageBitmap(cached)
+                else thumbs.execute{
+                    val bmp=runCatching { thumbnail(item,dp(150)) }.getOrNull()
+                    if(bmp!=null)runOnUiThread{if(d.isShowing&&tile.tag==item.key)tile.setImageBitmap(bmp)}
+                }
+                return tile
+            }
+        }
+        chooser.setOnItemClickListener{_,_,i,_->
+            val item=photos[i]
+            d.dismiss()
+            galleryMeals.add(date,item.uri,if(item.fallback)0 else item.time)
+        }
+        d.show()
+    }
     private fun openDay(key:String){
         if(busy||destroyed||indexedDays.none{it.key==key&&it.total>0})return
         if(rangePick){
@@ -1081,7 +1150,7 @@ class GalleryActivity:Activity(){
         },LinearLayout.LayoutParams(dp(64),dp(48)))
         if(!item.video)toolbar.addView(button("记餐"){
             val date=runCatching { LocalDate.parse(item.date) }.getOrElse { mealDay() }
-            galleryMeals.add(date,item.uri,item.time)
+            galleryMeals.add(date,item.uri,if(item.fallback)0 else item.time)
         },LinearLayout.LayoutParams(dp(58),dp(48)))
         toolbar.addView(button("⋯"){
             AlertDialog.Builder(this).setItems(arrayOf("使用其他应用打开原件","撤销最近整理")){_,i->

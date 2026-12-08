@@ -8,6 +8,7 @@ Paths under `nutrition/v1/`:
 - `index/YYYY-MM.json`: compact monthly index. Top level: `{"v":1,"days":{...}}`.
   Day key `YYYY-MM-DD` → `{"p":[{"id":"…","m":"lunch","n":"optional user note"}],"r":"…"}`.
   `p` is the uploaded photo list; `m` is breakfast/lunch/dinner/snack; omit empty `n`.
+  Optional `t` is the ISO 8601 meal timestamp with UTC offset; default is photo capture, with user overrides.
   `r` is absent on pending days. A day is green only when `r` equals its current revision.
   `prev` is optional: the previously approved revision, retained after a new photo for reuse only.
 - `photos/YYYY-MM-DD/ID.jpg`: process only the listed IDs, never list or scan the photo tree.
@@ -16,7 +17,7 @@ Paths under `nutrition/v1/`:
   Day revision is the same digest of sorted IDs joined with one LF (no trailing newline).
 - `final/YYYY-MM-DD/REV.json` is immutable for a revision. AI writes it before publishing `r`.
   Top-level contract: `{"v":1,"day":"YYYY-MM-DD","rev":"…","checked_at":"ISO UTC","meals":[...]}`.
-  Each meals entry has `id`, `meal`, `foods` (array of short food names), and optional `note` (uncertainty or explicitly stated portions). No JPEG bytes, paths, image URLs, calories or guesses about grams.
+  Each meals entry has `id`, `meal`, `foods` (array of short food names), optional `time` copied from `t` (omit for legacy rows), and optional `note` (uncertainty or explicitly stated portions). No JPEG bytes, paths, image URLs, calories or guesses about grams.
 
 ## AI workflow
 Read requested month index first; do not fetch photos for an already confirmed day.

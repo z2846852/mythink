@@ -14,6 +14,10 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.time.YearMonth
 import java.util.concurrent.Executors
 
@@ -138,19 +142,66 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
     fun add(day: LocalDate, uri: Uri, capturedAt: Long = 0) {
         if (busy) return
         if (queue.baseFile.exists()) { open(day);toast("请先重试上次未上传的餐照");return }
+        if(capturedAt>0)showForm(day,uri,java.time.Instant.ofEpochMilli(capturedAt).atZone(ZoneId.systemDefault()).toLocalDateTime())
+        else {
+            io.execute {
+                val taken=runCatching {
+                    host.contentResolver.openInputStream(uri)?.use { input ->
+                        val exif=android.media.ExifInterface(input)
+                        exif.getAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL)?.let {
+                            LocalDateTime.parse(it,java.time.format.DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss",java.util.Locale.ROOT))
+                        }
+                    }
+                }.getOrNull()
+                host.runOnUiThread {if(!host.isDestroyed&&!host.isFinishing)showForm(day,uri,taken)}
+            }
+        }
+    }
+    private fun showForm(fallback:LocalDate,uri:Uri,taken:LocalDateTime?) {
         val form = LinearLayout(host).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),0,dp(18),0)}
         val meal = Spinner(host).apply {adapter=ArrayAdapter(host,android.R.layout.simple_spinner_dropdown_item,names)}
-        val hour=if(capturedAt>0)java.time.Instant.ofEpochMilli(capturedAt).atZone(java.time.ZoneId.systemDefault()).hour else java.time.LocalTime.now().hour
-        meal.setSelection(when(hour){in 5..10->0;in 11..14->1;in 17..21->2;else->3})
+        var whenEaten=taken ?: LocalDateTime.of(fallback,LocalTime.now().withSecond(0).withNano(0))
+        var mealWasEdited=false
+        fun defaultMeal()=when(whenEaten.hour){in 5..10->0;in 11..14->1;in 17..21->2;else->3}
+        meal.setSelection(defaultMeal())
+        val date=Button(host)
+        val clock=Button(host)
+        val caption=TextView(host).apply{text=if(taken!=null)"默认使用拍摄时间，点下面可改" else "未找到拍摄时间，已预填，可改"}
+        form.addView(caption)
+        form.addView(LinearLayout(host).apply{
+            addView(date,LinearLayout.LayoutParams(0,dp(48),1f))
+            addView(clock,LinearLayout.LayoutParams(0,dp(48),1f))
+        })
+        fun renderTime(){
+            date.text=whenEaten.toLocalDate().toString()
+            clock.text=whenEaten.toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+        }
+        date.setOnClickListener {
+            android.app.DatePickerDialog(host,{_,year,month,day->
+                whenEaten=LocalDateTime.of(LocalDate.of(year,month+1,day),whenEaten.toLocalTime())
+                renderTime()
+            },whenEaten.year,whenEaten.monthValue-1,whenEaten.dayOfMonth).show()
+        }
+        clock.setOnClickListener {
+            val before=defaultMeal()
+            android.app.TimePickerDialog(host,{_,hour,minute->
+                mealWasEdited=mealWasEdited || meal.selectedItemPosition!=before
+                whenEaten=LocalDateTime.of(whenEaten.toLocalDate(),LocalTime.of(hour,minute))
+                if(!mealWasEdited)meal.setSelection(defaultMeal())
+                renderTime()
+            },whenEaten.hour,whenEaten.minute,true).show()
+        }
+        renderTime()
         val note = EditText(host).apply{hint="食材或份量（可不填）";filters=arrayOf(android.text.InputFilter.LengthFilter(160))}
         form.addView(meal);form.addView(note)
-        AlertDialog.Builder(host).setTitle(day.toString()+" · 保存餐照")
+        AlertDialog.Builder(host).setTitle("保存餐照")
             .setMessage("只上传压缩图到私有 MyHealthData，原图不上传。")
             .setView(form).setNegativeButton("取消",null).setPositiveButton("保存并上传"){_,_->
                 val kind=meals[meal.selectedItemPosition.coerceIn(0,meals.lastIndex)]
                 val remark=note.text.toString().trim()
+                val recorded=whenEaten.atZone(ZoneId.systemDefault()).toOffsetDateTime()
                 submit {
-                    val data=JSONObject().put("d",day.toString()).put("m",kind).put("n",remark)
+                    val data=JSONObject().put("d",recorded.toLocalDate().toString()).put("m",kind).put("n",remark).put("t",recorded.toString())
                         .put("jpg",Base64.encodeToString(compress(uri),Base64.NO_WRAP))
                     val stream=queue.startWrite()
                     try { stream.write(data.toString().toByteArray(Charsets.UTF_8));queue.finishWrite(stream) }
@@ -166,7 +217,7 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
                 prepare()
                 val draft=JSONObject(queue.readFully().toString(Charsets.UTF_8))
                 val day=LocalDate.parse(draft.getString("d"))
-                val index=remote().upload(day,draft.getString("m"),draft.getString("n"),Base64.decode(draft.getString("jpg"),Base64.DEFAULT))
+                val index=remote().upload(day,draft.getString("m"),draft.getString("n"),Base64.decode(draft.getString("jpg"),Base64.DEFAULT),draft.optString("t").takeIf { it.isNotBlank() }?.let { OffsetDateTime.parse(it) })
                 saveCache(YearMonth.from(day),index)
                 queue.delete()
                 day

@@ -34,4 +34,16 @@ class GalleryMealIndexTest {
         assertEquals("nutrition/v1/photos/2026-12-08/$a.jpg",GalleryMealIndex.imagePath(day,a))
         assertEquals("nutrition/v1/final/2026-12-08/$a.json",GalleryMealIndex.resultPath(day,a))
     }
+    @Test fun editedTimestampIsStoredWithOffsetAndMustMatchUploadDate() {
+        val index=GalleryMealIndex.newMonth()
+        val time=java.time.OffsetDateTime.parse("2026-12-09T00:15:00+08:00")
+        assertThrows(IllegalArgumentException::class.java) {
+            GalleryMealIndex.append(index,day,a,"snack","",time)
+        }
+        val editedDay=time.toLocalDate()
+        assertTrue(GalleryMealIndex.append(index,editedDay,a,"snack","",time))
+        val row=GalleryMealIndex.days(index).getJSONObject(editedDay.toString()).getJSONArray("p").getJSONObject(0)
+        assertEquals(time,java.time.OffsetDateTime.parse(row.getString("t")))
+        assertNull(GalleryMealIndex.days(index).optJSONObject(day.toString()))
+    }
 }
