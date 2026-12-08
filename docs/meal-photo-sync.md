@@ -37,3 +37,13 @@ Fetch the immutable final file if that revision differs from the local import.
 Upsert by (day, id), not append. Treat previously imported data on a now-pending day as stale.
 Never request anything under `photos/`; final files have everything needed for a later analysis.
 The importer is not implemented in My Work by this change.
+
+## Local batch search
+The bundled Android Google ML Kit default labeler (17.0.9) reads only small local
+thumbnails. Its label IDs are indexed on the device by photo URI and media version,
+and are never synced. The scan shows completed/total, can pause, and reuses unchanged
+index rows. The bundled [official label map](https://developers.google.com/ml-kit/vision/image-labeling/label-map)
+is from Google Developers (CC BY 4.0); common tags have added Chinese aliases.
+Food labels are only suggestions; screenshots can be found via general labels but
+are never auto-suggested as meals. Only an explicit user-confirmed selection uploads.
+A resumable batch persists its cursor, so interrupted uploads do not start over.

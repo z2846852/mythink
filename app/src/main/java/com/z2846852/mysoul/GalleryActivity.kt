@@ -86,6 +86,20 @@ class GalleryActivity:Activity(){
     private lateinit var memoryButton:Button
     private lateinit var mealButton:Button
     private val galleryMeals by lazy { GalleryMeals(this,::updateMealBadge) }
+    private val galleryMealBatch=lazy {
+        GalleryMealBatch(this,galleryMeals,
+            thumbnail={photo,edge->if(Build.VERSION.SDK_INT>=29)contentResolver.loadThumbnail(photo.uri,Size(edge,edge),null)
+                else @Suppress("DEPRECATION") MediaStore.Images.Thumbnails.getThumbnail(contentResolver,ContentUris.parseId(photo.uri),MediaStore.Images.Thumbnails.MINI_KIND,null)},
+            preview={photo->all.firstOrNull{it.key==photo.key}?.let{preview(it)}})
+    }
+    private fun openGalleryBatch(tagMode:Boolean){
+        if(busy){toast("相册还在读取，请稍后");return}
+        val dated=all.asSequence().filter{!it.video&&marks[it.key]?.hidden!=true&&marks[it.key]?.state!=GalleryState.TRASH}
+            .mapNotNull{item->runCatching{LocalDate.parse(item.date)}.getOrNull()?.let{date->
+                GalleryMealBatch.Photo(item.key,item.uri,date,item.time,item.kind==GalleryTimeline.Kind.SCREENSHOT)
+            }}.toList()
+        galleryMealBatch.value.open(dated,tagMode)
+    }
     private fun mealDay()=day?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: LocalDate.now()
     private fun updateMealBadge(){
         if(!::mealButton.isInitialized)return
@@ -499,7 +513,7 @@ class GalleryActivity:Activity(){
         startActivity(Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT).putExtra("open_diary",true))
     }
     private fun showMenu(){
-        val names=arrayOf("日记","授权媒体","刷新相册","高级筛选",if(advancedEnabled)"切回原始日历" else "恢复筛选日历","多选","撤销","操作历史","图库状态","图片密度",if(showDateOverlay)"关闭日期时间水印" else "开启日期时间水印",if(groupDates)"关闭日期分组" else "开启日期分组","日历选择起止日期","那年今日","整理进度")
+        val names=arrayOf("日记","授权媒体","刷新相册","高级筛选",if(advancedEnabled)"切回原始日历" else "恢复筛选日历","多选","撤销","操作历史","图库状态","图片密度",if(showDateOverlay)"关闭日期时间水印" else "开启日期时间水印",if(groupDates)"关闭日期分组" else "开启日期分组","日历选择起止日期","那年今日","整理进度","批量找餐照","标签找图")
         AlertDialog.Builder(this).setTitle("相册").setItems(names){_,i->
             when(i){
                 0->openDiary()
@@ -517,6 +531,8 @@ class GalleryActivity:Activity(){
                 12->{rangePick=true;rangeStart=null;returnToTop();toast("点击日历起始日期，再点击结束日期")}
                 13->showAnniversary()
                 14->showReviewStats()
+                15->openGalleryBatch(false)
+                16->openGalleryBatch(true)
             }
         }.show()
     }
@@ -1254,6 +1270,7 @@ class GalleryActivity:Activity(){
         runCatching{contentResolver.unregisterContentObserver(mediaObserver)}
         filteredCalendar?.let{it.onDaySelected=null;(it.parent as? ViewGroup)?.removeView(it);it.destroy()}
         if(::calendar.isInitialized){calendar.onDaySelected=null;(calendar.parent as? ViewGroup)?.removeView(calendar);calendar.destroy()}
+        if(galleryMealBatch.isInitialized())galleryMealBatch.value.close()
         galleryMeals.close();worker.execute{journal.close()};worker.shutdown();super.onDestroy()
     }
 }

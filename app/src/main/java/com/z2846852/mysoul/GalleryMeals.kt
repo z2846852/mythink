@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.widget.*
 import com.z2846852.mykit.SecureStore
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
@@ -26,7 +27,70 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
     private val io = Executors.newSingleThreadExecutor()
     private val prefs = host.getSharedPreferences("gallery_meals_v1",Activity.MODE_PRIVATE)
     private val queue = AtomicFile(File(host.filesDir,"gallery-meal-pending.json"))
+    private val batchQueue=AtomicFile(File(host.filesDir,"gallery-meal-batch.json"))
     private var busy = false
+    fun hasBatch() = batchQueue.baseFile.exists()
+    private fun write(file:AtomicFile,json:JSONObject){
+        val stream=file.startWrite()
+        try {stream.write(json.toString().toByteArray(Charsets.UTF_8));file.finishWrite(stream)}
+        catch(e:Exception){file.failWrite(stream);throw e}
+    }
+    fun submitBatch(photos:List<GalleryMealBatch.Photo>):Boolean {
+        if(busy){toast("正在上传，请稍等");return false}
+        if(queue.baseFile.exists()){toast("请先在「餐照」重试上次的单张上传");return false}
+        if(photos.size>500){toast("每批最多 500 张，请先取消一部分");return false}
+        if(photos.isNotEmpty()&&hasBatch()){toast("请先继续上次的批量上传");return false}
+        busy=true
+        val progress=android.app.ProgressDialog(host).apply{
+            setTitle("上传餐照");setMessage("正在准备…");setCancelable(false)
+            setButton(android.app.DialogInterface.BUTTON_NEGATIVE,"暂停"){_,_-> pauseBatch.set(true)}
+        }
+        pauseBatch.set(false)
+        progress.show()
+        io.execute {
+            var completed=0
+            val result=runCatching {
+                synchronized(BATCH_LOCK){
+                    if(photos.isNotEmpty()){
+                        require(!hasBatch()){"有未完成的批量上传"}
+                        val list=JSONArray()
+                        photos.forEach{p->
+                            val local=if(p.time>0)java.time.Instant.ofEpochMilli(p.time).atZone(ZoneId.systemDefault()).toLocalDateTime()
+                                else LocalDateTime.of(p.date,LocalTime.NOON)
+                            list.put(JSONObject().put("u",p.uri.toString()).put("t",local.atZone(ZoneId.systemDefault()).toOffsetDateTime().toString()))
+                        }
+                        write(batchQueue,JSONObject().put("p",list).put("i",0))
+                    }
+                    val batch=JSONObject(batchQueue.readFully().toString(Charsets.UTF_8))
+                    val pending=batch.getJSONArray("p")
+                    val remote=remote()
+                    var i=batch.getInt("i")
+                    while(i<pending.length()&&!pauseBatch.get()&&!host.isDestroyed){
+                        val p=pending.getJSONObject(i)
+                        val uri=Uri.parse(p.getString("u"))
+                        require(uri.scheme=="content"){"照片来源已失效"}
+                        val time=OffsetDateTime.parse(p.getString("t"))
+                        val day=time.toLocalDate()
+                        val meal=when(time.hour){in 5..10->meals[0];in 11..14->meals[1];in 17..21->meals[2];else->meals[3]}
+                        val current=i+1
+                        host.runOnUiThread{if(progress.isShowing)progress.setMessage("正在处理 "+current+"/"+pending.length())}
+                        saveCache(YearMonth.from(day),remote.upload(day,meal,"",compress(uri),time))
+                        i++;completed++;batch.put("i",i);write(batchQueue,batch)
+                    }
+                    if(i>=pending.length())batchQueue.delete()
+                }
+            }
+            host.runOnUiThread {
+                busy=false
+                if(host.isDestroyed)return@runOnUiThread
+                progress.dismiss();changed()
+                result.fold({toast("已处理 "+completed+" 张"+if(hasBatch())"；可继续上次上传" else "")},
+                    {toast("已处理 "+completed+" 张；"+(it.message?:"上传失败")+"。未完成部分已留下")})
+            }
+        }
+        return true
+    }
+    private val pauseBatch=java.util.concurrent.atomic.AtomicBoolean()
     private var pickerDay: LocalDate? = null
     private val names = arrayOf("早餐","午餐","晚餐","加餐")
     private val meals = arrayOf("breakfast","lunch","dinner","snack")
@@ -248,6 +312,7 @@ internal class GalleryMeals(private val host: Activity, private val changed: () 
         } finally {src.recycle()}
     }
     companion object {
+        private val BATCH_LOCK=Any()
         const val PICK_PHOTO=7195
         fun badge(text: String,state: String?): CharSequence {
             if(state==null)return text
