@@ -146,7 +146,7 @@ internal fun diaryPullDecision(local:DiaryStore.Book?, remoteSha:String, remoteT
 internal class DiaryRemote(context:Context,private val token:String) {
     private val client=GitHubClient(context,DIARY_REPO)
     data class RemoteBook(val sha:String,val text:String)
-    data class Outcome(val uploaded:Int,val loaded:Int,val errors:List<String>,val jots:Int=0)
+    data class Outcome(val uploaded:Int,val loaded:Int,val errors:List<String>,val jots:Int=0,val financeUpdated:Boolean=false)
     private fun checkPrivate():String{
         require(token.isNotBlank()){"请配置日记仓库 PAT"}
         val info=client.repositoryInfo(token)
@@ -291,7 +291,7 @@ internal class DiaryRemote(context:Context,private val token:String) {
         store.acceptTogether(changes)
     }
     /** One non-force Git ref update for every changed book, including cross-book moves. */
-    fun sync(store:DiaryStore,includeJots:Boolean=true,onlyJots:Boolean=false):Outcome {
+    fun sync(store:DiaryStore,includeJots:Boolean=true,onlyJots:Boolean=false,refreshFinance:Boolean=false):Outcome {
         val branch=checkPrivate()
         val ref="/git/ref/heads/"+enc(branch)
         val updateRef="/git/refs/heads/"+enc(branch)
@@ -299,9 +299,13 @@ internal class DiaryRemote(context:Context,private val token:String) {
         val changes=mutableListOf<Pair<DiaryStore.Book?,DiaryStore.Book>>()
         val writes=mutableListOf<DiaryStore.Book>()
         var loaded=0;var recovered=0
+        var financeText:String?=null
         for(name in if(onlyJots)emptyList() else DiaryFormat.books){
             val local=store.read(name)
             val remote=remote(name,head)
+            if(name=="杂记"&&(refreshFinance||local?.pending==true)){
+                financeText=if(local?.pending==true)local.draft else remote.text
+            }
             when{
                 local==null->{changes.add(null to DiaryStore.Book(name,remote.sha,remote.text,remote.text));loaded++}
                 !local.pending->{if(local.sha!=remote.sha){changes.add(local to DiaryStore.Book(name,remote.sha,remote.text,remote.text));loaded++}}
@@ -317,7 +321,10 @@ internal class DiaryRemote(context:Context,private val token:String) {
         val remoteJots=if(includeJots)DiaryJotInbox.parse(jotsNext,jotReceipts(head)) else emptyList()
         if(includeJots)DiaryJotInbox.merge(store.jots(),remoteJots) // verify UUIDs before any write
         val writeJots=jotsNext!=jotsCurrent
-        if(writes.isNotEmpty()||writeJots){
+        val summaryPath=FinanceLedger.SUMMARY_PATH
+        val summary=financeText?.let(FinanceLedger::summary)
+        val writeSummary=summary!=null&&remoteFile("/contents/"+enc(summaryPath),head,optional=true)?.text!=summary
+        if(writes.isNotEmpty()||writeJots||writeSummary){
             val tree=JSONArray()
             val parentTree=checkedSha(jsonRequest("GET","/git/commits/"+head).getJSONObject("tree").getString("sha"))
             for(book in writes){
@@ -326,6 +333,15 @@ internal class DiaryRemote(context:Context,private val token:String) {
                 check(blob==sha(bytes)){"上传 blob 校验失败"}
                 tree.put(JSONObject().put("path",book.name+".txt").put("mode","100644").put("type","blob").put("sha",blob))
                 changes.add(book to book.copy(sha=blob,baseline=book.draft))
+            }
+            if(writeSummary){
+                val next=checkNotNull(summary)
+                check(!next.contains(token)&&!Regex("(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})").containsMatchIn(next)){"余额表含疑似凭据，未上传"}
+                val bytes=next.toByteArray(Charsets.UTF_8)
+                val blob=checkedSha(jsonRequest("POST","/git/blobs",JSONObject().put("encoding","base64")
+                    .put("content",Base64.encodeToString(bytes,Base64.NO_WRAP))).getString("sha"))
+                check(blob==sha(bytes)){"财务余额表上传校验失败"}
+                tree.put(JSONObject().put("path",summaryPath).put("mode","100644").put("type","blob").put("sha",blob))
             }
             if(writeJots){
                 val bytes=jotsNext.toByteArray(Charsets.UTF_8)
@@ -337,14 +353,14 @@ internal class DiaryRemote(context:Context,private val token:String) {
                 tree.put(JSONObject().put("path","碎碎念.txt").put("mode","100644").put("type","blob").put("sha",blob))
             }
             val treeSha=checkedSha(jsonRequest("POST","/git/trees",JSONObject().put("base_tree",parentTree).put("tree",tree)).getString("sha"))
-            val commit=checkedSha(jsonRequest("POST","/git/commits",JSONObject().put("message","diary: update "+(writes.map{it.name}+(if(writeJots)listOf("碎碎念") else emptyList())).joinToString("、")).put("tree",treeSha).put("parents",JSONArray().put(head))).getString("sha"))
+            val commit=checkedSha(jsonRequest("POST","/git/commits",JSONObject().put("message","diary: update "+(writes.map{it.name}+(if(writeJots)listOf("碎碎念") else emptyList())+(if(writeSummary)listOf("财务余额") else emptyList())).joinToString("、")).put("tree",treeSha).put("parents",JSONArray().put(head))).getString("sha"))
             check(jsonRequest("GET",ref).getJSONObject("object").getString("sha")==head){"远端分支已更新，草稿保留"}
             val result=jsonRequest("PATCH",updateRef,JSONObject().put("sha",commit).put("force",false))
             check(result.getJSONObject("object").getString("sha")==commit){"Git 提交回执校验失败"}
         }
         if(changes.isNotEmpty()||pendingJots.isNotEmpty())store.acceptTogether(changes,pendingJots.map{it.id}.toSet())
         if(includeJots)store.acceptRemoteJots(remoteJots)
-        return Outcome(writes.size+recovered,loaded,emptyList(),pendingJots.size)
+        return Outcome(writes.size+recovered,loaded,emptyList(),pendingJots.size,writeSummary)
     }
     fun history(page:Int):JSONArray {
         val branch=checkPrivate()

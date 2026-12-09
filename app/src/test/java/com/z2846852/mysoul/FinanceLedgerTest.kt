@@ -28,4 +28,22 @@ class FinanceLedgerTest {
         assertEquals(after,FinanceLedger.append(after,e))
         assertThrows(IllegalArgumentException::class.java){FinanceLedger.encode(entry(FinanceLedger.Kind.TRANSFER,100,to="A"))}
     }
+
+    @Test fun balanceTableReplacesCurrentFiguresAndKeepsReadableTransfer(){
+        val empty="【卷｜一】\n【日记｜无｜财务流水】\n说明\n"
+        val initial=FinanceLedger.append(FinanceLedger.append(empty,
+            entry(FinanceLedger.Kind.BALANCE,10000,"招行")),entry(FinanceLedger.Kind.BALANCE,2000,"平安"))
+        val moved=FinanceLedger.append(initial,entry(FinanceLedger.Kind.TRANSFER,3000,"招行","平安"))
+        val before=FinanceLedger.summary(initial)!!
+        val after=FinanceLedger.summary(moved)!!
+        assertTrue(before.contains("| 招行 | 100 元 |"))
+        assertFalse(after.contains("| 招行 | 100 元 |"))
+        assertTrue(after.contains("| 招行 | 70 元 |"))
+        assertTrue(after.contains("| 平安 | 50 元 |"))
+        assertTrue(after.contains("| 中行 | 未核对 |"))
+        assertTrue(after.contains("招行 → 平安 · 30 元"))
+        assertFalse(after.contains("@ledger-v1"))
+        assertEquals(after,FinanceLedger.summary(moved))
+        assertNull(FinanceLedger.summary("【卷｜一】\n【日记｜无｜其他】\n原文\n"))
+    }
 }

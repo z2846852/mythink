@@ -7,6 +7,8 @@ import java.util.UUID
 /** Append-only, human-readable ledger stored inside 杂记.txt. Amounts are integer fen. */
 internal object FinanceLedger {
     const val TITLE="财务流水"
+    const val SUMMARY_PATH="财务余额.md"
+    val presets=listOf("招行","平安","中行","微信","支付宝","平安灵活宝","余额宝")
     private const val PREFIX="@ledger-v1|"
     enum class Kind(val label:String){ ADD("入账 ＋"), SUB("出账 －"), TRANSFER("转账"), BALANCE("记余额") }
     data class Entry(val id:String,val date:LocalDate,val kind:Kind,val fen:Long,val account:String,val to:String="",val note:String="")
@@ -63,6 +65,37 @@ internal object FinanceLedger {
         val separator=if(before.endsWith("\n"))"" else nl
         return before+separator+line+nl+nl+after
     }
+    fun accountCards(rows:List<Entry>):List<Account>{
+        val recorded=accounts(rows).associateBy{it.name}
+        return (presets+recorded.keys).distinct().map{recorded[it]?:Account(it,null,null)}
+    }
+
+    private fun md(s:String)=s.map{if(it in "\\|\u0060*_[]<>&#~!") "\\$it" else it.toString()}.joinToString("")
+
+    /** Derived from the exact diary revision that is committed beside it. Never merge/edit this view as data. */
+    fun summary(text:String):String?{
+        if(section(text)==null)return null
+        val rows=read(text)
+        return buildString{
+            append("# 财务余额\n\n")
+            append("由《杂记》的财务流水生成。金额单位：人民币元。未核对不等于零；账户间转账不计作收支。\n\n")
+            append("| 账户 | 当前余额 | 最近核对日 |\n| --- | ---: | --- |\n")
+            for(a in accountCards(rows)){
+                append("| ").append(md(a.name)).append(" | ")
+                append(a.balance?.let(::money)?:"未核对").append(" | ").append(a.anchored?:"—").append(" |\n")
+            }
+            append("\n## 最近流水\n\n")
+            if(rows.isEmpty())append("暂无记录。\n")
+            for(e in rows.asReversed().sortedByDescending{it.date}.take(20)){
+                append("- ").append(e.date).append(" · ").append(e.kind.label).append(" · ").append(md(e.account))
+                if(e.kind==Kind.TRANSFER)append(" → ").append(md(e.to))
+                append(" · ").append(money(e.fen))
+                if(e.note.isNotBlank())append(" · ").append(md(e.note))
+                append('\n')
+            }
+        }
+    }
+
     fun accounts(rows:List<Entry>):List<Account>{
         val accounts=linkedMapOf<String,Account>()
         fun delta(account:String,fen:Long){

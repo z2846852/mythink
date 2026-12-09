@@ -399,8 +399,8 @@ class MainActivity:Activity() {
     private var financeLegacyOpen=false
 
     private fun finance(){
-        label(body,"My Finance",25f)
-        label(body,"财务流水写进杂记 · 余额以手动记账为准，不连接银行。",13f)
+        label(body,"财务",25f)
+        
         val book=runCatching{diaryStore.read("杂记")}.getOrNull()
         if(book==null){
             label(body,"尚无本地杂记，请先在日记模块同步。")
@@ -451,23 +451,28 @@ class MainActivity:Activity() {
 
     private fun financeLedgerPanel(book:DiaryStore.Book){
         val entries=runCatching{FinanceLedger.read(book.draft)}
-        label(body,"财务流水",21f)
-        diaryActions(body,"入账 ＋" to {financeLedgerAdd(book,FinanceLedger.Kind.ADD)},
-            "出账 －" to {financeLedgerAdd(book,FinanceLedger.Kind.SUB)},
-            "转账" to {financeLedgerAdd(book,FinanceLedger.Kind.TRANSFER)},
-            "记余额" to {financeLedgerAdd(book,FinanceLedger.Kind.BALANCE)})
-        diaryActions(body,"下拉杂记" to {diaryPull()},"同步日记" to {diarySync()})
+        val rows=entries.getOrElse{
+            label(body,"账本读取失败："+(it.message?:"请检查杂记"),13f)
+            button(body,"下拉杂记"){diaryPull()}
+            return
+        }
+        val accounts=runCatching{FinanceLedger.accountCards(rows)}.getOrElse{label(body,"余额超出计算范围",13f);return}
+        label(body,"我的账户",21f)
+        label(body,"拖动 ↗ 到另一张卡转账，点卡片可以加减或校准余额。",13f)
+        val grid=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        body.addView(grid,LinearLayout.LayoutParams(-1,-2))
+        for(pair in accounts.chunked(2)){
+            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+            grid.addView(row,LinearLayout.LayoutParams(-1,-2))
+            for(account in pair)financeAccountCard(row,book,account,accounts)
+            if(pair.size==1)row.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
+        }
+        diaryActions(body,"添加账户" to {financeLedgerAdd(book,FinanceLedger.Kind.BALANCE,null)},
+            "下拉杂记" to {diaryPull()},"同步日记" to {diarySync(refreshFinance=true)})
         if(diaryStatus.isNotBlank())label(body,diaryStatus,12f)
-        if(book.pending)label(body,"杂记有本机修改；同步会上传待传日记。",12f)
-        val rows=entries.getOrElse{label(body,"账本读取失败："+(it.message?:"请检查杂记"),13f);return}
-        if(rows.isEmpty())label(body,"暂无流水。先记实际变动；账户余额不清楚可以留空，核对后再记余额。",13f)
+        if(book.pending)label(body,"本机有未同步记录。同步会更新私有 Git 的「财务余额.md」。",12f)
+        if(rows.isEmpty())label(body,"暂无流水。可先核对余额，也可先记录变动。",13f)
         else{
-            val accounts=runCatching{FinanceLedger.accounts(rows)}.getOrElse{label(body,"余额超出计算范围",13f);emptyList()}
-            label(body,"账户余额",17f)
-            for(account in accounts){
-                label(body,account.name+" · "+(account.balance?.let(FinanceLedger::money)?:"未记期初余额")+
-                    (account.anchored?.let{" · 基于 $it 实录"}?:""),14f)
-            }
             label(body,"最近流水 · "+rows.size+" 笔",17f)
             val newest=rows.asReversed().sortedByDescending{it.date}
             for(row in newest.take(financeLimit)){
@@ -480,33 +485,103 @@ class MainActivity:Activity() {
         }
     }
 
-    private fun financeLedgerAdd(book:DiaryStore.Book,kind:FinanceLedger.Kind){
-        if(diaryRunning||diaryFlush!=null){toast("日记正在编辑或同步");return}
-        val previous=runCatching{FinanceLedger.read(book.draft)}.getOrElse{toast("账本读取失败，请检查杂记");return}
-        val presets=previous.flatMap{listOf(it.account,it.to)}.filter{it.isNotBlank()}.distinct().sorted()
-        val fields=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),0,dp(18),0)}
-        fun field(h:String):EditText=EditText(this).apply{hint=h;isSingleLine=true;fields.addView(this)}
-        fun account(h:String)=android.widget.AutoCompleteTextView(this).apply{
-            hint=h;isSingleLine=true;threshold=1;fields.addView(this)
-            setAdapter(android.widget.ArrayAdapter(this@MainActivity,android.R.layout.simple_dropdown_item_1line,presets))
-            setOnClickListener{if(presets.isNotEmpty())showDropDown()}
+    private fun financeAccountCard(row:LinearLayout,book:DiaryStore.Book,account:FinanceLedger.Account,accounts:List<FinanceLedger.Account>){
+        val tile=LinearLayout(this).apply{
+            orientation=LinearLayout.VERTICAL;setPadding(dp(12),dp(5),dp(10),dp(10))
+            background=shape(colors.panel,16,colors.line)
         }
+        row.addView(tile,LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(dp(3),dp(4),dp(3),dp(4))})
+        val header=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        tile.addView(header,LinearLayout.LayoutParams(-1,-2))
+        val title=TextView(this).apply{text=account.name;textSize=16f;setTextColor(colors.text);setTypeface(typeface,Typeface.BOLD);maxLines=2}
+        header.addView(title,LinearLayout.LayoutParams(0,-2,1f))
+        val handle=diaryTap("↗","从 "+account.name+" 转账",17f){financeTransferTarget(book,account.name,accounts)}
+        header.addView(handle,LinearLayout.LayoutParams(dp(48),dp(48)))
+        val amount=label(tile,account.balance?.let(FinanceLedger::money)?:"余额未核对",16f)
+        amount.setTextIsSelectable(false)
+        amount.setTextColor(if(account.balance==null)colors.muted else colors.text)
+        tile.contentDescription=account.name+" "+amount.text
+        tile.isFocusable=true
+        tile.setOnClickListener{financeAccountActions(book,account.name,accounts)}
+        fun start(source:View)=source.startDragAndDrop(android.content.ClipData.newPlainText("",""),
+            View.DragShadowBuilder(tile),account.name,0)
+        tile.setOnLongClickListener{start(it)}
+        val slop=android.view.ViewConfiguration.get(this).scaledTouchSlop
+        var downX=0f
+        var downY=0f
+        var started=false
+        handle.setOnTouchListener{v,event->
+            when(event.actionMasked){
+                android.view.MotionEvent.ACTION_DOWN->{downX=event.rawX;downY=event.rawY;started=false;v.parent.requestDisallowInterceptTouchEvent(true);true}
+                android.view.MotionEvent.ACTION_MOVE->{
+                    if(!started&&(kotlin.math.abs(event.rawX-downX)>slop||kotlin.math.abs(event.rawY-downY)>slop)){
+                        started=start(v)
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP->{v.parent.requestDisallowInterceptTouchEvent(false);if(!started)v.performClick();true}
+                android.view.MotionEvent.ACTION_CANCEL->{v.parent.requestDisallowInterceptTouchEvent(false);true}
+                else->true
+            }
+        }
+        tile.setOnDragListener{_,event->
+            val from=event.localState as? String
+            when(event.action){
+                android.view.DragEvent.ACTION_DRAG_STARTED->from!=null&&from!=account.name&&accounts.any{it.name==from}
+                android.view.DragEvent.ACTION_DRAG_ENTERED->{tile.background=shape(colors.panel,16,colors.blue);true}
+                android.view.DragEvent.ACTION_DRAG_EXITED,android.view.DragEvent.ACTION_DRAG_ENDED->{tile.background=shape(colors.panel,16,colors.line);true}
+                android.view.DragEvent.ACTION_DROP->{
+                    if(from==null||from==account.name||accounts.none{it.name==from})false
+                    else{financeLedgerAdd(book,FinanceLedger.Kind.TRANSFER,from,account.name);true}
+                }
+                else->true
+            }
+        }
+    }
+
+    private fun financeTransferTarget(book:DiaryStore.Book,from:String,accounts:List<FinanceLedger.Account>){
+        val targets=accounts.map{it.name}.filter{it!=from}
+        AlertDialog.Builder(this).setTitle("从 "+from+" 转入哪个账户？").setItems(targets.toTypedArray()){_,index->
+            financeLedgerAdd(book,FinanceLedger.Kind.TRANSFER,from,targets[index])
+        }.setNegativeButton("取消",null).show()
+    }
+
+    private fun financeAccountActions(book:DiaryStore.Book,account:String,accounts:List<FinanceLedger.Account>){
+        val kinds=listOf(FinanceLedger.Kind.ADD,FinanceLedger.Kind.SUB,FinanceLedger.Kind.TRANSFER,FinanceLedger.Kind.BALANCE)
+        AlertDialog.Builder(this).setTitle(account).setItems(kinds.map{it.label}.toTypedArray()){_,index->
+            if(kinds[index]==FinanceLedger.Kind.TRANSFER)financeTransferTarget(book,account,accounts)
+            else financeLedgerAdd(book,kinds[index],account)
+        }.setNegativeButton("取消",null).show()
+    }
+
+    private fun financeLedgerAdd(book:DiaryStore.Book,kind:FinanceLedger.Kind,account:String?,recipient:String=""){
+        if(diaryRunning||diaryFlush!=null){toast("日记正在编辑或同步");return}
+        runCatching{FinanceLedger.read(book.draft)}.getOrElse{toast("账本读取失败，请检查杂记");return}
+        val fields=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(10),dp(18),0)}
+        fun field(h:String):EditText=EditText(this).apply{hint=h;isSingleLine=true;fields.addView(this)}
+        val newName=if(account==null)field("新账户名称") else null
+        val amount=field(if(kind==FinanceLedger.Kind.BALANCE)"实际余额（元）" else "金额（元），也可填 2万")
         val date=field("日期 YYYY-MM-DD").apply{setText(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString())}
-        val from=account(if(kind==FinanceLedger.Kind.TRANSFER)"转出账户" else "账户")
-        val to=if(kind==FinanceLedger.Kind.TRANSFER)account("转入账户") else null
-        val amount=field("金额（元），也可填 2万")
         val note=field("备注（选填）")
+        if(newName==null)amount.requestFocus()
+        val title=when{
+            account==null->"添加账户"
+            kind==FinanceLedger.Kind.TRANSFER->account+" → "+recipient
+            else->account+" · "+kind.label
+        }
         val view=android.widget.ScrollView(this).apply{addView(fields)}
-        val dlg=AlertDialog.Builder(this).setTitle(kind.label).setView(view)
+        val dlg=AlertDialog.Builder(this).setTitle(title).setView(view)
             .setNegativeButton("取消",null).setPositiveButton("保存到本机",null).create()
         val id=java.util.UUID.randomUUID().toString()
         dlg.setOnShowListener{
             val save=dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+            (newName?:amount).requestFocus()
+            dlg.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
             save.setOnClickListener{
                 if(diaryRunning||diaryFlush!=null){toast("日记正在编辑或同步");return@setOnClickListener}
                 val next=runCatching{
                     val entry=FinanceLedger.Entry(id,java.time.LocalDate.parse(date.text.toString().trim()),kind,
-                        FinanceLedger.amount(amount.text.toString()),from.text.toString().trim(),to?.text?.toString()?.trim().orEmpty(),note.text.toString().trim())
+                        FinanceLedger.amount(amount.text.toString()),account?:newName?.text?.toString()?.trim().orEmpty(),recipient,note.text.toString().trim())
                     FinanceLedger.append(book.draft,entry)
                 }.getOrElse{toast(it.message?:"请检查日期、金额和账户");return@setOnClickListener}
                 save.isEnabled=false
@@ -638,17 +713,17 @@ class MainActivity:Activity() {
     }
     override fun onResume(){super.onResume();diaryDaily();featureUsage.onOpen(token)}
     override fun onPause(){diaryFlush?.invoke();super.onPause()}
-    private fun diarySync(includeJots:Boolean=true,onlyJots:Boolean=false){
+    private fun diarySync(includeJots:Boolean=true,onlyJots:Boolean=false,refreshFinance:Boolean=false){
         if(diaryRunning||diaryFlush!=null)return
         if(token.isBlank()){toast("请在设置配置日记仓库 PAT");return}
         diaryRunning=true;diaryStatus="正在同步日记…"
         if(screen==2)show(2)
         val credential=token
         diaryExecutor.execute{
-            val result=runCatching{DiaryRemote(applicationContext,credential).sync(diaryStore,includeJots,onlyJots)}
+            val result=runCatching{DiaryRemote(applicationContext,credential).sync(diaryStore,includeJots,onlyJots,refreshFinance)}
             runOnUiThread{
                 diaryRunning=false
-                diaryStatus=result.fold({r->"上传 "+r.uploaded+" 本 · 拉取 "+r.loaded+" 本 · 碎碎念 "+r.jots+" 条"+if(r.errors.isEmpty())" · 完成" else "\n"+r.errors.joinToString("\n")},
+                diaryStatus=result.fold({r->"上传 "+r.uploaded+" 本 · 拉取 "+r.loaded+" 本 · 碎碎念 "+r.jots+" 条"+(if(r.financeUpdated)" · 余额表已更新" else "")+if(r.errors.isEmpty())" · 完成" else "\n"+r.errors.joinToString("\n")},
                     {e->"同步失败："+(e.message?:e.javaClass.simpleName).replace(credential,"[PAT]").take(200)})
                 if(!isDestroyed&&diaryFlush==null){if(screen==2)show(2) else if(screen==0)show(0) else if(screen==5)show(5)}
             }
