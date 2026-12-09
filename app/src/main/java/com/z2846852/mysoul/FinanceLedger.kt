@@ -9,6 +9,7 @@ internal object FinanceLedger {
     const val TITLE="财务流水"
     const val SUMMARY_PATH="财务余额.md"
     val presets=listOf("招行","平安","中行","微信","支付宝","平安灵活宝","余额宝")
+    private const val STATUS_PREFIX="@account-v1|"
     private const val PREFIX="@ledger-v1|"
     enum class Kind(val label:String){ ADD("入账 ＋"), SUB("出账 －"), TRANSFER("转账"), BALANCE("记余额") }
     data class Entry(val id:String,val date:LocalDate,val kind:Kind,val fen:Long,val account:String,val to:String="",val note:String="")
@@ -65,6 +66,63 @@ internal object FinanceLedger {
         val separator=if(before.endsWith("\n"))"" else nl
         return before+separator+line+nl+nl+after
     }
+    fun isDeposit(name:String)=name.contains("存单")||name.contains("定期存款")
+    fun groupName(name:String)=when{
+        name.startsWith("招商银行")||name.startsWith("招行")->"招行"
+        name.startsWith("平安")->"平安"
+        name.startsWith("中国银行")||name.startsWith("中行")->"中行"
+        name.startsWith("微信")||name=="零钱通"->"微信"
+        name.startsWith("支付宝")||name=="余额宝"->"支付宝"
+        else->name
+    }
+    data class Group(val name:String,val members:List<Account>){
+        val unknown=members.count{it.balance==null}
+        val known=members.mapNotNull{it.balance}
+        val subtotal=known.takeIf{it.isNotEmpty()}?.fold(0L){acc,n->Math.addExact(acc,n)}
+        val caption=when{
+            subtotal==null->"余额未核对"
+            unknown>0->money(subtotal)+" 已知 · "+unknown+" 项待核对"
+            else->money(subtotal)
+        }
+        val defaultTransfer get()=members.singleOrNull()?.name ?:
+            name.takeIf{it in listOf("招行","平安","中行")&&members.any{m->m.name==name}}
+    }
+    fun groups(accounts:List<Account>)=accounts.groupBy{groupName(it.name)}.map{(name,members)->Group(name,members)}
+
+    private fun statuses(text:String):Map<String,Boolean>{
+        val chapter=section(text)?:return emptyMap()
+        val out=linkedMapOf<String,Boolean>()
+        for(line in text.substring(chapter.bodyStart,chapter.end).lineSequence().map{it.trim()}.filter{it.startsWith(STATUS_PREFIX)}){
+            val p=line.removePrefix(STATUS_PREFIX).split('|')
+            check(p.size==3&&p[1] in listOf("ARCHIVE","RESTORE")&&isDeposit(p[2])&&validField(p[2],32)){"账户归档标记无效"}
+            LocalDate.parse(p[0])
+            out[p[2]]=p[1]=="ARCHIVE"
+        }
+        return out
+    }
+    fun archived(text:String,rows:List<Entry>):Set<String>{
+        val zero=accounts(rows).filter{it.balance==0L}.map{it.name}.toSet()
+        return statuses(text).filterValues{it}.keys.intersect(zero)
+    }
+    fun setArchived(text:String,name:String,date:LocalDate,hide:Boolean):String{
+        require(isDeposit(name)&&validField(name,32)){"只支持归档存单账户"}
+        val rows=read(text)
+        require(accounts(rows).any{it.name==name&&it.balance==0L}){"先把存单回款记为转账，余额为零后才能移除"}
+        if((name in archived(text,rows))==hide)return text
+        val chapter=section(text)?:error("请先下拉杂记")
+        val nl=if(text.contains("\r\n"))"\r\n" else "\n"
+        val before=text.substring(0,chapter.end)
+        val separator=if(before.endsWith("\n"))"" else nl
+        return before+separator+STATUS_PREFIX+date+"|"+(if(hide)"ARCHIVE" else "RESTORE")+"|"+name+nl+nl+text.substring(chapter.end)
+    }
+
+    fun settle(text:String,name:String,to:String,date:LocalDate,id:String):String{
+        require(isDeposit(name)&&!isDeposit(to)&&groupName(name)==groupName(to)){"请选择同一家银行的回款账户"}
+        val amount=accounts(read(text)).firstOrNull{it.name==name}?.balance
+        require(amount!=null&&amount>0){"存单没有可结清本金"}
+        return setArchived(append(text,Entry(id,date,Kind.TRANSFER,amount,name,to,"到期本金回款")),name,date,true)
+    }
+
     fun accountCards(rows:List<Entry>):List<Account>{
         val recorded=accounts(rows).associateBy{it.name}
         return (presets+recorded.keys).distinct().map{recorded[it]?:Account(it,null,null)}
@@ -79,11 +137,16 @@ internal object FinanceLedger {
         return buildString{
             append("# 财务余额\n\n")
             append("由《杂记》的财务流水生成。金额单位：人民币元。未核对不等于零；账户间转账不计作收支。\n\n")
-            append("| 账户 | 当前余额 | 最近核对日 |\n| --- | ---: | --- |\n")
-            for(a in accountCards(rows)){
+            val hidden=archived(text,rows)
+            val active=accountCards(rows).filterNot{it.name in hidden}
+            append("| 银行 / 平台 | 总额 |\n| --- | --- |\n")
+            for(g in groups(active))append("| ").append(md(g.name)).append(" | ").append(md(g.caption)).append(" |\n")
+            append("\n## 账户明细\n\n| 账户 | 当前余额 | 最近核对日 |\n| --- | ---: | --- |\n")
+            for(a in active){
                 append("| ").append(md(a.name)).append(" | ")
                 append(a.balance?.let(::money)?:"未核对").append(" | ").append(a.anchored?:"—").append(" |\n")
             }
+            if(hidden.isNotEmpty())append("\n已归档零余额存单：").append(hidden.joinToString("、"){md(it)}).append("\n")
             append("\n## 最近流水\n\n")
             if(rows.isEmpty())append("暂无记录。\n")
             for(e in rows.asReversed().sortedByDescending{it.date}.take(20)){

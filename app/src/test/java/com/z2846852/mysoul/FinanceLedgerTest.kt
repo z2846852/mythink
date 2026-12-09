@@ -46,4 +46,30 @@ class FinanceLedgerTest {
         assertEquals(after,FinanceLedger.summary(moved))
         assertNull(FinanceLedger.summary("【卷｜一】\n【日记｜无｜其他】\n原文\n"))
     }
+
+    @Test fun maturityMovesPrincipalOnceAndHidingDoesNotChangeBankTotal(){
+        val empty="【卷｜一】\n【日记｜无｜财务流水】\n说明\n"
+        val bank=FinanceLedger.append(empty,entry(FinanceLedger.Kind.BALANCE,9900,"招行"))
+        val open=FinanceLedger.append(bank,entry(FinanceLedger.Kind.BALANCE,20000,"招行大额存单"))
+        assertEquals(29900L,FinanceLedger.groups(FinanceLedger.accountCards(FinanceLedger.read(open))).first{it.name=="招行"}.subtotal)
+        assertThrows(IllegalArgumentException::class.java){FinanceLedger.setArchived(open,"招行大额存单",day,true)}
+        val next=FinanceLedger.settle(open,"招行大额存单","招行",day,UUID.randomUUID().toString())
+        val rows=FinanceLedger.read(next)
+        val hidden=FinanceLedger.archived(next,rows)
+        assertEquals(setOf("招行大额存单"),hidden)
+        assertEquals(1,rows.count{it.kind==FinanceLedger.Kind.TRANSFER})
+        val visible=FinanceLedger.accountCards(rows).filterNot{it.name in hidden}
+        assertEquals(29900L,FinanceLedger.groups(visible).first{it.name=="招行"}.subtotal)
+        assertFalse(FinanceLedger.summary(next)!!.contains("| 招行大额存单 |"))
+        val restored=FinanceLedger.setArchived(next,"招行大额存单",day,false)
+        assertEquals(rows,FinanceLedger.read(restored))
+        assertTrue(FinanceLedger.archived(restored,rows).isEmpty())
+    }
+
+    @Test fun partialGroupTotalsAreMarkedAndTransfersDefaultToBankCard(){
+        val rows=listOf(entry(FinanceLedger.Kind.BALANCE,10000,"中行活钱宝"))
+        val group=FinanceLedger.groups(FinanceLedger.accountCards(rows)).first{it.name=="中行"}
+        assertEquals("中行",group.defaultTransfer)
+        assertTrue(group.caption.contains("1 项待核对"))
+    }
 }
