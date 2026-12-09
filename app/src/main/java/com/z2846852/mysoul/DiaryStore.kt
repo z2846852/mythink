@@ -248,24 +248,47 @@ internal class DiaryRemote(context:Context,private val token:String) {
         check(DiaryFormat.isStructured(book.draft)){"旧格式草稿保留；请先解决结构迁移冲突"}
         return book.draft.toByteArray(Charsets.UTF_8).also{check(it.size<=MAX_GIT_FILE_BYTES){"超过 GitHub 单文件上限"}}
     }
-    data class PullOutcome(val loaded:Int,val conflicts:List<String>)
+    data class PullConflict(val expected:DiaryStore.Book,val incoming:RemoteBook,val plan:DiaryPullMerge.Plan)
+    data class PullOutcome(val loaded:Int,val merged:Int,val conflicts:List<PullConflict>)
     /** Download from a single Git snapshot without performing any remote writes. */
     fun pullBooks(store:DiaryStore):PullOutcome{
         val branch=checkPrivate()
         val head=checkedSha(jsonRequest("GET","/git/ref/heads/"+enc(branch)).getJSONObject("object").getString("sha"))
         val changes=mutableListOf<Pair<DiaryStore.Book?,DiaryStore.Book>>()
-        val conflicts=mutableListOf<String>()
+        val conflicts=mutableListOf<PullConflict>()
+        var merged=0
         for(name in DiaryFormat.books){
             val local=store.read(name)
             val incoming=remote(name,head)
             when(diaryPullDecision(local,incoming.sha,incoming.text)){
                 DiaryPullDecision.DOWNLOAD->changes.add(local to DiaryStore.Book(name,incoming.sha,incoming.text,incoming.text))
-                DiaryPullDecision.CONFLICT->conflicts.add(name)
+                DiaryPullDecision.CONFLICT->{
+                    val draft=requireNotNull(local)
+                    val plan=DiaryPullMerge.plan(draft.baseline,draft.draft,incoming.text)
+                    if(plan.conflicts.isEmpty()){
+                        val next=plan.render(emptyList())
+                        check(DiaryFormat.isStructured(next)){"《"+name+"》合并后结构无效，本机草稿保留"}
+                        changes.add(draft to DiaryStore.Book(name,incoming.sha,incoming.text,next));merged++
+                    }else conflicts.add(PullConflict(draft,incoming,plan))
+                }
                 DiaryPullDecision.KEEP->Unit
             }
         }
         if(changes.isNotEmpty())store.acceptTogether(changes)
-        return PullOutcome(changes.size,conflicts)
+        return PullOutcome(changes.size,merged,conflicts)
+    }
+    /** Apply reviewed hunks locally only, after re-checking the same upstream book. */
+    fun applyPullConflicts(store:DiaryStore,decisions:List<Pair<PullConflict,List<DiaryPullMerge.Choice>>>){
+        val branch=checkPrivate()
+        val head=checkedSha(jsonRequest("GET","/git/ref/heads/"+enc(branch)).getJSONObject("object").getString("sha"))
+        val changes=decisions.map{(conflict,choices)->
+            val original=conflict.expected
+            check(remote(original.name,head).sha==conflict.incoming.sha){"远端日记已变化，请重新下拉"}
+            val next=conflict.plan.render(choices)
+            check(DiaryFormat.isStructured(next)){"合并后章节结构无效，草稿保留"}
+            original to DiaryStore.Book(original.name,conflict.incoming.sha,conflict.incoming.text,next)
+        }
+        store.acceptTogether(changes)
     }
     /** One non-force Git ref update for every changed book, including cross-book moves. */
     fun sync(store:DiaryStore,includeJots:Boolean=true,onlyJots:Boolean=false):Outcome {

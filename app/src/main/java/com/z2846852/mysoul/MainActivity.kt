@@ -582,15 +582,68 @@ class MainActivity:Activity() {
             runOnUiThread{
                 diaryRunning=false
                 diaryStatus=result.fold({r->
-                    "下拉 "+r.loaded+" 本 · 未上传"+if(r.conflicts.isEmpty())"" else
-                        "；"+r.conflicts.joinToString("、"){"《"+it+"》"}+"有冲突，已跳过并保留本机草稿"
+                    "下拉 "+r.loaded+" 本 · 自动合并 "+r.merged+" 本 · 未上传"+if(r.conflicts.isEmpty())"" else
+                        "；还有 "+r.conflicts.sumOf{it.plan.conflicts.size}+" 处待处理"
                 },{e->"下拉失败："+(e.message?:e.javaClass.simpleName).replace(credential,"[PAT]").take(160)})
-                if(!isDestroyed&&diaryFlush==null){
+                if(!isDestroyed&&!isFinishing&&diaryFlush==null){
                     if(screen==2){show(2);if(diaryBook!=null)toast(diaryStatus)}
                     else if(screen==0)show(0)
+                    val conflicts=result.getOrNull()?.conflicts.orEmpty()
+                    if(screen==2&&conflicts.isNotEmpty())diaryReviewPull(credential,conflicts)
                 }
             }
         }
+    }
+    private fun diaryReviewPull(credential:String,conflicts:List<DiaryRemote.PullConflict>){
+        val selected=conflicts.map{mutableListOf<DiaryPullMerge.Choice>()}
+        fun finish(){
+            if(diaryRunning||diaryFlush!=null){toast("日记正在编辑或同步，请重新下拉");return}
+            diaryRunning=true
+            diaryExecutor.execute{
+                val result=runCatching{DiaryRemote(applicationContext,credential)
+                    .applyPullConflicts(diaryStore,conflicts.zip(selected.map{it.toList()}))}
+                runOnUiThread{
+                    diaryRunning=false
+                    diaryStatus=result.fold({"冲突已合并到本机 · 未上传"},
+                        {e->"未应用合并："+(e.message?:"请重新下拉").replace(credential,"[PAT]").take(160)})
+                    if(!isDestroyed&&!isFinishing&&diaryFlush==null&&screen==2){show(2);toast(diaryStatus)}
+                }
+            }
+        }
+        fun open(bookIndex:Int,partIndex:Int){
+            if(isDestroyed||isFinishing)return
+            if(bookIndex==conflicts.size){
+                AlertDialog.Builder(this).setTitle("保存合并结果？")
+                    .setMessage("只保存到本机，不上传。可以先查看 Diff，再决定何时同步。")
+                    .setNegativeButton("取消",null).setPositiveButton("保存到本机"){_,_->finish()}.show()
+                return
+            }
+            val book=conflicts[bookIndex];val part=book.plan.conflicts[partIndex]
+            val dialog=AlertDialog.Builder(this).setTitle("《"+book.expected.name+"》冲突 "+(partIndex+1)+"/"+book.plan.conflicts.size+" · 原第 "+part.start+" 行")
+            val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(8),dp(16),dp(6))}
+            fun showSide(title:String,lines:List<String>){
+                panel.addView(diaryText(title,14f,colors.blue,true))
+                val value=lines.joinToString("\n").ifEmpty{"（此处删除）"}
+                panel.addView(diaryText(value,14f,colors.text).apply{setTextIsSelectable(true);setPadding(0,dp(4),0,dp(14))})
+            }
+            showSide("本机",part.local);showSide("远端",part.remote)
+            val scroll=android.widget.ScrollView(this).apply{addView(panel)}
+            dialog.setNegativeButton("取消",null)
+            val controls=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+            controls.addView(scroll,LinearLayout.LayoutParams(-1,dp(265)))
+            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+            controls.addView(row,LinearLayout.LayoutParams(-1,-2))
+            val visible=dialog.setView(controls).create()
+            val choices=listOf("保留本机" to DiaryPullMerge.Choice.LOCAL,"保留远端" to DiaryPullMerge.Choice.REMOTE,"保留双方" to DiaryPullMerge.Choice.BOTH)
+            for((label,choice) in choices){
+                row.addView(diaryTap(label,label,13f){
+                    selected[bookIndex].add(choice);visible.dismiss()
+                    if(partIndex+1==book.plan.conflicts.size)open(bookIndex+1,0)else open(bookIndex,partIndex+1)
+                },LinearLayout.LayoutParams(0,dp(48),1f))
+            }
+            visible.show()
+        }
+        open(0,0)
     }
     private fun diaryPendingDiff(){
         if(diaryRunning||diaryFlush!=null){toast("正在同步或编辑，请完成后查看");return}
