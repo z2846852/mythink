@@ -134,6 +134,15 @@ internal class DiaryStore(context:Context) {
     }
 }
 
+internal enum class DiaryPullDecision { DOWNLOAD, KEEP, CONFLICT }
+internal fun diaryPullDecision(local:DiaryStore.Book?, remoteSha:String, remoteText:String):DiaryPullDecision =
+    when {
+        local==null -> DiaryPullDecision.DOWNLOAD
+        local.sha==remoteSha -> DiaryPullDecision.KEEP
+        !local.pending || local.draft==remoteText -> DiaryPullDecision.DOWNLOAD
+        else -> DiaryPullDecision.CONFLICT
+    }
+
 internal class DiaryRemote(context:Context,private val token:String) {
     private val client=GitHubClient(context,DIARY_REPO)
     data class RemoteBook(val sha:String,val text:String)
@@ -238,6 +247,25 @@ internal class DiaryRemote(context:Context,private val token:String) {
         check(!book.draft.contains(token)&&!Regex("(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})").containsMatchIn(book.draft)){"检测到疑似 GitHub 凭据，已阻止上传"}
         check(DiaryFormat.isStructured(book.draft)){"旧格式草稿保留；请先解决结构迁移冲突"}
         return book.draft.toByteArray(Charsets.UTF_8).also{check(it.size<=MAX_GIT_FILE_BYTES){"超过 GitHub 单文件上限"}}
+    }
+    data class PullOutcome(val loaded:Int,val conflicts:List<String>)
+    /** Download from a single Git snapshot without performing any remote writes. */
+    fun pullBooks(store:DiaryStore):PullOutcome{
+        val branch=checkPrivate()
+        val head=checkedSha(jsonRequest("GET","/git/ref/heads/"+enc(branch)).getJSONObject("object").getString("sha"))
+        val changes=mutableListOf<Pair<DiaryStore.Book?,DiaryStore.Book>>()
+        val conflicts=mutableListOf<String>()
+        for(name in DiaryFormat.books){
+            val local=store.read(name)
+            val incoming=remote(name,head)
+            when(diaryPullDecision(local,incoming.sha,incoming.text)){
+                DiaryPullDecision.DOWNLOAD->changes.add(local to DiaryStore.Book(name,incoming.sha,incoming.text,incoming.text))
+                DiaryPullDecision.CONFLICT->conflicts.add(name)
+                DiaryPullDecision.KEEP->Unit
+            }
+        }
+        if(changes.isNotEmpty())store.acceptTogether(changes)
+        return PullOutcome(changes.size,conflicts)
     }
     /** One non-force Git ref update for every changed book, including cross-book moves. */
     fun sync(store:DiaryStore,includeJots:Boolean=true,onlyJots:Boolean=false):Outcome {

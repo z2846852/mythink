@@ -571,6 +571,27 @@ class MainActivity:Activity() {
             }
         }
     }
+    private fun diaryPull(){
+        if(diaryRunning||diaryFlush!=null){toast("正在同步或编辑，请稍后下拉");return}
+        val credential=token
+        if(credential.isBlank()){toast("请在设置配置日记仓库 PAT");return}
+        diaryRunning=true;diaryStatus="正在下拉日记，不上传草稿…"
+        if(screen==2)show(2)
+        diaryExecutor.execute{
+            val result=runCatching{DiaryRemote(applicationContext,credential).pullBooks(diaryStore)}
+            runOnUiThread{
+                diaryRunning=false
+                diaryStatus=result.fold({r->
+                    "下拉 "+r.loaded+" 本 · 未上传"+if(r.conflicts.isEmpty())"" else
+                        "；"+r.conflicts.joinToString("、"){"《"+it+"》"}+"有冲突，已跳过并保留本机草稿"
+                },{e->"下拉失败："+(e.message?:e.javaClass.simpleName).replace(credential,"[PAT]").take(160)})
+                if(!isDestroyed&&diaryFlush==null){
+                    if(screen==2){show(2);if(diaryBook!=null)toast(diaryStatus)}
+                    else if(screen==0)show(0)
+                }
+            }
+        }
+    }
     private fun diaryPendingDiff(){
         if(diaryRunning||diaryFlush!=null){toast("正在同步或编辑，请完成后查看");return}
         val pending=runCatching{diaryStore.books().filter{it.pending}}.getOrElse{toast("无法读取本地草稿");return}
@@ -1500,6 +1521,7 @@ class MainActivity:Activity() {
                 row.addView(status,LinearLayout.LayoutParams(0,dp(44),1f))
                 row.addView(diaryTap("Diff","查看全部待上传差异",14f,if(pending>0||jotPending>0)colors.amber else colors.muted){diaryPendingDiff()},LinearLayout.LayoutParams(dp(48),dp(44)))
                 row.addView(diaryTap("同步",syncDescription,14f,syncTint){diarySync()},LinearLayout.LayoutParams(dp(52),dp(44)))
+                row.addView(diaryTap("下拉","从 Git 拉取日记，不上传草稿",14f){diaryPull()},LinearLayout.LayoutParams(dp(46),dp(44)))
                 row.addView(diaryTap("搜索","全局搜索",14f){diaryGlobalSearch()},LinearLayout.LayoutParams(dp(46),dp(44)))
                 val jotUnfiled=runCatching{diaryStore.jots().count{!it.filed}}.getOrNull()
                 row.addView(diaryTap("碎碎念"+(jotUnfiled?.takeIf{it>0}?.let{" "+it}?:""),"碎碎念，未分类 "+(jotUnfiled?.toString()?:"未知"),12f,colors.purple){
@@ -1559,6 +1581,7 @@ class MainActivity:Activity() {
             row.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
             row.addView(diaryTap("Diff","查看全部待上传差异",13f,if(pending>0)colors.amber else colors.muted){diaryPendingDiff()},LinearLayout.LayoutParams(dp(44),dp(48)))
             row.addView(diaryTap("同步",syncDescription,13f,syncTint){diarySync()},LinearLayout.LayoutParams(dp(44),dp(48)))
+            row.addView(diaryTap("下拉","从 Git 拉取日记，不上传草稿",13f){diaryPull()},LinearLayout.LayoutParams(dp(44),dp(48)))
             if(structured)row.addView(diaryTap("＋","新建章节（当前分卷）",25f){
                 if(!diaryRunning)diaryEntryDialog(book,volume.id,null)else toast("同步中")
             },LinearLayout.LayoutParams(dp(48),dp(48)))
