@@ -80,6 +80,7 @@ class MainActivity:Activity() {
         updater.recordInstalledVersion()
         bootApp.phase="恢复后台任务"
         WelfareSyncJobs.restore(this)
+        MonthlyReviewReminder.schedule(this)
         bootApp.phase="读取本机设置"
         owner=prefs.getString("owner","z2846852")?:"z2846852"
         diaryRepo=prefs.getString("diary_repo","")?:""
@@ -88,7 +89,7 @@ class MainActivity:Activity() {
         executor.execute{archive.purgeLegacyApiCaches()}
         bootApp.phase="加载首页"
         try{
-            show(if(intent.getBooleanExtra("open_diary",false))2 else 0)
+            show(if(intent.getBooleanExtra(MonthlyReviewReminder.EXTRA,false))3 else if(intent.getBooleanExtra("open_diary",false))2 else 0)
             bootUiBuilt=true
         }catch(error:RuntimeException){
             runCatching{bootApp.record(error)}
@@ -106,7 +107,18 @@ class MainActivity:Activity() {
     }
     override fun onPostResume(){
         super.onPostResume()
-        if(bootUiBuilt)bootApp.uiReady()
+        if(bootUiBuilt){
+            bootApp.uiReady()
+            if(intent.getBooleanExtra(MonthlyReviewReminder.EXTRA,false)){
+                intent.removeExtra(MonthlyReviewReminder.EXTRA);show(3);openMonthlyReview()
+            }else if(runCatching{MonthlyReviewStore(this).firstReminder()}.getOrDefault(false)){
+                AlertDialog.Builder(this).setTitle("月度认知复盘待完成")
+                    .setMessage("请完成本人回答，再独立触发 AI 分析。未完成会持续提示。")
+                    .setPositiveButton("开始复盘"){_,_->show(3);openMonthlyReview()}
+                    .setNegativeButton("稍后",null).show()
+            }
+            runCatching{MonthlyReviewReminder.update(this)}
+        }
     }
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent);setIntent(intent)
@@ -202,10 +214,11 @@ class MainActivity:Activity() {
         val nav=LinearLayout(this).apply{background=shape(colors.panel,22,colors.line);setPadding(dp(4),dp(5),dp(4),dp(5))}
         val glyphs=listOf("◉","⌘","▤","◇","⇅","¥","✧")
         listOf(0,2,3,6,5).forEach{i->
-            val t=tabs[i]
+            val pendingReview=i==3&&runCatching{MonthlyReviewStore(this).pending().isNotEmpty()}.getOrDefault(false)
+            val t=tabs[i]+if(pendingReview)" ●" else ""
             val item=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6));isFocusable=true;isClickable=true;contentDescription=t;isSelected=i==n
                 if(i==n)background=shape(colors.selected,16);setOnClickListener{openFeatureTab(i)}}
-            val symbol=TextView(this).apply{text=glyphs[i];textSize=20f;gravity=Gravity.CENTER;setTextColor(if(i==n)colors.purple else colors.muted)}
+            val symbol=TextView(this).apply{text=glyphs[i];textSize=20f;gravity=Gravity.CENTER;setTextColor(if(pendingReview)Color.rgb(215,65,65) else if(i==n)colors.purple else colors.muted)}
             val caption=TextView(this).apply{text=t;textSize=11f;gravity=Gravity.CENTER;setTextColor(if(i==n)colors.text else colors.muted)}
             item.addView(symbol);item.addView(caption);nav.addView(item,LinearLayout.LayoutParams(0,-2,1f))
             if(i==2){
@@ -2268,7 +2281,13 @@ class MainActivity:Activity() {
         }
     }
 
+    private fun openMonthlyReview(){
+        MonthlyReviewDialog(this,token,executor){if(!isDestroyed&&screen==3)show(3)}.open()
+    }
     private fun brain(){
+        val reviewStore=MonthlyReviewStore(this)
+        val pending=runCatching{reviewStore.pending().size}.getOrDefault(0)
+        actionCard(body,"月度认知复盘",reviewStore.due().toString()+" · "+if(pending>0)"待完成 "+pending+" 期" else "已完成 · 查看历史",if(pending>0)Color.rgb(215,65,65) else colors.green){openMonthlyReview()}
         actionCard(body,"认知星图与模型","星图 · 时间轴 · 模型 · 原文证据",colors.purple){
             featureUsage.record(ThinkFeature.COGNITION_MODELS)
             CognitionEvidenceDialog.open(this,token,executor)

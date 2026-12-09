@@ -48,6 +48,20 @@ class Source(private val context:Context,private val token:String) {
     }
     fun uploadArchive(repo:String,path:String,bytes:ByteArray,branch:String){
         require(ArchivePath.validRepo(repo)&&ArchivePath.validPath(path))
+        uploadImmutable(repo,path,bytes,branch)
+    }
+    internal fun uploadMonthlyReview(month:java.time.YearMonth,kind:String,json:JSONObject,branch:String){
+        require(kind in setOf("request","self"))
+        require(checkArchiveTarget(MonthlyReview.REPO)==branch){"私有仓库默认分支已改变"}
+        val path=MonthlyReview.path(month,kind)
+        require(MonthlyReview.isPath(path))
+        uploadImmutable(MonthlyReview.REPO,path,json.toString().toByteArray(Charsets.UTF_8),branch)
+    }
+    internal fun readMonthlyReview(month:java.time.YearMonth,kind:String):String {
+        require(kind in setOf("independent","comparison"))
+        return readCognitionFile(MonthlyReview.path(month,kind))
+    }
+    private fun uploadImmutable(repo:String,path:String,bytes:ByteArray,branch:String){
         require(token.isNotBlank()){"缺少 GitHub PAT"}
         val api="https://api.github.com/repos/$repo/contents/$path"
         val payload=JSONObject().put("message","data: archive "+path.substringAfterLast('/'))
