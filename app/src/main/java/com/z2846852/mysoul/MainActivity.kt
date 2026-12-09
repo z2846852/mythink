@@ -396,48 +396,131 @@ class MainActivity:Activity() {
     private var financeMessage=""
     private var financeLimit=40
     private var financeHistoryPage=1
+    private var financeLegacyOpen=false
 
     private fun finance(){
         label(body,"My Finance",25f)
-        label(body,"只读分析杂记 · 金额为待核实的日记记录，不是银行实时余额。",13f)
+        label(body,"财务流水写进杂记 · 余额以手动记账为准，不连接银行。",13f)
         val book=runCatching{diaryStore.read("杂记")}.getOrNull()
         if(book==null){
             label(body,"尚无本地杂记，请先在日记模块同步。")
             button(body,"打开日记"){openFeatureTab(2)}
         }
+        if(book!=null)financeLedgerPanel(book)
+        val legacy=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        legacy.visibility=if(financeLegacyOpen)View.VISIBLE else View.GONE
+        button(body,"旧财务原文与 Git 历史"){
+            financeLegacyOpen=!financeLegacyOpen
+            legacy.visibility=if(financeLegacyOpen)View.VISIBLE else View.GONE
+        }
+        body.addView(legacy,LinearLayout.LayoutParams(-1,-2))
         val current=book?.let{FinanceDiary.extract(it.draft,if(it.pending)"本地未同步草稿" else "本地 blob "+it.sha.take(8),DiaryJotInbox.financeTargets(runCatching{diaryStore.jots()}.getOrDefault(emptyList())))}.orEmpty()
         val all=FinanceDiary.merge(current,financeOld)
-        label(body,"当前存单候选",19f)
+        label(legacy,"当前存单候选",19f)
         val deposits=FinanceDiary.deposits(current).sortedBy{it.maturity}
-        if(deposits.isEmpty())label(body,"未找到明确的利率与到期日。未知不按零处理。")
+        if(deposits.isEmpty())label(legacy,"未找到明确的利率与到期日。未知不按零处理。")
         for(d in deposits){
-            val c=card(body)
+            val c=card(legacy)
             val principal=d.principal?.stripTrailingZeros()?.toPlainString()?.plus(" 元")?:"本金未知"
             label(c,d.bank+" · "+d.annualRate.stripTrailingZeros().toPlainString()+"% · "+principal,19f)
             val days=java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.now(),d.maturity)
             label(c,"到期 "+d.maturity+" · "+if(days<0)"日期已过（兑付状态未知）" else "剩 "+days+" 天")
             button(c,"查看原始记录"){financeEvidence(d.source)}
         }
-        label(body,"资产与余额候选",19f)
-        label(body,"仅识别带金额的历史语句，含消费或收入的可能性；不同统计口径不合计、不计算收益。",13f)
+        label(legacy,"资产与余额候选",19f)
+        label(legacy,"仅识别带金额的历史语句，含消费或收入的可能性；不同统计口径不合计、不计算收益。",13f)
         val candidates=FinanceDiary.balanceCandidates(all)
-        if(candidates.isEmpty())label(body,"暂无可识别的日期与金额候选")
+        if(candidates.isEmpty())label(legacy,"暂无可识别的日期与金额候选")
         for(e in candidates.take(financeLimit)){
-            val t=label(body,e.date.toString()+" · "+e.text,14f)
+            val t=label(legacy,e.date.toString()+" · "+e.text,14f)
             t.setTextIsSelectable(false);t.setOnClickListener{financeEvidence(e)}
         }
-        if(candidates.size>financeLimit)button(body,"查看更多资产候选"){financeLimit+=40;show(5)}
-        label(body,"历史版本",19f)
-        label(body,"按 Git 提交选取旧版杂记，重复记录不会当作新收入。当前会话已追加 "+financeOld.size+" 条历史候选。",13f)
-        if(financeMessage.isNotBlank())label(body,financeMessage,13f)
-        button(body,if(financeBusy)"读取中…" else "选择 Git 历史版本"){if(!financeBusy)financeHistory(financeHistoryPage)}
-        if(financeOld.isNotEmpty())button(body,"清空历史候选（不删除日记）"){financeOld=emptyList();financeMessage="已清空本次历史候选";show(5)}
-        label(body,"财务证据 · "+all.size+" 条",19f)
+        if(candidates.size>financeLimit)button(legacy,"查看更多资产候选"){financeLimit+=40;show(5)}
+        label(legacy,"历史版本",19f)
+        label(legacy,"按 Git 提交选取旧版杂记，重复记录不会当作新收入。当前会话已追加 "+financeOld.size+" 条历史候选。",13f)
+        if(financeMessage.isNotBlank())label(legacy,financeMessage,13f)
+        button(legacy,if(financeBusy)"读取中…" else "选择 Git 历史版本"){if(!financeBusy)financeHistory(financeHistoryPage)}
+        if(financeOld.isNotEmpty())button(legacy,"清空历史候选（不删除日记）"){financeOld=emptyList();financeMessage="已清空本次历史候选";show(5)}
+        label(legacy,"财务证据 · "+all.size+" 条",19f)
         for(e in all.take(financeLimit)){
-            val t=label(body,(e.date?.toString()?:"日期未知")+(if(e.planned)" · 计划" else "")+" · "+e.text,13f)
+            val t=label(legacy,(e.date?.toString()?:"日期未知")+(if(e.planned)" · 计划" else "")+" · "+e.text,13f)
             t.setTextIsSelectable(false);t.setOnClickListener{financeEvidence(e)}
         }
-        if(all.size>financeLimit)button(body,"查看更多财务证据"){financeLimit+=40;show(5)}
+        if(all.size>financeLimit)button(legacy,"查看更多财务证据"){financeLimit+=40;show(5)}
+    }
+
+    private fun financeLedgerPanel(book:DiaryStore.Book){
+        val entries=runCatching{FinanceLedger.read(book.draft)}
+        label(body,"财务流水",21f)
+        diaryActions(body,"入账 ＋" to {financeLedgerAdd(book,FinanceLedger.Kind.ADD)},
+            "出账 －" to {financeLedgerAdd(book,FinanceLedger.Kind.SUB)},
+            "转账" to {financeLedgerAdd(book,FinanceLedger.Kind.TRANSFER)},
+            "记余额" to {financeLedgerAdd(book,FinanceLedger.Kind.BALANCE)})
+        diaryActions(body,"下拉杂记" to {diaryPull()},"同步日记" to {diarySync()})
+        if(diaryStatus.isNotBlank())label(body,diaryStatus,12f)
+        if(book.pending)label(body,"杂记有本机修改；同步会上传待传日记。",12f)
+        val rows=entries.getOrElse{label(body,"账本读取失败："+(it.message?:"请检查杂记"),13f);return}
+        if(rows.isEmpty())label(body,"暂无流水。先记实际变动；账户余额不清楚可以留空，核对后再记余额。",13f)
+        else{
+            val accounts=runCatching{FinanceLedger.accounts(rows)}.getOrElse{label(body,"余额超出计算范围",13f);emptyList()}
+            label(body,"账户余额",17f)
+            for(account in accounts){
+                label(body,account.name+" · "+(account.balance?.let(FinanceLedger::money)?:"未记期初余额")+
+                    (account.anchored?.let{" · 基于 $it 实录"}?:""),14f)
+            }
+            label(body,"最近流水 · "+rows.size+" 笔",17f)
+            val newest=rows.asReversed().sortedByDescending{it.date}
+            for(row in newest.take(financeLimit)){
+                val account=if(row.kind==FinanceLedger.Kind.TRANSFER)row.account+" → "+row.to else row.account
+                val c=card(body)
+                label(c,account+" · "+FinanceLedger.money(row.fen),16f)
+                label(c,row.date.toString()+" · "+row.kind.label+(row.note.takeIf{it.isNotBlank()}?.let{" · "+it}?:""),13f)
+            }
+            if(newest.size>financeLimit)button(body,"更多流水"){financeLimit+=40;show(5)}
+        }
+    }
+
+    private fun financeLedgerAdd(book:DiaryStore.Book,kind:FinanceLedger.Kind){
+        if(diaryRunning||diaryFlush!=null){toast("日记正在编辑或同步");return}
+        val previous=runCatching{FinanceLedger.read(book.draft)}.getOrElse{toast("账本读取失败，请检查杂记");return}
+        val presets=previous.flatMap{listOf(it.account,it.to)}.filter{it.isNotBlank()}.distinct().sorted()
+        val fields=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),0,dp(18),0)}
+        fun field(h:String):EditText=EditText(this).apply{hint=h;isSingleLine=true;fields.addView(this)}
+        fun account(h:String)=android.widget.AutoCompleteTextView(this).apply{
+            hint=h;isSingleLine=true;threshold=1;fields.addView(this)
+            setAdapter(android.widget.ArrayAdapter(this@MainActivity,android.R.layout.simple_dropdown_item_1line,presets))
+            setOnClickListener{if(presets.isNotEmpty())showDropDown()}
+        }
+        val date=field("日期 YYYY-MM-DD").apply{setText(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString())}
+        val from=account(if(kind==FinanceLedger.Kind.TRANSFER)"转出账户" else "账户")
+        val to=if(kind==FinanceLedger.Kind.TRANSFER)account("转入账户") else null
+        val amount=field("金额（元），也可填 2万")
+        val note=field("备注（选填）")
+        val view=android.widget.ScrollView(this).apply{addView(fields)}
+        val dlg=AlertDialog.Builder(this).setTitle(kind.label).setView(view)
+            .setNegativeButton("取消",null).setPositiveButton("保存到本机",null).create()
+        val id=java.util.UUID.randomUUID().toString()
+        dlg.setOnShowListener{
+            val save=dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+            save.setOnClickListener{
+                if(diaryRunning||diaryFlush!=null){toast("日记正在编辑或同步");return@setOnClickListener}
+                val next=runCatching{
+                    val entry=FinanceLedger.Entry(id,java.time.LocalDate.parse(date.text.toString().trim()),kind,
+                        FinanceLedger.amount(amount.text.toString()),from.text.toString().trim(),to?.text?.toString()?.trim().orEmpty(),note.text.toString().trim())
+                    FinanceLedger.append(book.draft,entry)
+                }.getOrElse{toast(it.message?:"请检查日期、金额和账户");return@setOnClickListener}
+                save.isEnabled=false
+                diaryExecutor.execute{
+                    val result=runCatching{diaryStore.edit("杂记",book.draft,next,"财务流水录入",true)}
+                    runOnUiThread{
+                        if(isDestroyed||isFinishing)return@runOnUiThread
+                        result.fold({dlg.dismiss();toast("已保存到本机，未上传");if(screen==5)show(5)},
+                            {save.isEnabled=true;toast(it.message?:"保存失败")})
+                    }
+                }
+            }
+        }
+        dlg.show()
     }
 
     private fun financeEvidence(e:FinanceDiary.Evidence){
@@ -567,7 +650,7 @@ class MainActivity:Activity() {
                 diaryRunning=false
                 diaryStatus=result.fold({r->"上传 "+r.uploaded+" 本 · 拉取 "+r.loaded+" 本 · 碎碎念 "+r.jots+" 条"+if(r.errors.isEmpty())" · 完成" else "\n"+r.errors.joinToString("\n")},
                     {e->"同步失败："+(e.message?:e.javaClass.simpleName).replace(credential,"[PAT]").take(200)})
-                if(!isDestroyed&&diaryFlush==null){if(screen==2)show(2) else if(screen==0)show(0)}
+                if(!isDestroyed&&diaryFlush==null){if(screen==2)show(2) else if(screen==0)show(0) else if(screen==5)show(5)}
             }
         }
     }
@@ -587,9 +670,9 @@ class MainActivity:Activity() {
                 },{e->"下拉失败："+(e.message?:e.javaClass.simpleName).replace(credential,"[PAT]").take(160)})
                 if(!isDestroyed&&!isFinishing&&diaryFlush==null){
                     if(screen==2){show(2);if(diaryBook!=null)toast(diaryStatus)}
-                    else if(screen==0)show(0)
+                    else if(screen==0)show(0) else if(screen==5)show(5)
                     val conflicts=result.getOrNull()?.conflicts.orEmpty()
-                    if(screen==2&&conflicts.isNotEmpty())diaryReviewPull(credential,conflicts)
+                    if((screen==2||screen==5)&&conflicts.isNotEmpty())diaryReviewPull(credential,conflicts)
                 }
             }
         }
@@ -606,7 +689,7 @@ class MainActivity:Activity() {
                     diaryRunning=false
                     diaryStatus=result.fold({"冲突已合并到本机 · 未上传"},
                         {e->"未应用合并："+(e.message?:"请重新下拉").replace(credential,"[PAT]").take(160)})
-                    if(!isDestroyed&&!isFinishing&&diaryFlush==null&&screen==2){show(2);toast(diaryStatus)}
+                    if(!isDestroyed&&!isFinishing&&diaryFlush==null&&(screen==2||screen==5)){show(screen);toast(diaryStatus)}
                 }
             }
         }

@@ -1,0 +1,31 @@
+package com.z2846852.mysoul
+import java.time.LocalDate
+import java.util.UUID
+import org.junit.Assert.*
+import org.junit.Test
+
+class FinanceLedgerTest {
+    private val day=LocalDate.parse("2026-01-02")
+    private fun entry(kind:FinanceLedger.Kind,fen:Long,from:String="A",to:String="",date:LocalDate=day)=
+        FinanceLedger.Entry(UUID.randomUUID().toString(),date,kind,fen,from,to)
+
+    @Test fun transferMovesOnceAndDoesNotInventMissingOpeningBalances(){
+        val start=entry(FinanceLedger.Kind.BALANCE,10000)
+        val move=entry(FinanceLedger.Kind.TRANSFER,3000,to="B")
+        val rows=FinanceLedger.accounts(listOf(start,move)).associateBy{it.name}
+        assertEquals(7000L,rows["A"]?.balance)
+        assertNull(rows["B"]?.balance)
+        val confirmed=entry(FinanceLedger.Kind.BALANCE,6000,"B")
+        assertEquals(6000L,FinanceLedger.accounts(listOf(start,move,confirmed)).single{it.name=="B"}.balance)
+    }
+
+    @Test fun appendIsLosslessAndIdempotent(){
+        val before="【卷｜一】\n【日记｜无｜财务流水】\n说明\n\n【日记｜无｜原章】\n原话\n"
+        val e=entry(FinanceLedger.Kind.ADD,FinanceLedger.amount("1.000001万"))
+        val after=FinanceLedger.append(before,e)
+        assertEquals(listOf(e),FinanceLedger.read(after))
+        assertEquals(before,after.replace(FinanceLedger.encode(e)+"\n\n",""))
+        assertEquals(after,FinanceLedger.append(after,e))
+        assertThrows(IllegalArgumentException::class.java){FinanceLedger.encode(entry(FinanceLedger.Kind.TRANSFER,100,to="A"))}
+    }
+}
