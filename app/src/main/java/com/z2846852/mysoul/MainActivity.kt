@@ -64,7 +64,12 @@ class MainActivity:Activity() {
     private var vaultError=""
     private var owner="z2846852"
     private val tabs=listOf("时间线","","日记","认知","","财务","茧房")
-    override fun onCreate(state:Bundle?){super.onCreate(state)
+    private val bootApp get()=application as ThinkApp
+    private var bootUiBuilt=false
+    override fun onCreate(state:Bundle?){
+        bootApp.phase="恢复界面状态"
+        super.onCreate(if(bootApp.discardSavedState())null else state)
+        bootApp.phase="读取更新版本"
         val oldVersionPrefs=getSharedPreferences("mykit-update-z2846852:mysoul",MODE_PRIVATE)
         val nextVersionPrefs=getSharedPreferences("mykit-update-z2846852:mythink",MODE_PRIVATE)
         if(!nextVersionPrefs.contains("observed_version")){
@@ -73,13 +78,35 @@ class MainActivity:Activity() {
                 ?.let{nextVersionPrefs.edit().putString("observed_version",it).commit()}
         }
         updater.recordInstalledVersion()
+        bootApp.phase="恢复后台任务"
         WelfareSyncJobs.restore(this)
+        bootApp.phase="读取本机设置"
         owner=prefs.getString("owner","z2846852")?:"z2846852"
         diaryRepo=prefs.getString("diary_repo","")?:""
         try{token=vault.read("pat")?:""}catch(e:Exception){vaultError="凭据无法解密，请在设置重新录入。"}
         // This migration only removes regenerable GitHub response files, not personal records.
         executor.execute{archive.purgeLegacyApiCaches()}
-        show(if(intent.getBooleanExtra("open_diary",false))2 else 0)
+        bootApp.phase="加载首页"
+        try{
+            show(if(intent.getBooleanExtra("open_diary",false))2 else 0)
+            bootUiBuilt=true
+        }catch(error:RuntimeException){
+            runCatching{bootApp.record(error)}
+            val fallback=LinearLayout(this).apply{
+                orientation=LinearLayout.VERTICAL
+                setPadding(dp(22),dp(34),dp(22),dp(22))
+                setBackgroundColor(colors.bg)
+            }
+            label(fallback,"首页没能打开",22f)
+            label(fallback,"没有清除日记或设置。可查看本机错误日志，或重试。",15f)
+            button(fallback,"更新与错误日志"){bootApp.showDiagnostics(this)}
+            button(fallback,"重试打开"){recreate()}
+            setContentView(fallback)
+        }
+    }
+    override fun onPostResume(){
+        super.onPostResume()
+        if(bootUiBuilt)bootApp.uiReady()
     }
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent);setIntent(intent)
@@ -658,6 +685,7 @@ class MainActivity:Activity() {
         val dialog=AlertDialog.Builder(this).setTitle("设置").setView(scroll)
             .setPositiveButton("保存",null).setNegativeButton("关闭",null).create()
         button(panel,"检查并更新"){dialog.dismiss();updater.menu()}
+        button(panel,"更新与错误日志"){dialog.dismiss();bootApp.showDiagnostics(this)}
         button(panel,"个人记录同步"){dialog.dismiss();show(4)}
         button(panel,"功能使用统计"){dialog.dismiss();ThinkUsageSettings.show(this,featureUsage,token)}
         button(panel,"导出旧开发配置与草稿 → My Plan"){dialog.dismiss();exportDevMigration()}
