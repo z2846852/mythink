@@ -429,8 +429,9 @@ class MainActivity:Activity() {
         label(body,"财务",25f)
         
         val book=runCatching{diaryStore.read("杂记")}.getOrNull()
+        financeSyncControls(book?.pending==true)
         if(book==null){
-            label(body,"尚无本地杂记，请先在日记模块同步。")
+            label(body,"尚无本地杂记，请先下拉日记。")
             button(body,"打开日记"){openFeatureTab(2)}
         }
         if(book!=null)financeLedgerPanel(book)
@@ -476,11 +477,31 @@ class MainActivity:Activity() {
         if(all.size>financeLimit)button(legacy,"查看更多财务证据"){financeLimit+=40;show(5)}
     }
 
+    private fun financeSyncControls(pending:Boolean){
+        val busy=diaryRunning||diaryFlush!=null
+        val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        body.addView(row,LinearLayout.LayoutParams(-1,-2))
+        fun action(text:String,description:String,run:()->Unit){
+            val control=diaryTap(text,description,14f,if(busy)colors.muted else colors.blue,run)
+            control.isEnabled=!busy
+            row.addView(control,LinearLayout.LayoutParams(0,dp(48),1f))
+        }
+        action("↓ 下拉","仅拉取日记，保留本地草稿"){diaryPull()}
+        action(if(pending)"↑↓ 同步（待上传）" else "↑↓ 同步","上传本地变更并拉取日记"){diarySync(refreshFinance=true)}
+        if(diaryRunning){
+            val progress=android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
+                isIndeterminate=true;contentDescription="日记操作正在执行"
+            }
+            body.addView(progress,LinearLayout.LayoutParams(-1,dp(8)))
+        }
+        if(diaryStatus.isNotBlank())label(body,diaryStatus,12f)
+        if(pending)label(body,"本机有未同步记录；下拉不上传，双向同步会更新财务余额表。",12f)
+    }
+
     private fun financeLedgerPanel(book:DiaryStore.Book){
         val entries=runCatching{FinanceLedger.read(book.draft)}
         val rows=entries.getOrElse{
             label(body,"账本读取失败："+(it.message?:"请检查杂记"),13f)
-            button(body,"下拉杂记"){diaryPull()}
             return
         }
         val (accounts,groups,archived)=runCatching{
@@ -498,8 +519,7 @@ class MainActivity:Activity() {
             for(group in pair)financeAccountCard(row,book,group,groups,accounts)
             if(pair.size==1)row.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
         }
-        diaryActions(body,"添加账户" to {financeLedgerAdd(book,FinanceLedger.Kind.BALANCE,null)},
-            "下拉杂记" to {diaryPull()},"同步日记" to {diarySync(refreshFinance=true)})
+        button(body,"添加账户"){financeLedgerAdd(book,FinanceLedger.Kind.BALANCE,null)}
         if(archived.isNotEmpty())button(body,"已归档存单 · "+archived.size){
             val names=archived.sorted()
             AlertDialog.Builder(this).setTitle("恢复哪笔存单？").setItems(names.toTypedArray()){_,i->
@@ -507,8 +527,6 @@ class MainActivity:Activity() {
                 financeSaveAccountChange(book){FinanceLedger.setArchived(it,name,financeDay(),false)}
             }.setNegativeButton("取消",null).show()
         }
-        if(diaryStatus.isNotBlank())label(body,diaryStatus,12f)
-        if(book.pending)label(body,"本机有未同步记录。同步会更新私有 Git 的「财务余额.md」。",12f)
         if(rows.isEmpty())label(body,"暂无流水。可先核对余额，也可先记录变动。",13f)
         else{
             label(body,"最近流水 · "+rows.size+" 笔",17f)
@@ -541,6 +559,15 @@ class MainActivity:Activity() {
         tile.contentDescription=group.name+" "+amount.text
         tile.isFocusable=true
         tile.setOnClickListener{financeGroupDetails(book,group,accounts)}
+        // Explicit income shortcut; never route salary to a time-deposit account.
+        val salaryAccount=group.members.firstOrNull{it.name==group.name&&!FinanceLedger.isDeposit(it.name)}
+        if(group.name in listOf("招行","平安","中行")&&salaryAccount!=null){
+            val salary=diaryTap("＋ 新增工资",group.name+" 新增工资",13f){
+                financeLedgerAdd(book,FinanceLedger.Kind.ADD,salaryAccount.name,initialNote="工资")
+            }
+            salary.isEnabled=!diaryRunning&&diaryFlush==null
+            tile.addView(salary,LinearLayout.LayoutParams(-1,dp(44)))
+        }
         fun start(source:View)=source.startDragAndDrop(android.content.ClipData.newPlainText("",""),
             View.DragShadowBuilder(tile),group.name,0)
         tile.setOnLongClickListener{start(it)}
@@ -666,7 +693,7 @@ class MainActivity:Activity() {
         }.setNegativeButton("取消",null).show()
     }
 
-    private fun financeLedgerAdd(book:DiaryStore.Book,kind:FinanceLedger.Kind,account:String?,recipient:String=""){
+    private fun financeLedgerAdd(book:DiaryStore.Book,kind:FinanceLedger.Kind,account:String?,recipient:String="",initialNote:String=""){
         if(diaryRunning||diaryFlush!=null){toast("日记正在编辑或同步");return}
         runCatching{FinanceLedger.read(book.draft)}.getOrElse{toast("账本读取失败，请检查杂记");return}
         val fields=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(10),dp(18),0)}
@@ -674,7 +701,7 @@ class MainActivity:Activity() {
         val newName=if(account==null)field("新账户名称") else null
         val amount=field(if(kind==FinanceLedger.Kind.BALANCE)"实际余额（元）" else "金额（元），也可填 2万")
         val date=field("日期 YYYY-MM-DD").apply{setText(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString())}
-        val note=field("备注（选填）")
+        val note=field("备注（选填）").apply{setText(initialNote)}
         if(newName==null)amount.requestFocus()
         val title=when{
             account==null->"添加账户"
@@ -697,9 +724,11 @@ class MainActivity:Activity() {
                     FinanceLedger.append(book.draft,entry)
                 }.getOrElse{toast(it.message?:"请检查日期、金额和账户");return@setOnClickListener}
                 save.isEnabled=false
+                diaryRunning=true
                 diaryExecutor.execute{
                     val result=runCatching{diaryStore.edit("杂记",book.draft,next,"财务流水录入",true)}
                     runOnUiThread{
+                        diaryRunning=false
                         if(isDestroyed||isFinishing)return@runOnUiThread
                         result.fold({dlg.dismiss();toast("已保存到本机，未上传");if(screen==5)show(5)},
                             {save.isEnabled=true;toast(it.message?:"保存失败")})
@@ -830,7 +859,7 @@ class MainActivity:Activity() {
         if(diaryRunning||diaryFlush!=null)return
         if(token.isBlank()){toast("请在设置配置日记仓库 PAT");return}
         diaryRunning=true;diaryStatus="正在同步日记…"
-        if(screen==2)show(2)
+        if(screen==2||screen==5)show(screen)
         val credential=token
         diaryExecutor.execute{
             val result=runCatching{DiaryRemote(applicationContext,credential).sync(diaryStore,includeJots,onlyJots,refreshFinance)}
@@ -847,7 +876,7 @@ class MainActivity:Activity() {
         val credential=token
         if(credential.isBlank()){toast("请在设置配置日记仓库 PAT");return}
         diaryRunning=true;diaryStatus="正在下拉日记，不上传草稿…"
-        if(screen==2)show(2)
+        if(screen==2||screen==5)show(screen)
         diaryExecutor.execute{
             val result=runCatching{DiaryRemote(applicationContext,credential).pullBooks(diaryStore)}
             runOnUiThread{
