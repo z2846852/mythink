@@ -78,6 +78,24 @@ internal object MonthlyReview {
     }
     fun complete(state:JSONObject)=state.optBoolean("submitted") &&
         state.optJSONObject("independent")!=null && state.optJSONObject("comparison")!=null
+    data class FollowUp(val action:String,val verification:String)
+    fun followUp(month:YearMonth,state:JSONObject?):FollowUp? {
+        if(state==null || !complete(state))return null
+        return runCatching{
+            val request=state.getJSONObject("request")
+            require(request.getString("month")==month.toString())
+            val independent=state.getJSONObject("independent")
+            val comparison=state.getJSONObject("comparison")
+            validateIndependent(request,independent)
+            validateComparison(request,comparison)
+            val answers=independent.getJSONObject("answers")
+            if(ids(request).none{id->
+                val row=answers.getJSONObject(id)
+                row.getString("certainty")!="UNKNOWN" && row.getJSONArray("evidence").length()>0
+            }) return null
+            FollowUp(comparison.getString("action").trim(),comparison.getString("verification").trim())
+        }.getOrNull()
+    }
     fun prompt(month:YearMonth):String = "请执行 My Think 月度认知复盘 "+month+
         "。先阅读 https://github.com/z2846852/mythink/blob/main/docs/MONTHLY_REVIEW.md 的协议。"+
         "私有仓库 z2846852/mydiary，目录 "+ROOT+"/"+month+

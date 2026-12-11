@@ -185,7 +185,6 @@ class MainActivity:Activity() {
         }else if(n==0){
             val title=diaryText("My Think",21f,colors.text,true).apply{gravity=Gravity.CENTER_VERTICAL}
             header.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
-            header.addView(diaryTap("福利","打开福利清单",14f,colors.purple){openWelfare()},LinearLayout.LayoutParams(dp(48),dp(48)))
             header.addView(diaryTap("设置","设置",14f){settings()},LinearLayout.LayoutParams(dp(52),dp(48)))
             header.addView(diaryTap("更新","检查并更新 My Think",14f){updater.checkAndUpdate()},LinearLayout.LayoutParams(dp(52),dp(48)))
             root.addView(header)
@@ -195,7 +194,6 @@ class MainActivity:Activity() {
             label(heading,if(n==4)"个人记录同步" else "MY THINK / "+listOf("","","DIARY","BRAIN","","FINANCE","EXPLORE")[n],11f)
             header.addView(heading,LinearLayout.LayoutParams(0,-2,1f))
             val settings=TextView(this).apply{text="设置";textSize=14f;setTextColor(colors.muted);gravity=Gravity.CENTER;setPadding(dp(14),dp(12),dp(14),dp(12));background=shape(colors.panel,14,colors.line);setOnClickListener{settings()}}
-            if(n==3)header.addView(diaryTap("福利清单","打开福利清单",14f,colors.purple){openWelfare()},LinearLayout.LayoutParams(dp(72),dp(48)))
             header.addView(settings)
             header.addView(diaryTap("更新","检查并更新 My Think",14f){updater.checkAndUpdate()},LinearLayout.LayoutParams(dp(52),dp(48)))
             root.addView(header)
@@ -2148,6 +2146,12 @@ class MainActivity:Activity() {
         val confirmedIds=state.confirmed.mapTo(hashSetOf()){it.id}
         val pending=state.events.count{it.id !in confirmedIds}
         val ordered=facts.map{it.asNote()}+notes
+        val explore=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
+        body.addView(explore)
+        explore.addView(diaryTap("福利星球","打开福利星球和实验记录",14f,colors.purple){openWelfare()},
+            LinearLayout.LayoutParams(0,dp(48),1f))
+        explore.addView(diaryTap("研究资料","打开研究资料总览",14f,colors.purple){openResearchOverview()},
+            LinearLayout.LayoutParams(0,dp(48),1f))
         val tools=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         body.addView(tools)
         tools.addView(diaryText("${facts.size} 条事实 · ${pending} 待上传",13f,colors.muted).apply{
@@ -2283,35 +2287,59 @@ class MainActivity:Activity() {
     }
     private fun openWelfare(){
         featureUsage.record(ThinkFeature.WELFARE)
-        WelfareBoard(this,prefs){if(!isDestroyed&&screen==3)show(3)}.open()
+        WelfareBoard(this,prefs){if(!isDestroyed&&screen==6)show(6)}.open()
     }
-    private fun welfarePanel(){
-        val selected=WelfareCatalog.decode(prefs.getStringSet("cognition_welfare_selection_v1",emptySet()).orEmpty())
-        actionCard(body,"福利星球 · 已点亮 ${selected.size}/${WelfareCatalog.options.size}",
-            "星图 · 双击点亮 · 编辑可记录实验反馈",colors.purple){
-            openWelfare()
-        }
+    private fun openResearchOverview(){
+        val catalog=WelfareSync(this,prefs,"").cachedCatalog()?.map{
+            WelfareCatalog.Option(it.id,it.category,it.title,it.keyword?:it.title.take(3))
+        }?:WelfareCatalog.options
+        ResearchOverview.open(this,prefs,catalog){ }
     }
-
-    private fun openMonthlyReview(){
-        MonthlyReviewDialog(this,token,executor){if(!isDestroyed&&screen==3)show(3)}.open()
+    private var cognitionHistoryExpanded=false
+    private fun openMonthlyReview(month:java.time.YearMonth?=null){
+        val dialog=MonthlyReviewDialog(this,token,executor){if(!isDestroyed&&screen==3)show(3)}
+        if(month==null)dialog.open() else dialog.open(month)
     }
     private fun brain(){
         val reviewStore=MonthlyReviewStore(this)
-        val pending=runCatching{reviewStore.pending().size}.getOrDefault(0)
-        actionCard(body,"月度认知复盘",reviewStore.due().toString()+" · "+if(pending>0)"待完成 "+pending+" 期" else "已完成 · 查看历史",if(pending>0)Color.rgb(215,65,65) else colors.green){openMonthlyReview()}
-        actionCard(body,"认知星图与模型","星图 · 时间轴 · 模型 · 原文证据",colors.purple){
+        val pending=runCatching{reviewStore.pending()}.getOrDefault(emptyList())
+        if(pending.isNotEmpty()){
+            actionCard(body,"待复盘","${pending.first()} · ${pending.size} 期未完成",colors.amber){
+                openMonthlyReview(pending.first())
+            }
+        }
+        val due=reviewStore.due()
+        val followUp=listOf(due,due.minusMonths(1)).firstNotNullOfOrNull{month->
+            runCatching{MonthlyReview.followUp(month,reviewStore.read(month))?.let{month to it}}.getOrNull()
+        }
+        if(followUp!=null){
+            val (month,item)=followUp
+            val section=card(body,colors.green)
+            label(section,"值得跟进",18f)
+            actionCard(section,item.action,"怎么验证：${item.verification}\n${month} 复盘建议 · 查看证据",colors.green){
+                openMonthlyReview(month)
+            }
+        }else{
+            val section=card(body,colors.line)
+            label(section,"值得跟进",18f)
+            label(section,"目前没有带证据和验证标准的复盘建议。",13f)
+        }
+        val links=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
+        body.addView(links)
+        links.addView(diaryTap("星图与证据","查看认知星图、时间轴、模型和原文证据",14f,colors.purple){
             featureUsage.record(ThinkFeature.COGNITION_MODELS)
             CognitionEvidenceDialog.open(this,token,executor)
+        },LinearLayout.LayoutParams(0,dp(48),1f))
+        links.addView(diaryTap(if(cognitionHistoryExpanded)"收起历史" else "历史与问卷",
+            if(cognitionHistoryExpanded)"收起历史与问卷" else "展开复盘历史与 AI 问卷",14f){
+            cognitionHistoryExpanded=!cognitionHistoryExpanded;show(3)
+        },LinearLayout.LayoutParams(0,dp(48),1f))
+        if(cognitionHistoryExpanded){
+            actionCard(body,"月度复盘历史","查看已记录的月份和原始答案",colors.purple){openMonthlyReview()}
+            cognitionQuestionnaire()
         }
-        welfarePanel()
-        actionCard(body,"研究资料总览","有效记录 · 批量归类 · 删除与 MD 预览",colors.purple){
-            val catalog=WelfareSync(this,prefs,"").cachedCatalog()?.map{WelfareCatalog.Option(it.id,it.category,it.title,it.keyword?:it.title.take(3))}?:WelfareCatalog.options
-            ResearchOverview.open(this,prefs,catalog){ }
-        }
-        actionCard(body,"现实反馈 · 实验记录","从福利星球记录假设、投入和真实反馈；按时间查看",colors.green){
-            timelineKind="实验";timelineScope="全部日期";timelinePage=0;show(0)
-        }
+    }
+    private fun cognitionQuestionnaire(){
         val cached=runCatching{CognitionRun.parse(String(cognitionFile.readFully(),Charsets.UTF_8))}.getOrNull()
         val overview=LinearLayout(this).apply{
             orientation=LinearLayout.VERTICAL;setPadding(dp(12),dp(8),dp(12),dp(9))

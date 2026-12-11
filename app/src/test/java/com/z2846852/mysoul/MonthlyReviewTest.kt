@@ -48,4 +48,27 @@ class MonthlyReviewTest {
         MonthlyReview.validateComparison(r,c)
         assertThrows(IllegalArgumentException::class.java){MonthlyReview.validateComparison(r,JSONObject(c.toString()).put("next_questions",JSONArray()))}
     }
+    @Test fun followUpNeedsARecentMatchingCompleteReviewWithSourceEvidence(){
+        val month=YearMonth.of(2026,12)
+        val request=MonthlyReview.request(month)
+        val answers=JSONObject()
+        val differences=JSONObject()
+        MonthlyReview.ids(request).forEach{id->
+            answers.put(id,JSONObject().put("answer","未知").put("certainty","UNKNOWN").put("evidence",JSONArray()))
+            differences.put(id,"需要验证")
+        }
+        val state=MonthlyReview.state(request)
+        val independent=JSONObject().put("schema_version",1).put("month",month.toString()).put("answers",answers)
+        val comparison=JSONObject().put("schema_version",1).put("month",month.toString()).put("differences",differences)
+            .put("next_questions",JSONArray(listOf("追问"))).put("action","试一周").put("verification","保存练习记录")
+        state.put("independent",independent).put("comparison",comparison)
+        assertNull(MonthlyReview.followUp(month,state))
+        state.put("submitted",true)
+        assertNull(MonthlyReview.followUp(month,state))
+        answers.getJSONObject("F1").put("certainty","FACT").put("evidence",JSONArray(listOf("原始记录")))
+        assertEquals(MonthlyReview.FollowUp("试一周","保存练习记录"),MonthlyReview.followUp(month,state))
+        assertNull(MonthlyReview.followUp(month.minusMonths(1),state))
+        comparison.put("verification","")
+        assertNull(MonthlyReview.followUp(month,state))
+    }
 }
