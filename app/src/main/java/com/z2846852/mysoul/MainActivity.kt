@@ -237,6 +237,7 @@ class MainActivity:Activity() {
     private fun openFeatureTab(next:Int){
         ThinkFeature.forTabEntry(screen,next)?.let(featureUsage::record)
         show(next)
+        if(next==2&&diaryBook==null)diaryDiscover()
     }
     private var timelineScope="全部日期"
     private var timelineKind="全部"
@@ -866,7 +867,31 @@ class MainActivity:Activity() {
         prefs.edit().putString("diary_auto_day",day).apply()
         diarySync(includeJots=false)
     }
-    override fun onResume(){super.onResume();diaryDaily();featureUsage.onOpen(token)}
+    private var diaryDiscoveryAt:Long?=null
+    private fun diaryDiscover(){
+        if(token.isBlank()||diaryRunning||diaryFlush!=null)return
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(diaryDiscoveryAt?.let{now-it<60_000}==true)return
+        diaryDiscoveryAt=now
+        diaryRunning=true
+        val credential=token
+        diaryExecutor.execute{
+            val result=runCatching{DiaryRemote(applicationContext,credential).discoverBooks(diaryStore)}
+            runOnUiThread{
+                diaryRunning=false
+                result.onFailure{e->diaryStatus="检查新书失败："+(e.message?:e.javaClass.simpleName).replace(credential,"[PAT]").take(140)}
+                if(!isDestroyed&&!isFinishing&&screen==2&&diaryFlush==null){
+                    if(diaryBook?.let{diaryStore.read(it)==null}==true){diaryBook=null;diaryVolume=null;diaryQuery=""}
+                    show(2)
+                }
+            }
+        }
+    }
+    override fun onResume(){
+        super.onResume();diaryDaily()
+        if(screen==2&&diaryBook==null)diaryDiscover()
+        featureUsage.onOpen(token)
+    }
     override fun onPause(){diaryFlush?.invoke();super.onPause()}
     private fun diarySync(includeJots:Boolean=true,onlyJots:Boolean=false,refreshFinance:Boolean=false){
         if(diaryRunning||diaryFlush!=null)return
@@ -1070,8 +1095,9 @@ class MainActivity:Activity() {
         val d=AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("关闭",null).create()
         d.show();fill(p,d)
     }
-    private fun diaryChooseBook(title:String,exclude:String?=null,action:(DiaryStore.Book)->Unit){
-        val bs=diaryStore.books().filter{it.name!=exclude&&DiaryFormat.isStructured(it.draft)}
+    private fun diaryChooseBook(title:String,exclude:String?=null,contextOf:String?=exclude,action:(DiaryStore.Book)->Unit){
+        val bs=diaryStore.books().filter{it.name!=exclude&&DiaryFormat.isStructured(it.draft)&&
+            (contextOf==null||DiaryShelf.isContextBook(it.name)==DiaryShelf.isContextBook(contextOf))}
         if(bs.isEmpty()){toast("没有可用作品，请先同步");return}
         AlertDialog.Builder(this).setTitle(title).setItems(bs.map{it.name}.toTypedArray()){_,i->action(bs[i])}.show()
     }
@@ -1088,7 +1114,7 @@ class MainActivity:Activity() {
                 label(c,t.book+" · "+t.volume+" · "+t.title,16f)
                 label(c,if(t.wholeVolume)"整卷 · "+t.block.length+" 字符" else "章节 · "+t.block.length+" 字符",12f)
                 diaryActions(c,"查看内容" to {diaryDiff("回收站 · "+t.title,t.block)},"恢复" to {
-                    diaryChooseBook("恢复到哪本书"){b->
+                    diaryChooseBook("恢复到哪本书",contextOf=t.book){b->
                         fun restore(v:Int){
                             if(diaryRunning||diaryFlush!=null){toast("正在同步或编辑");return}
                             try{diaryStore.restoreTrash(t,b,v);d.dismiss();diaryBook=b.name;diaryVolume=null;show(2);toast("已恢复到本地，待上传")}
@@ -1219,7 +1245,7 @@ class MainActivity:Activity() {
         }.show()
     }
     private fun diaryHeatmap(parent:LinearLayout,entries:List<DiaryIndex.Entry>){
-        val daily=DiaryIndex.dailyByBook(entries)
+        val daily=DiaryIndex.dailyByBook(entries.filter{it.book in DiaryFormat.books})
         val today=java.time.LocalDate.now()
         val names=DiaryFormat.books
         val tones=listOf("#71a8e8","#72cda2","#dfaa72")
@@ -1261,7 +1287,7 @@ class MainActivity:Activity() {
             val options=JSONObject().put("start",first.toString()).put("end",last.toString())
                 .put("ranges",ranges).put("rangeIndex",range).put("unit","字符").put("allowEmpty",true)
                 .put("filterCategories",true).put("activeCategories",JSONArray(active.sorted()))
-                .put("help","颜色深浅＝当日正文字符数，第四格预留。点击图例筛选书籍，点击日期查看下方详情。")
+                .put("help","热力图显示原三本书，第四格预留。点击图例筛选，点击日期查看下方详情。")
             calendar.setCalendar("日记日历",categories,days,intArrayOf(99,499,1499),selectedDate?.toString(),focus,options)
             showDate()
         }
@@ -1278,7 +1304,7 @@ class MainActivity:Activity() {
         val today=java.time.LocalDate.now()
         diaryPanel("日记统计 · 记录日期"){p,_->
             label(p,"正文字符（不含空白）",18f)
-            for(name in DiaryFormat.books){
+            for(name in DiaryShelf.ordered(DiaryFormat.books+entries.map{it.book})){
                 val es=entries.filter{it.book==name}
                 label(p,name+" · "+es.count{it.section.chapter}+" 章 · "+es.sumOf{it.words}+" 字符",15f)
             }
@@ -1908,7 +1934,8 @@ class MainActivity:Activity() {
                         "Git 历史" to {diaryHistory()},
                         "回收站" to {diaryTrash()},
                         "字数 / 热力图" to {diaryStats()})
-                    if(books.size==DiaryFormat.books.size)actions.add("三本书统一排版" to {diaryFormatBooks(books)})
+                    val originalBooks=books.filter{it.name in DiaryFormat.books}
+                    if(originalBooks.size==DiaryFormat.books.size)actions.add("三本书统一排版" to {diaryFormatBooks(originalBooks)})
                     diaryMenu("日记工具",actions)
                 },LinearLayout.LayoutParams(dp(44),dp(44)))
             }
@@ -1922,8 +1949,9 @@ class MainActivity:Activity() {
             actionCard(body,"我的餐桌","想试 · 做过 · 口味偏好",colors.purple){
                 MealBoard(this,token,diaryExecutor).open()
             }
-            if(books.isNotEmpty())diaryHeatmap(body,DiaryIndex.entries(books.associate{it.name to it.draft}))
-            for(n in DiaryFormat.books){
+            if(books.isNotEmpty())diaryHeatmap(body,diaryEntries().filter{it.book in DiaryFormat.books})
+            val shelf=DiaryShelf.ordered(books.map{it.name})
+            for(n in shelf.ifEmpty{DiaryFormat.books}){
                 val b=books.firstOrNull{it.name==n}
                 val p=b?.let{DiaryFormat.parse(it.draft)}
                 val row=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;orientation=LinearLayout.HORIZONTAL;setPadding(dp(4),dp(8),0,dp(8));minimumHeight=dp(76)}

@@ -60,7 +60,7 @@ internal class DiaryStore(context:Context) {
         put(state,JSONObject().put("books",b).put("trash",t).put("jots",n))
         cached=s
     }
-    @Synchronized fun read(name:String):Book?{require(name in DiaryFormat.books);return load().books.firstOrNull{it.name==name}}
+    @Synchronized fun read(name:String):Book?{require(DiaryShelf.isBookName(name));return load().books.firstOrNull{it.name==name}}
     @Synchronized fun books()=load().books
     @Synchronized fun jots()=load().jots.sortedWith(compareByDescending<DiaryJot>{it.date}.thenByDescending{it.created})
     @Synchronized fun acceptRemoteJots(remote:List<DiaryJot>){
@@ -75,7 +75,7 @@ internal class DiaryStore(context:Context) {
     }
     @Synchronized fun trash()=load().trash.sortedByDescending{it.time}
     @Synchronized fun snapshots(name:String):List<Snapshot>{
-        require(name in DiaryFormat.books)
+        require(DiaryShelf.isBookName(name))
         return File(snapshots,name).listFiles().orEmpty().filter{it.name.endsWith(".json")}.sortedByDescending{it.name}.mapNotNull{f->
             runCatching{val j=readJson(AtomicFile(f));Snapshot(f.name,name,j.getLong("time"),j.getString("reason"),j.getString("draft"))}.getOrNull()
         }
@@ -124,11 +124,13 @@ internal class DiaryStore(context:Context) {
         save(s.copy(books=s.books.map{if(it.name==target.name)it.copy(draft=next)else it},trash=s.trash.filter{it.id!=item.id}))
     }
     @Synchronized fun accept(expected:Book?,next:Book){acceptTogether(listOf(expected to next))}
-    @Synchronized fun acceptTogether(changes:List<Pair<Book?,Book>>,syncedJots:Set<String> = emptySet()){
+    @Synchronized fun acceptTogether(changes:List<Pair<Book?,Book>>,syncedJots:Set<String> = emptySet(),removed:List<Book> = emptyList()){
         val s=load()
         check(changes.all{(old,next)->s.books.firstOrNull{it.name==next.name}==old}){"本地日记已变化，保留草稿，请重试"}
+        check(removed.all{old->!old.pending&&s.books.firstOrNull{it.name==old.name}==old}){"本地日记已变化，保留草稿，请重试"}
         changes.forEach{(old,next)->if(old!=null&&old.draft!=next.draft)checkpoint(old,"远端同步前")}
-        val names=changes.map{it.second.name}.toSet()
+        removed.forEach{checkpoint(it,"从书架移出前")}
+        val names=(changes.map{it.second.name}+removed.map{it.name}).toSet()
         save(s.copy(books=s.books.filter{it.name !in names}+changes.map{it.second},
             jots=s.jots.map{if(it.id in syncedJots)it.copy(synced=true)else it}))
     }
@@ -156,8 +158,8 @@ internal class DiaryRemote(context:Context,private val token:String) {
         return info.optString("default_branch").also{check(it.isNotBlank()){"日记仓库无默认分支"}}
     }
     private fun path(name:String):String{
-        require(name in DiaryFormat.books)
-        return "/contents/"+URLEncoder.encode(name+".txt","UTF-8")
+        require(DiaryShelf.isBookName(name))
+        return "/contents/"+URLEncoder.encode(name+".txt","UTF-8").replace("+","%20")
     }
     private fun enc(s:String)=URLEncoder.encode(s,"UTF-8")
     private fun sha(bytes:ByteArray):String{
@@ -243,6 +245,27 @@ internal class DiaryRemote(context:Context,private val token:String) {
         }finally{c.disconnect()}
     }
     private fun checkedSha(s:String):String=s.also{check(it.matches(Regex("[0-9a-f]{40}"))){"无效 Git SHA"}}
+    private fun rootTree(head:String)=checkedSha(jsonRequest("GET","/git/commits/"+head).getJSONObject("tree").getString("sha"))
+    private fun rootBooks(tree:String)=DiaryShelf.rootBooks(jsonRequest("GET","/git/trees/"+tree))
+    private fun downloadedBook(name:String,head:String,expectedSha:String)=remote(name,head).also{
+        check(it.sha==expectedSha){"《"+name+"》与根目录快照不一致，未写入本机"}
+    }
+
+    /** Automatic discovery is local-only: new books in, clean removed books off shelf, drafts untouched. */
+    fun discoverBooks(store:DiaryStore):Int {
+        val branch=checkPrivate()
+        val head=checkedSha(jsonRequest("GET","/git/ref/heads/"+enc(branch)).getJSONObject("object").getString("sha"))
+        val root=rootBooks(rootTree(head))
+        val local=store.books().associateBy{it.name}
+        val additions=DiaryShelf.ordered(root.keys-local.keys).map{name->
+            val incoming=downloadedBook(name,head,root.getValue(name))
+            null to DiaryStore.Book(name,incoming.sha,incoming.text,incoming.text)
+        }
+        val removed=local.values.filter{it.name !in root&&!it.pending}
+        if(additions.isNotEmpty()||removed.isNotEmpty())store.acceptTogether(additions,removed=removed)
+        return additions.size+removed.size
+    }
+
     private fun validateUpload(book:DiaryStore.Book):ByteArray{
         check(!book.draft.contains(token)&&!Regex("(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})").containsMatchIn(book.draft)){"检测到疑似 GitHub 凭据，已阻止上传"}
         check(DiaryFormat.isStructured(book.draft)){"旧格式草稿保留；请先解决结构迁移冲突"}
@@ -257,9 +280,14 @@ internal class DiaryRemote(context:Context,private val token:String) {
         val changes=mutableListOf<Pair<DiaryStore.Book?,DiaryStore.Book>>()
         val conflicts=mutableListOf<PullConflict>()
         var merged=0
-        for(name in DiaryFormat.books){
-            val local=store.read(name)
-            val incoming=remote(name,head)
+        val root=rootBooks(rootTree(head))
+        val current=store.books().associateBy{it.name}
+        val removed=current.values.filter{it.name !in root&&!it.pending}
+        for(name in DiaryShelf.ordered(root.keys)){
+            val local=current[name]
+            val id=root.getValue(name)
+            if(local?.sha==id)continue
+            val incoming=downloadedBook(name,head,id)
             when(diaryPullDecision(local,incoming.sha,incoming.text)){
                 DiaryPullDecision.DOWNLOAD->changes.add(local to DiaryStore.Book(name,incoming.sha,incoming.text,incoming.text))
                 DiaryPullDecision.CONFLICT->{
@@ -274,7 +302,7 @@ internal class DiaryRemote(context:Context,private val token:String) {
                 DiaryPullDecision.KEEP->Unit
             }
         }
-        if(changes.isNotEmpty())store.acceptTogether(changes)
+        if(changes.isNotEmpty()||removed.isNotEmpty())store.acceptTogether(changes,removed=removed)
         return PullOutcome(changes.size,merged,conflicts)
     }
     /** Apply reviewed hunks locally only, after re-checking the same upstream book. */
@@ -300,9 +328,17 @@ internal class DiaryRemote(context:Context,private val token:String) {
         val writes=mutableListOf<DiaryStore.Book>()
         var loaded=0;var recovered=0
         var financeText:String?=null
-        for(name in if(onlyJots)emptyList() else DiaryFormat.books){
-            val local=store.read(name)
-            val remote=remote(name,head)
+        val treeAtHead=if(onlyJots)null else rootTree(head)
+        val root=treeAtHead?.let(::rootBooks).orEmpty()
+        val current=if(onlyJots)emptyMap() else store.books().associateBy{it.name}
+        val removed=current.values.filter{it.name !in root&&!it.pending}
+        val missingDrafts=current.values.filter{it.name !in root&&it.pending}
+        check(missingDrafts.isEmpty()){missingDrafts.joinToString("、"){it.name}+" 已不在远端根目录，草稿保留；未自动重建"}
+        for(name in DiaryShelf.ordered(root.keys)){
+            val local=current[name]
+            val id=root.getValue(name)
+            // Unchanged books need no extra requests; finance can read their verified baseline.
+            val remote=if(local?.sha==id) RemoteBook(id,local.baseline) else downloadedBook(name,head,id)
             if(name=="杂记"&&(refreshFinance||local?.pending==true)){
                 financeText=if(local?.pending==true)local.draft else remote.text
             }
@@ -326,7 +362,7 @@ internal class DiaryRemote(context:Context,private val token:String) {
         val writeSummary=summary!=null&&remoteFile("/contents/"+enc(summaryPath),head,optional=true)?.text!=summary
         if(writes.isNotEmpty()||writeJots||writeSummary){
             val tree=JSONArray()
-            val parentTree=checkedSha(jsonRequest("GET","/git/commits/"+head).getJSONObject("tree").getString("sha"))
+            val parentTree=treeAtHead?:rootTree(head)
             for(book in writes){
                 val bytes=validateUpload(book)
                 val blob=checkedSha(jsonRequest("POST","/git/blobs",JSONObject().put("encoding","base64").put("content",Base64.encodeToString(bytes,Base64.NO_WRAP))).getString("sha"))
@@ -358,7 +394,7 @@ internal class DiaryRemote(context:Context,private val token:String) {
             val result=jsonRequest("PATCH",updateRef,JSONObject().put("sha",commit).put("force",false))
             check(result.getJSONObject("object").getString("sha")==commit){"Git 提交回执校验失败"}
         }
-        if(changes.isNotEmpty()||pendingJots.isNotEmpty())store.acceptTogether(changes,pendingJots.map{it.id}.toSet())
+        if(changes.isNotEmpty()||pendingJots.isNotEmpty()||removed.isNotEmpty())store.acceptTogether(changes,pendingJots.map{it.id}.toSet(),removed)
         if(includeJots)store.acceptRemoteJots(remoteJots)
         return Outcome(writes.size+recovered,loaded,emptyList(),pendingJots.size,writeSummary)
     }
@@ -376,11 +412,11 @@ internal class DiaryRemote(context:Context,private val token:String) {
             for(i in 0 until files.length()){
                 val f=files.getJSONObject(i)
                 val name=f.optString("filename")
-                if(name !in DiaryFormat.books.map{it+".txt"})continue
+                if(DiaryShelf.nameFromPath(name)==null)continue
                 append(name+"  +"+f.optInt("additions")+" / -"+f.optInt("deletions")+"\n")
                 append(f.optString("patch").ifBlank{"GitHub 未提供完整补丁，请打开原提交"})
                 append("\n\n")
             }
-        }.ifBlank{"此提交没有三本日记的文件差异"}
+        }.ifBlank{"此提交没有日记书籍的文件差异"}
     }
 }

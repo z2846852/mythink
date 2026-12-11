@@ -31,7 +31,7 @@ internal object DiaryIndex {
         val words get()=DiaryFormat.wordCount(body)
         val title get()=section.title.ifBlank{"无标题"}
     }
-    fun entries(books:Map<String,String>):List<Entry> = books.flatMap{(book,text)->
+    fun entries(books:Map<String,String>):List<Entry> = books.filterKeys{!DiaryShelf.isContextBook(it)}.flatMap{(book,text)->
         val p=DiaryFormat.parse(text)
         p.sections.filter{it.chapter||DiaryFormat.displayBody(text,it).isNotBlank()}.map{s->
             Entry(book,p.volumes.firstOrNull{it.id==s.volume}?.title.orEmpty(),s,DiaryFormat.displayBody(text,s))
