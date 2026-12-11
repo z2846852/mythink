@@ -1750,7 +1750,7 @@ class MainActivity:Activity() {
             d.dismiss()
             if(editing!=null)diaryApply(book,{DiaryFormat.renameChapter(it,editing,dt,name)})
             else diaryApply(book,{DiaryFormat.insertChapter(it,volume,after,name,dt)}){next->
-                diaryVolume=volume;diaryQuery=""
+                diaryBook=next.name;diaryVolume=volume;diaryQuery=""
                 val chapters=DiaryFormat.parse(next.draft).sections.filter{it.volume==volume&&it.chapter}
                 val old=DiaryFormat.parse(book.draft).sections.filter{it.volume==volume&&it.chapter}
                 val index=if(after==null)old.size else old.count{it.start<=after.start}
@@ -1881,13 +1881,19 @@ class MainActivity:Activity() {
         val book=books.firstOrNull{it.name==diaryBook}
         if(book==null){
             diaryToolbar(chrome){row->
-                val status=diaryTap(if(jotPending>0&&!diaryRunning)"${jotPending}条待传" else diarySyncCaption(pending),"同步详情",12f,if(pending>0||jotPending>0)colors.amber else colors.muted){
-                    diaryDiff("同步详情",diaryStatus.ifBlank{diarySyncCaption(pending)})
-                }.apply{gravity=Gravity.CENTER_VERTICAL or Gravity.START}
-                row.addView(status,LinearLayout.LayoutParams(0,dp(44),1f))
+                row.addView(View(this),LinearLayout.LayoutParams(0,dp(44),1f))
                 row.addView(diaryTap("Diff","查看全部待上传差异",14f,if(pending>0||jotPending>0)colors.amber else colors.muted){diaryPendingDiff()},LinearLayout.LayoutParams(dp(48),dp(44)))
-                row.addView(diaryTap("同步",syncDescription,14f,syncTint){diarySync()},LinearLayout.LayoutParams(dp(52),dp(44)))
-                row.addView(diaryTap("下拉","从 Git 拉取日记，不上传草稿",14f){diaryPull()},LinearLayout.LayoutParams(dp(46),dp(44)))
+                if(diaryRunning){
+                    val holder=FrameLayout(this).apply{contentDescription="日记同步进行中"}
+                    val spinner=ProgressBar(this,null,android.R.attr.progressBarStyleSmall).apply{
+                        isIndeterminate=true;indeterminateTintList=android.content.res.ColorStateList.valueOf(colors.blue)
+                    }
+                    holder.addView(spinner,FrameLayout.LayoutParams(dp(22),dp(22),Gravity.CENTER))
+                    row.addView(holder,LinearLayout.LayoutParams(dp(52),dp(44)))
+                }else row.addView(diaryTap("同步",syncDescription,14f,syncTint){diarySync()},LinearLayout.LayoutParams(dp(52),dp(44)))
+                row.addView(diaryTap("下拉","从 Git 拉取日记，不上传草稿",14f,if(diaryRunning)colors.muted else colors.blue){diaryPull()}.apply{
+                    isEnabled=!diaryRunning;isClickable=!diaryRunning
+                },LinearLayout.LayoutParams(dp(46),dp(44)))
                 row.addView(diaryTap("搜索","全局搜索",14f){diaryGlobalSearch()},LinearLayout.LayoutParams(dp(46),dp(44)))
                 val jotUnfiled=runCatching{diaryStore.jots().count{!it.filed}}.getOrNull()
                 row.addView(diaryTap("碎碎念"+(jotUnfiled?.takeIf{it>0}?.let{" "+it}?:""),"碎碎念，未分类 "+(jotUnfiled?.toString()?:"未知"),12f,colors.purple){
@@ -1907,9 +1913,11 @@ class MainActivity:Activity() {
                 },LinearLayout.LayoutParams(dp(44),dp(44)))
             }
             diaryLine(chrome)
-            if(diaryStatus.isNotBlank())diaryText(diaryStatus,12f,colors.muted).apply{
+            val pendingCaption=listOfNotNull(pending.takeIf{it>0}?.let{"${it} 本待上传"},jotPending.takeIf{it>0}?.let{"${it} 条碎碎念待传"}).joinToString(" · ")
+            val statusCaption=if(diaryRunning)diaryStatus.ifBlank{"正在同步日记…"} else listOf(pendingCaption,diaryStatus).filter{it.isNotBlank()}.joinToString(" · ").ifBlank{diarySyncCaption(pending)}
+            diaryText(statusCaption,12f,if(!diaryRunning&&pendingCaption.isNotBlank())colors.amber else colors.muted).apply{
                 maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(4),0,dp(4))
-                setOnClickListener{diaryDiff("同步详情",diaryStatus)};body.addView(this)
+                setOnClickListener{diaryDiff("同步详情",statusCaption)};body.addView(this)
             }
             actionCard(body,"我的餐桌","想试 · 做过 · 口味偏好",colors.purple){
                 MealBoard(this,token,diaryExecutor).open()
@@ -1927,8 +1935,16 @@ class MainActivity:Activity() {
                 row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
                 info.isClickable=true;info.isFocusable=true;info.contentDescription=n+" 作品管理"
                 info.setOnClickListener{if(b!=null){diaryBook=n;diaryVolume=null;diaryQuery="";show(2)}else toast("请先同步")}
-                row.addView(diaryTap("续写","继续编辑 "+n){if(b!=null&&!diaryRunning)diaryContinue(b)else toast("请先同步")},LinearLayout.LayoutParams(dp(58),dp(48)))
-                row.addView(diaryTap("›","打开 "+n,24f){info.performClick()},LinearLayout.LayoutParams(dp(40),dp(48)))
+                val canWrite=b!=null&&!diaryRunning
+                val latestVolume=p?.volumes?.lastOrNull()
+                row.addView(diaryTap("续写","继续编辑 "+n,14f,if(canWrite)colors.blue else colors.muted){if(b!=null)diaryContinue(b)}.apply{
+                    isEnabled=canWrite;isClickable=canWrite
+                },LinearLayout.LayoutParams(dp(48),dp(48)))
+                val canAdd=canWrite&&b!=null&&DiaryFormat.isStructured(b.draft)&&latestVolume!=null
+                row.addView(diaryTap("新增一章","在 "+n+" 的最后一卷新增章节",14f,if(canAdd)colors.blue else colors.muted){
+                    if(b!=null&&latestVolume!=null&&!diaryRunning)diaryEntryDialog(b,latestVolume.id,null)
+                }.apply{isEnabled=canAdd;isClickable=canAdd},LinearLayout.LayoutParams(dp(80),dp(48)))
+                row.addView(diaryTap("›","打开 "+n,24f){info.performClick()},LinearLayout.LayoutParams(dp(32),dp(48)))
                 body.addView(row);diaryLine(body)
             }
             return
@@ -1945,12 +1961,9 @@ class MainActivity:Activity() {
         val title=diaryText("目录",17f,colors.text,true).apply{gravity=Gravity.CENTER_VERTICAL}
         diaryToolbar(chrome){row->
             row.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
-            row.addView(diaryTap("Diff","查看全部待上传差异",13f,if(pending>0)colors.amber else colors.muted){diaryPendingDiff()},LinearLayout.LayoutParams(dp(44),dp(48)))
-            row.addView(diaryTap("同步",syncDescription,13f,syncTint){diarySync()},LinearLayout.LayoutParams(dp(44),dp(48)))
-            row.addView(diaryTap("下拉","从 Git 拉取日记，不上传草稿",13f){diaryPull()},LinearLayout.LayoutParams(dp(44),dp(48)))
-            if(structured)row.addView(diaryTap("＋","新建章节（当前分卷）",25f){
-                if(!diaryRunning)diaryEntryDialog(book,volume.id,null)else toast("同步中")
-            },LinearLayout.LayoutParams(dp(48),dp(48)))
+            if(structured)row.addView(diaryTap("新增一章","新建章节（当前分卷）",14f,if(diaryRunning)colors.muted else colors.blue){
+                if(!diaryRunning)diaryEntryDialog(book,volume.id,null)
+            }.apply{isEnabled=!diaryRunning;isClickable=!diaryRunning},LinearLayout.LayoutParams(dp(80),dp(48)))
             row.addView(diaryTap("⌕","搜索本书",25f){diarySearchBook()},LinearLayout.LayoutParams(dp(48),dp(48)))
             row.addView(diaryTap("⋯","作品更多操作",24f){
                 val actions=mutableListOf<Pair<String,()->Unit>>(
@@ -1961,7 +1974,6 @@ class MainActivity:Activity() {
                     "本地历史" to {diarySnapshotList(book)},
                     "本地 Diff" to {diaryDiff(book.name+" · 未上传差异",DiaryFormat.diff(book.baseline,book.draft))},
                     "Git 历史" to {diaryHistory()},
-                    "上传 / 拉取" to {diarySync()},
                     "回收站" to {diaryTrash()})
                 if(structured){
                     actions.add("全本排版" to {diaryFormatBooks(listOf(book))})
@@ -1990,7 +2002,7 @@ class MainActivity:Activity() {
             headings.forEach{(key,view)->view.setTextColor(if(key.id==v.id)colors.blue else colors.text)}
         }
         diaryToolbar(chrome){row->
-            val summary=if(searching)"搜索："+diaryQuery else p.volumes.size.toString()+" 卷 · "+p.sections.count{it.chapter}+" 章"
+            val summary=if(searching)"搜索："+diaryQuery else p.volumes.size.toString()+" 卷 · "+p.sections.count{it.chapter}+" 章"+(if(book.pending)" · 待上传" else "")
             row.addView(diaryText(summary,12f,colors.muted).apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
             row.addView(diaryTap(if(searching)"清除" else "续写","继续编辑或清除搜索",13f){
                 if(searching){diaryQuery="";show(2)}else diaryContinue(book)
