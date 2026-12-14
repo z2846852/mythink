@@ -38,7 +38,7 @@ Pinned top/bottom labels override that order. The label table and usage stay
 on the device. The shared model cache preserves labels across updates and only
 re-runs the model when identity/version changes or the prior read failed.
 
-## Read-only Windows album
+## Windows album (read-only media)
 
 Gallery opens **手机相册** as before. Tap **电脑相册** on the same Wi-Fi
 as the Windows viewer. No URL or local media permission is needed to browse
@@ -98,3 +98,26 @@ stage, returned count, total and index state, never a picture ID or cursor.
 Handset check: confirm the unpaired and offline states, reject a pairing,
 pair again, scroll past 60 thumbnails, back out to the unchanged phone grid,
 reopen without pairing, then revoke on Windows and refresh. Use test images.
+
+## Reviewing labels on a paired Windows album
+
+**电脑相册 → 照片复核** is separate from photo browsing. It uses the existing
+pinned Wi-Fi session and a second Windows-side scope check. It never asks
+for a file path or original. A desktop without this endpoint can still
+serve the ordinary album. The last tab is remembered, not review content.
+
+- **待确认** includes items with and without AI suggestions. The three class
+  filters use human decisions only. Matching duplicate numbers share one
+  decision. **采用草稿** copies suggestions only into the current edit;
+  choose one coarse group, any number of fine labels, then press **确认**.
+- The app reads the current queue/detail on return and refreshes it every
+  15 seconds while open. Review thumbnails and edits live in memory only.
+  The review window is secure to keep previews out of recent-task snapshots.
+- Only explicit confirmation sends a revision, group and label keys to the
+  paired computer. A write with an uncertain response is read back, not
+  silently resubmitted. A newer decision blocks overwrite and leaves local
+  choices visible. Returning to the list asks before abandoning changes.
+- Handset check with synthetic images: pair, browse, open review, inspect and
+  accept or change a draft; confirm one, check progress and Windows result.
+  Edit another on Windows before submitting on the phone; verify conflict
+  protection. Revoke access, resume, and test the ordinary photo fallback.

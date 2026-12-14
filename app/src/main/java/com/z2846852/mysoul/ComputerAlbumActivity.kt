@@ -36,7 +36,7 @@ import java.util.concurrent.Future
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-/** A separate read-only surface: no local MediaStore, meal, journal or upload actions. */
+/** Read-only photos. Only explicit review decisions can be sent to the paired PC. */
 class ComputerAlbumActivity : Activity() {
     private companion object { const val SCAN_ADDRESS = 4310 }
     private var scanning = false
@@ -66,6 +66,9 @@ class ComputerAlbumActivity : Activity() {
     private var manual: AlbumAddress? = null
     private var report: AlertDialog? = null
     private var indexPoll: Runnable? = null
+    private lateinit var shell: LinearLayout
+    private lateinit var gallery: LinearLayout
+    private var review: AlbumReviewPanel? = null
 
     private fun dp(value: Int) = (resources.displayMetrics.density * value).toInt()
     private fun chip(label: String, onTap: () -> Unit) = Button(this).apply {
@@ -86,7 +89,7 @@ class ComputerAlbumActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         scanning = savedInstanceState?.getBoolean("scanning") == true
-        val root = LinearLayout(this).apply {
+        shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(SoulColors.bg)
             setOnApplyWindowInsetsListener { v, insets ->
@@ -101,6 +104,9 @@ class ComputerAlbumActivity : Activity() {
                 insets
             }
         }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        gallery = root
+        shell.addView(root, LinearLayout.LayoutParams(-1, -1))
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         bar.addView(chip("‹ 相册") { finish() }.apply { contentDescription = "返回手机相册" },
             LinearLayout.LayoutParams(dp(66), dp(46)))
@@ -119,6 +125,18 @@ class ComputerAlbumActivity : Activity() {
             marginStart = dp(4)
         })
         root.addView(bar)
+        val modes = LinearLayout(this)
+        modes.addView(chip("浏览照片") { grid.smoothScrollToPosition(0) }.apply {
+            setTextColor(SoulColors.green)
+            isSelected = true
+        }, LinearLayout.LayoutParams(0, dp(46), 1f))
+        modes.addView(chip("照片复核") {
+            val current = client
+            val token = pair
+            if (current != null && token != null) openReview(current, token)
+            else Toast.makeText(this, "请先连接电脑并完成配对。", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(4) })
+        root.addView(modes)
         val tools = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         hostInput = EditText(this).apply {
             hint = "可粘贴电脑地址"
@@ -180,13 +198,53 @@ class ComputerAlbumActivity : Activity() {
             }
         }
         root.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(root)
-        root.requestApplyInsets()
+        setContentView(shell)
+        shell.requestApplyInsets()
     }
 
     override fun onStart() {
         super.onStart()
-        if (!scanning) startSearch()
+        if (!scanning && review == null) startSearch()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        review?.resumeReview()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        review?.goBack() ?: super.onBackPressed()
+    }
+
+    private fun openReview(current: AlbumClient, credential: AlbumPair) {
+        if (review != null) return
+        reset()
+        report?.dismiss()
+        preferences.edit().putBoolean("review", true).apply()
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        gallery.visibility = View.GONE
+        val panel = AlbumReviewPanel(this, current, credential, control, images, ::decode) { expired ->
+            review?.pauseReview()
+            shell.removeView(review)
+            review = null
+            gallery.visibility = View.VISIBLE
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            preferences.edit().remove("review").apply()
+            if (expired) {
+                preferences.edit().remove("pair").remove("review").apply()
+                Toast.makeText(this, "配对已失效，请重新连接。", Toast.LENGTH_LONG).show()
+            }
+            startSearch()
+        }
+        review = panel
+        shell.addView(panel, LinearLayout.LayoutParams(-1, -1))
+        panel.resumeReview()
+    }
+
+    private fun connected(current: AlbumClient, credential: AlbumPair) {
+        if (preferences.getBoolean("review", false)) openReview(current, credential)
+        else loadPage(null)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -235,7 +293,7 @@ class ComputerAlbumActivity : Activity() {
     }
 
     override fun onStop() {
-        reset()
+        review?.pauseReview() ?: reset()
         report?.dismiss()
         super.onStop()
     }
@@ -272,7 +330,7 @@ class ComputerAlbumActivity : Activity() {
                 else "清除手机上的电脑地址和连接凭据。下次连接需要在电脑上重新允许。")
             .setNegativeButton("取消", null)
             .setPositiveButton(label) { _, _ ->
-                preferences.edit().remove("pair").remove("endpoint").apply()
+                preferences.edit().remove("pair").remove("review").remove("endpoint").apply()
                 hostInput.error = null
                 hostInput.text.clear()
                 startSearch()
@@ -395,7 +453,7 @@ class ComputerAlbumActivity : Activity() {
             client = found
             if (saved != null) {
                 remember(found.endpoint)
-                loadPage(null)
+                if (diagnose) loadPage(null) else connected(found, saved)
             } else {
                 trace.add("配对：等待手动点击「开始配对」，未发送配对请求")
                 status("已找到 " + found.endpoint + "，首次配对需在电脑上确认。", "开始配对") { requestPair(found) }
@@ -417,7 +475,7 @@ class ComputerAlbumActivity : Activity() {
             pair = token
             trace.add("已配对：手机已收到并保存电脑授权")
             if (!hostInput.hasFocus()) hostInput.setText(found.endpoint.toString())
-            loadPage(null)
+            connected(found, token)
         }, ::showError)
     }
 
@@ -430,7 +488,7 @@ class ComputerAlbumActivity : Activity() {
         retryNeeded = true
         if (expired) {
             reset()
-            preferences.edit().remove("pair").apply()
+            preferences.edit().remove("pair").remove("review").apply()
             status(message, "重新连接") { startSearch(manual) }
         } else status(message, "重试") { startSearch(manual) }
     }
@@ -542,12 +600,12 @@ class ComputerAlbumActivity : Activity() {
         }
     }
 
-    private fun decode(bytes: ByteArray): Bitmap {
+    private fun decode(bytes: ByteArray, maxEdge: Int = 600): Bitmap {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         require(options.outWidth in 1..2048 && options.outHeight in 1..2048)
         options.inJustDecodeBounds = false
-        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize.coerceAtLeast(1) > 600) {
+        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize.coerceAtLeast(1) > maxEdge) {
             options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
         }
         return checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options))

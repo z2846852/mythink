@@ -190,7 +190,7 @@ internal class AlbumClient private constructor(
             connection.useCaches = false
             connection.connectTimeout = 3500
             connection.readTimeout = when {
-                post != null -> 55000
+                path == "/v1/pair" -> 55000
                 path == "/v1/info" -> 3500
                 else -> 12000
             }
@@ -239,6 +239,21 @@ internal class AlbumClient private constructor(
         val suffix = cursor?.let { "&cursor=" + URLEncoder.encode(it, "UTF-8") }.orEmpty()
         val path = "/v1/photos?limit=" + AlbumPage.LIMIT + suffix
         return AlbumPage.parse(request(path, pair).toString(Charsets.UTF_8), cursor)
+    }
+
+    fun reviewPage(pair: AlbumPair, filter: ReviewFilter, cursor: String?): ReviewPage =
+        ReviewPage.parse(request(filter.path(cursor), pair).toString(Charsets.UTF_8), cursor, filter)
+
+    fun reviewDetail(pair: AlbumPair, id: String, names: Map<String, String>): ReviewItem {
+        val body = request(ReviewItem.path(id), pair).toString(Charsets.UTF_8)
+        return ReviewItem.parse(JSONObject(body), names, id)
+    }
+
+    fun reviewThumb(pair: AlbumPair, id: String) = request(ReviewItem.path(id, true), pair, thumb = true)
+
+    fun confirmReview(pair: AlbumPair, id: String, names: Map<String, String>, payload: ByteArray): ReviewItem {
+        val body = request(ReviewItem.path(id), pair, post = payload).toString(Charsets.UTF_8)
+        return ReviewItem.parse(JSONObject(body), names, id)
     }
 
     fun thumbnail(pair: AlbumPair, id: String): ByteArray {
