@@ -36,7 +36,11 @@ internal data class AlbumHost(val id: String, val ip: Inet4Address, val port: In
         }.getOrNull()
 
         fun sameLan(local: Inet4Address, length: Int, peer: Inet4Address): Boolean {
-            if (!peer.isSiteLocalAddress || peer == local || length !in 1..30) return false
+            if (!local.isSiteLocalAddress || !peer.isSiteLocalAddress || peer == local || length !in 1..30) return false
+            val suffix = (length until 32).map { bit ->
+                peer.address[bit / 8].toInt() and (128 shr (bit % 8)) != 0
+            }
+            if (suffix.all { it } || suffix.none { it }) return false
             return (0 until length).all { bit ->
                 val mask = 128 shr (bit % 8)
                 (local.address[bit / 8].toInt() xor peer.address[bit / 8].toInt()) and mask == 0
@@ -95,11 +99,28 @@ internal class AlbumPinError : CertificateException()
  * and a fresh client nonce. An existing credential must never be sent before pinning,
  * even if another computer advertises the same service ID.
  */
-internal class AlbumClient(
-    val host: AlbumHost,
+internal class AlbumClient private constructor(
+    val endpoint: AlbumAddress,
+    private val serverId: String?,
     private val connect: (URL) -> HttpsURLConnection,
-    private val expectedPin: String?
+    private val expectedPin: String?,
+    private val log: AlbumDiagnostics?
 ) {
+    constructor(host: AlbumHost, connect: (URL) -> HttpsURLConnection, expectedPin: String?) :
+        this(AlbumAddress(host.ip, host.port), host.id, connect, expectedPin, null)
+
+    companion object {
+        /** A manually entered address supplies no identity. /info must prove that its id
+         * is derived from the same certificate before we can even offer pairing. */
+        fun open(address: AlbumAddress, advertisedId: String?, previous: AlbumPair?,
+                 connect: (URL) -> HttpsURLConnection, log: AlbumDiagnostics): AlbumClient {
+            if (advertisedId != null && previous != null && advertisedId != previous.id) throw AlbumPinError()
+            val probe = AlbumClient(address, previous?.id ?: advertisedId, connect, previous?.pin, log)
+            val pin = log.step("HTTPS /v1/info") { probe.info() }
+            return AlbumClient(address, pin.take(32), connect, pin, null)
+        }
+    }
+
     @Volatile private var observed: String? = null
     private val socketFactory = SSLContext.getInstance("TLS").apply {
         init(null, arrayOf(object : X509TrustManager {
@@ -111,9 +132,14 @@ internal class AlbumClient(
                 val leaf = chain.firstOrNull() ?: throw CertificateException()
                 leaf.checkValidity()
                 val pin = AlbumPair.sha(leaf.encoded)
-                if (!pin.startsWith(host.id) || (expectedPin != null && pin != expectedPin)) throw AlbumPinError()
+                if ((serverId != null && pin.take(32) != serverId) || (expectedPin != null && pin != expectedPin)) {
+                    log?.add("TLS：电脑证书指纹不符")
+                    throw AlbumPinError()
+                }
                 if (expectedPin == null) leaf.verify(leaf.publicKey)
                 observed = pin
+                log?.add("TLS：SHA-256 " + pin.take(12) +
+                    if (expectedPin == null) "…（新证书，待核对）" else "…（已匹配）")
             }
         }), null)
     }.socketFactory
@@ -122,8 +148,8 @@ internal class AlbumClient(
         path: String, pair: AlbumPair? = null, post: ByteArray? = null, thumb: Boolean = false
     ): ByteArray {
         require(expectedPin != null || (path == "/v1/info" && pair == null && post == null))
-        require(pair == null || (pair.id == host.id && pair.pin == expectedPin))
-        val connection = connect(URL("https://" + host.ip.hostAddress + ":" + host.port + path))
+        require(pair == null || (pair.id == serverId && pair.pin == expectedPin))
+        val connection = connect(URL("https://$endpoint$path"))
         try {
             connection.sslSocketFactory = socketFactory
             connection.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
@@ -161,9 +187,14 @@ internal class AlbumClient(
     }
 
     fun info(): String {
-        val info = JSONObject(request("/v1/info").toString(Charsets.UTF_8))
-        require(info.getInt("v") == 1 && info.getString("id") == host.id)
-        return expectedPin ?: checkNotNull(observed)
+        val body = request("/v1/info")
+        val pin = expectedPin ?: checkNotNull(observed)
+        val valid = runCatching {
+            val info = JSONObject(body.toString(Charsets.UTF_8))
+            info.getInt("v") == 1 && info.getString("id") == pin.take(32)
+        }.getOrDefault(false)
+        if (!valid) throw AlbumProtocolError()
+        return pin
     }
 
     fun code(nonce: String): String = AlbumPair.checkCode(checkNotNull(expectedPin), nonce)
@@ -172,7 +203,7 @@ internal class AlbumClient(
         val pin = checkNotNull(expectedPin)
         val body = JSONObject().put("name", "My Think").put("nonce", nonce).toString().toByteArray()
         val json = JSONObject(request("/v1/pair", post = body).toString(Charsets.UTF_8))
-        return AlbumPair(host.id, pin, json.getString("token"))
+        return AlbumPair(checkNotNull(serverId), pin, json.getString("token"))
     }
 
     fun page(pair: AlbumPair, cursor: String?): AlbumPage {

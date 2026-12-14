@@ -44,7 +44,18 @@ Gallery opens **手机相册** as before. Tap **电脑相册** on the same Wi-Fi
 as the Windows viewer. No URL or local media permission is needed to browse
 the PC. For the first connection tap **开始配对**; only approve on Windows
 if the two eight-character codes match. Windows chooses the shared folder.
-The next visit rediscovers the same computer without entering its address.
+The next visit first checks the last paired private address over Wi-Fi. If the
+PC has moved, discovery can locate it again; the certificate must still match.
+
+If discovery fails, paste the PC's private IPv4:port or HTTPS origin into the
+address field and tap **直连**. Only an on-link, non-broadcast address is eligible.
+**一键诊断** checks the visible Wi-Fi/VPN state, mDNS and UDP separately, then
+the entered, remembered or discovered target. The reachability hint is not a
+definitive ICMP ping; TCP and pinned HTTPS checks still run. A new connection
+waits for **开始配对**; a saved pairing can verify access to the album.
+**日志 → 复制日志** copies this attempt, including private network addresses
+and a certificate fingerprint prefix, not credentials, codes or photo paths.
+No IP ranges are scanned and the app does not change VPN settings.
 
 - Discovery runs only in the PC view, using Android NSD and a subnet
   broadcast on private Wi-Fi. The Android app targets API 35. Revisit

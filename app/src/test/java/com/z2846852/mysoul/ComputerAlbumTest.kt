@@ -71,4 +71,52 @@ class ComputerAlbumTest {
         assertThrows(IllegalArgumentException::class.java) { AlbumPage.parse(first.replace("xyz-01","../full"),null) }
         assertThrows(IllegalArgumentException::class.java) { AlbumPage.parse("""{"items":[],"next":"x","total":1}""",null) }
     }
+
+    @Test fun strictPrivateEndpointAcceptsOnlyOriginOrInfoAndRejectsHostConfusion() {
+        val host = AlbumAddress(address("192.168.8.22"), 44321)
+        listOf("192.168.8.22", "192.168.8.22:44321", "https://192.168.8.22:44321",
+            " https://192.168.8.22:44321/v1/info ", "HTTPS://192.168.8.22:44321/").forEach {
+            assertEquals(host, AlbumAddress.parse(it))
+        }
+        listOf("", "127.0.0.1", "169.254.1.8", "192.168.1.000", "10.0.0.256", "192.168.256.42",
+            "172.32.1.10", "127.1", "1.1.1.1:44321", "localhost", "10.0.0.1:0",
+            "10.0.0.1:99999", "10.0.0.1:-1", "https://10.0.0.1@gallery", "https://guest@10.0.0.1",
+            "http://192.168.3.2", "10.0.0.1/v1/pair", "10.0.0.1?token=secret", "10.0.0.1#info",
+            "10.0.0.1\nHost:x", "https://10.0.0.1/%2e%2e", "172.16.1.1.example.com").forEach {
+            assertNull(it, AlbumAddress.parse(it))
+        }
+        val local = address("192.168.2.135")
+        assertFalse(AlbumHost.sameLan(local, 25, address("192.168.2.128")))
+        assertFalse(AlbumHost.sameLan(local, 25, address("192.168.2.255")))
+    }
+
+    @Test fun diagnosticsClassifyAndNeverIncludeExternalErrorBodies() {
+        val log = AlbumDiagnostics()
+        val raw = "Bearer $secret /private/test.jpg hello 4321ABCD"
+        val items = listOf(
+            AlbumHttpError(401) to "401", AlbumHttpError(403) to "403", AlbumHttpError(408) to "408",
+            java.net.ConnectException("ECONNREFUSED $raw") to "拒绝",
+            java.net.SocketTimeoutException(raw) to "超时",
+            java.net.NoRouteToHostException(raw) to "路由",
+            javax.net.ssl.SSLHandshakeException(raw) to "握手",
+            javax.net.ssl.SSLHandshakeException(raw).apply { initCause(AlbumPinError()) } to "指纹",
+            java.io.IOException(raw) to "异常", AlbumNoWifi() to "Wi-Fi", AlbumOffLink() to "子网"
+        )
+        items.forEach { (e, expected) ->
+            assertTrue(AlbumDiagnostics.reason(e).contains(expected))
+            assertSame(e, runCatching { log.step<Unit>("TCP") { throw e } }.exceptionOrNull())
+        }
+        assertTrue(log.report().contains("ms"))
+        listOf(secret, "Bearer", "/private/", "4321ABCD").forEach { assertFalse(log.report().contains(it)) }
+        repeat(100) { log.add("测试") }
+        assertEquals(60, log.report().lines().size)
+    }
+
+    @Test fun rejectConflictingDiscoveryIdentityBeforeSocket() {
+        val endpoint = AlbumAddress(address("192.168.2.8"), 44321)
+        val prior = AlbumPair("a".repeat(32), pin, secret)
+        assertThrows(AlbumPinError::class.java) {
+            AlbumClient.open(endpoint, id, prior, { error("unexpected socket") }, AlbumDiagnostics())
+        }
+    }
 }

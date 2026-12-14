@@ -6,120 +6,224 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import android.os.SystemClock
-import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.HttpsURLConnection
 
-internal class AlbumNoWifi : IOException()
-internal class AlbumNotFound : IOException()
-
-/** Only the current Wi-Fi link. Do not let a VPN, cellular route or proxy carry album credentials. */
+/** No cellular or proxy fallback. Diagnose only this Wi-Fi and the selected album, never scan. */
 @Suppress("DEPRECATION")
-internal class AlbumDiscovery(context: Context) {
+internal class AlbumDiscovery(context: Context, private val log: AlbumDiagnostics) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val nsd = context.getSystemService(NsdManager::class.java)
 
-    private fun wifi(): Network = connectivity?.allNetworks?.firstOrNull { network ->
-        val caps = connectivity.getNetworkCapabilities(network)
-        caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-    } ?: throw AlbumNoWifi()
+    private data class Link(val network: Network, val ip: Inet4Address, val bits: Int, val device: String?) {
+        fun accepts(address: AlbumAddress) = AlbumHost.sameLan(ip, bits, address.ip)
+    }
 
-    /** mDNS and a directed UDP broadcast race. Neither reply is trusted as a credential. */
-    fun find(previous: AlbumPair?): AlbumClient {
-        val network = wifi()
-        val link = connectivity?.getLinkProperties(network)?.linkAddresses?.firstOrNull {
-            it.address is Inet4Address && it.address.isSiteLocalAddress && it.prefixLength in 1..30
-        } ?: throw AlbumNoWifi()
-        val ip = link.address as Inet4Address
-        val bits = link.prefixLength
-        val broadcast = InetAddress.getByAddress(ip.address.also { bytes ->
-            for (bit in bits until 32) {
+    private fun wifi(target: AlbumAddress?): Link {
+        val cm = connectivity ?: throw AlbumNoWifi()
+        val active = cm.activeNetwork
+        val caps = active?.let(cm::getNetworkCapabilities)
+        val default = when {
+            caps == null -> "不可见"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动数据"
+            else -> "其他"
+        }
+        val networks = cm.allNetworks.associateWith(cm::getNetworkCapabilities)
+        val vpn = networks.values.any { it?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+        log.add("Android "+Build.VERSION.SDK_INT+" · 默认网络 "+default+" · VPN "+if (vpn) "可见" else "未见")
+        val links = networks.keys.sortedBy { it != active }.flatMap { network ->
+            val c = networks[network] ?: return@flatMap emptyList()
+            if (!c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                !c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return@flatMap emptyList()
+            val props = cm.getLinkProperties(network) ?: return@flatMap emptyList()
+            props.linkAddresses.mapNotNull {
+                val ip = it.address as? Inet4Address ?: return@mapNotNull null
+                if (!ip.isSiteLocalAddress || it.prefixLength !in 1..30) return@mapNotNull null
+                log.add("Wi-Fi：" + ip.hostAddress + "/" + it.prefixLength)
+                Link(network, ip, it.prefixLength, props.interfaceName)
+            }
+        }
+        if (links.isEmpty()) throw AlbumNoWifi()
+        return links.firstOrNull { target == null || it.accepts(target) } ?: links.first()
+    }
+
+    fun find(previous: AlbumPair?, target: AlbumAddress?, diagnose: Boolean): AlbumClient {
+        log.add(if (previous == null) "配对：无保存凭据，不会自动申请" else "配对：已有凭据，先核对证书")
+        target?.let { log.add("直连目标："+it) }
+        val link = log.step("检查 Wi-Fi 路由") { wifi(target) }
+        if (!diagnose && target != null) return verify(link, target, null, previous, false)
+        return discover(link, previous, target, diagnose)
+    }
+
+    private fun verify(link: Link, address: AlbumAddress, id: String?, previous: AlbumPair?,
+                       diagnose: Boolean): AlbumClient {
+        if (!link.accepts(address)) throw AlbumOffLink()
+        log.add("同网段："+link.ip.hostAddress+" → "+address+"（绑定 Wi-Fi）")
+        if (diagnose) {
+            val iface = runCatching { link.device?.let(NetworkInterface::getByName) }.getOrNull()
+            if (iface == null || !runCatching { iface.inetAddresses.toList().contains(link.ip) }.getOrDefault(false)) {
+                log.add("Ping：无可用 Wi-Fi 接口，跳过")
+            } else {
+                // isReachable may fall back to a TCP echo, so this does not prove ICMP availability.
+                val start = SystemClock.elapsedRealtime()
+                val reachable = runCatching { address.ip.isReachable(iface, 1, 1200) }
+                val message = reachable.fold({ if (it) "有回应" else "无回应，不代表离线" },
+                    { "系统未完成探测" })
+                log.add("Ping（尽力探测，非纯 ICMP）："+message+"（"+(SystemClock.elapsedRealtime()-start)+" ms）")
+            }
+            // A filtered or failed echo/TCP probe must not suppress the actual HTTPS test.
+            runCatching {
+                log.step("TCP "+address) {
+                    link.network.socketFactory.createSocket().use {
+                        it.connect(InetSocketAddress(address.ip, address.port), 3500)
+                    }
+                }
+            }
+        }
+        return AlbumClient.open(address, id, previous, { url ->
+            link.network.openConnection(url, Proxy.NO_PROXY) as HttpsURLConnection
+        }, log)
+    }
+
+    private fun discover(link: Link, previous: AlbumPair?, target: AlbumAddress?, diagnose: Boolean): AlbumClient {
+        val broadcast = InetAddress.getByAddress(link.ip.address.also { bytes ->
+            for (bit in link.bits until 32) {
                 val i = bit / 8
                 bytes[i] = (bytes[i].toInt() or (128 shr (bit % 8))).toByte()
             }
         })
         val queue = ArrayBlockingQueue<AlbumHost>(8)
-        fun consider(candidate: AlbumHost?) {
-            if (candidate != null && (previous == null || candidate.id == previous.id) &&
-                AlbumHost.sameLan(ip, bits, candidate.ip)) queue.offer(candidate)
+        val mdns = AtomicInteger()
+        var responses = 0
+        var sent = 0
+        fun consider(source: String, candidate: AlbumHost?) {
+            when {
+                candidate == null -> log.add(source+"：回复无效或非 IPv4", true)
+                previous != null && candidate.id != previous.id -> log.add(source+"：不是已配对的电脑", true)
+                !AlbumHost.sameLan(link.ip, link.bits, candidate.ip) -> log.add(source+"：忽略非本机子网地址", true)
+                else -> {
+                    log.add(source+"：收到有效回复", true)
+                    queue.offer(candidate)
+                }
+            }
         }
-        val watch = nsd?.let { DiscoveryListener(it, ::consider) }
+        val watch = nsd?.let { manager ->
+            DiscoveryListener(manager, log) { mdns.incrementAndGet(); consider("mDNS", it) }
+        }
         val active = watch != null && runCatching {
             nsd?.discoverServices(AlbumHost.TYPE, NsdManager.PROTOCOL_DNS_SD, watch)
-        }.isSuccess
+        }.onFailure { log.add("mDNS：启动失败，"+AlbumDiagnostics.reason(it)) }.isSuccess
+        if (watch == null) log.add("mDNS：系统服务不可用")
         val attempted = hashSetOf<AlbumHost>()
-        var mismatch = false
-        // A cold Windows launch may need ~12 seconds before it can advertise.
-        val deadline = SystemClock.elapsedRealtime() + 16_000
+        var failure: Exception? = null
+        var found: AlbumHost? = null
+        val deadline = SystemClock.elapsedRealtime() + if (diagnose) 4500 else 16000
+        var socket: DatagramSocket? = null
         try {
-            DatagramSocket().use { socket ->
-                network.bindSocket(socket)
-                socket.soTimeout = 240
-                socket.broadcast = true
-                val data = AlbumHost.PROBE.toByteArray(Charsets.US_ASCII)
-                val reply = ByteArray(512)
-                var nextSend = 0L
-                while (SystemClock.elapsedRealtime() < deadline && !Thread.currentThread().isInterrupted) {
+            try {
+                val s = DatagramSocket()
+                socket = s
+                link.network.bindSocket(s)
+                s.soTimeout = 240
+                s.broadcast = true
+                log.add("UDP：广播 "+broadcast.hostAddress+":"+AlbumHost.DISCOVERY_PORT)
+            } catch (e: Exception) {
+                socket?.close()
+                socket = null
+                log.add("UDP：初始化失败，"+AlbumDiagnostics.reason(e))
+            }
+            val data = AlbumHost.PROBE.toByteArray(Charsets.US_ASCII)
+            val reply = ByteArray(512)
+            var nextSend = 0L
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val s = socket
+                if (s != null) {
                     if (SystemClock.elapsedRealtime() >= nextSend) {
                         nextSend = SystemClock.elapsedRealtime() + 1100
                         try {
-                            socket.send(DatagramPacket(data, data.size, broadcast, AlbumHost.DISCOVERY_PORT))
-                        } catch (e: IOException) {
-                            if (!active) throw e
+                            s.send(DatagramPacket(data, data.size, broadcast, AlbumHost.DISCOVERY_PORT))
+                            sent++
+                        } catch (e: Exception) {
+                            log.add("UDP：发送失败，"+AlbumDiagnostics.reason(e), true)
                         }
                     }
                     try {
                         val packet = DatagramPacket(reply, reply.size)
-                        socket.receive(packet)
-                        consider(AlbumHost.fromUdp(packet.address, String(reply, 0, packet.length, Charsets.UTF_8)))
-                    } catch (_: SocketTimeoutException) { /* also drain NSD results */ }
-                    val peer = queue.poll() ?: continue
-                    if (!attempted.add(peer)) continue
-                    fun client(pin: String?) = AlbumClient(peer, { url ->
-                        network.openConnection(url, Proxy.NO_PROXY) as HttpsURLConnection
-                    }, pin)
-                    try {
-                        val pin = client(previous?.pin).info()
-                        return client(pin)
+                        s.receive(packet)
+                        responses++
+                        consider("UDP", AlbumHost.fromUdp(packet.address, String(reply, 0, packet.length, Charsets.UTF_8)))
+                    } catch (_: SocketTimeoutException) {
+                        // Drain mDNS candidates even if broadcasts are filtered.
                     } catch (e: Exception) {
-                        if (generateSequence<Throwable>(e) { it.cause }.any { it is AlbumPinError }) mismatch = true
+                        log.add("UDP：接收失败，"+AlbumDiagnostics.reason(e))
+                        s.close()
+                        socket = null
                     }
+                } else if (active) Thread.sleep(150) else break
+                val peer = queue.poll() ?: continue
+                if (diagnose) {
+                    if (found == null) found = peer
+                    if (mdns.get() > 0 && responses > 0) break
+                    continue
+                }
+                if (!attempted.add(peer)) continue
+                try {
+                    return verify(link, AlbumAddress(peer.ip, peer.port), peer.id, previous, false)
+                } catch (e: Exception) {
+                    if (failure == null || e is AlbumPinError) failure = e
+                    if (previous != null) break
                 }
             }
         } finally {
+            socket?.close()
             if (active) {
                 watch.closed.set(true)
                 runCatching { nsd?.stopServiceDiscovery(watch) }
             }
+            log.add("mDNS：解析 "+mdns.get()+" 次；UDP：发 "+sent+"，收 "+responses)
         }
-        if (mismatch) throw AlbumPinError()
-        throw AlbumNotFound()
+        if (diagnose) {
+            if (target != null) return verify(link, target, null, previous, true)
+            found?.let { return verify(link, AlbumAddress(it.ip, it.port), it.id, previous, true) }
+            log.add("Ping、TCP、HTTPS：没有已知目标。请粘贴电脑显示的地址后再诊断。")
+        }
+        throw failure ?: AlbumNotFound()
     }
 
     private class DiscoveryListener(
         private val manager: NsdManager,
+        private val log: AlbumDiagnostics,
         private val emit: (AlbumHost?) -> Unit
     ) : NsdManager.DiscoveryListener {
         val closed = AtomicBoolean(false)
-        override fun onDiscoveryStarted(type: String) {}
+        override fun onDiscoveryStarted(type: String) { if (!closed.get()) log.add("mDNS：已启动") }
         override fun onDiscoveryStopped(type: String) {}
-        override fun onStopDiscoveryFailed(type: String, code: Int) {}
-        override fun onStartDiscoveryFailed(type: String, code: Int) {}
+        override fun onStopDiscoveryFailed(type: String, code: Int) { log.add("mDNS：停止失败 "+code) }
+        override fun onStartDiscoveryFailed(type: String, code: Int) { log.add("mDNS：启动失败 "+code) }
         override fun onServiceLost(service: NsdServiceInfo) {}
         override fun onServiceFound(service: NsdServiceInfo) {
             if (closed.get()) return
+            log.add("mDNS：发现服务，解析中", true)
             runCatching {
                 manager.resolveService(service, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(service: NsdServiceInfo, code: Int) {}
+                    override fun onResolveFailed(service: NsdServiceInfo, code: Int) {
+                        if (!closed.get()) log.add("mDNS：解析失败 "+code, true)
+                    }
                     override fun onServiceResolved(service: NsdServiceInfo) {
                         if (closed.get()) return
                         emit(runCatching {
@@ -130,7 +234,7 @@ internal class AlbumDiscovery(context: Context) {
                         }.getOrNull())
                     }
                 })
-            }
+            }.onFailure { log.add("mDNS：解析无法开始，"+AlbumDiagnostics.reason(it), true) }
         }
     }
 }

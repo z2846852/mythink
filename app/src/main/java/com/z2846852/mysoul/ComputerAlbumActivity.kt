@@ -2,6 +2,12 @@ package com.z2846852.mysoul
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.text.InputType
+import android.widget.EditText
+import android.widget.ScrollView
+import android.widget.Toast
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Typeface
@@ -50,6 +56,10 @@ class ComputerAlbumActivity : Activity() {
     private lateinit var forget: Button
     private lateinit var spinner: ProgressBar
     private lateinit var grid: GridView
+    private lateinit var hostInput: EditText
+    private var log = AlbumDiagnostics()
+    private var manual: AlbumAddress? = null
+    private var report: AlertDialog? = null
 
     private fun dp(value: Int) = (resources.displayMetrics.density * value).toInt()
     private fun chip(label: String, onTap: () -> Unit) = Button(this).apply {
@@ -99,6 +109,24 @@ class ComputerAlbumActivity : Activity() {
             marginStart = dp(4)
         })
         root.addView(bar)
+        val tools = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        hostInput = EditText(this).apply {
+            hint = "可粘贴电脑地址"
+            setSingleLine()
+            setHintTextColor(SoulColors.muted)
+            setTextColor(SoulColors.text)
+            setTextSize(14f)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        tools.addView(hostInput, LinearLayout.LayoutParams(0, dp(48), 1f))
+        fun tool(label: String, tap: () -> Unit) = tools.addView(
+            chip(label, tap), LinearLayout.LayoutParams(-2, dp(44)).apply { marginStart = dp(3) }
+        )
+        tool("直连") { fromInput(false) }
+        tool("一键诊断") { fromInput(true) }
+        tool("日志") { showReport() }
+        root.addView(tools)
         val info = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(5), dp(8), dp(5), dp(8))
@@ -152,6 +180,7 @@ class ComputerAlbumActivity : Activity() {
 
     override fun onStop() {
         reset()
+        report?.dismiss()
         super.onStop()
     }
 
@@ -182,7 +211,8 @@ class ComputerAlbumActivity : Activity() {
             .setMessage("只清除手机上的连接凭据。下次连接需要在电脑上重新允许。")
             .setNegativeButton("取消", null)
             .setPositiveButton("解除配对") { _, _ ->
-                preferences.edit().remove("pair").apply()
+                preferences.edit().remove("pair").remove("endpoint").apply()
+                hostInput.text.clear()
                 startSearch()
             }.show()
     }
@@ -211,58 +241,114 @@ class ComputerAlbumActivity : Activity() {
         }
     }
 
-    private fun startSearch() {
+    private fun fromInput(diagnose: Boolean) {
+        val text = hostInput.text.toString().trim()
+        val address = AlbumAddress.parse(text)
+        if (address == null && (text.isNotEmpty() || !diagnose)) {
+            hostInput.error = "请用电脑的私网 IPv4:端口或 HTTPS 地址"
+            return
+        }
+        val known = client?.endpoint ?: AlbumAddress.parse(preferences.getString("endpoint", "").orEmpty())
+        startSearch(address ?: known, diagnose)
+    }
+
+    private fun showReport() {
+        report?.dismiss()
+        val current = log
+        val label = TextView(this).apply {
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            setTextIsSelectable(true)
+            textSize = 14f
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("连接诊断 · 仅本次")
+            .setView(ScrollView(this).apply { addView(label) })
+            .setNegativeButton("关闭", null)
+            .setPositiveButton("复制日志") { _, _ ->
+                getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
+                    ClipData.newPlainText("电脑相册连接诊断", current.report()))
+                Toast.makeText(this, "已复制，含局域网地址", Toast.LENGTH_SHORT).show()
+            }.show()
+        report = dialog
+        fun refresh() {
+            if (!dialog.isShowing || current !== log) return
+            val text = current.report()
+            if (label.text.toString() != text) label.text = text
+            label.postDelayed({ refresh() }, 300)
+        }
+        refresh()
+    }
+
+    private fun startSearch(address: AlbumAddress? = null, diagnose: Boolean = false) {
         reset()
+        log = AlbumDiagnostics()
+        val trace = log
+        trace.add("My Think · " + if (diagnose) "一键诊断" else if (address == null) "自动发现" else "手动直连")
+        manual = address
         val saved = AlbumPair.decode(preferences.getString("pair", null))
         pair = saved
-        work("正在查找电脑…请在同一网络打开 Windows 相册。", {
-            AlbumDiscovery(applicationContext).find(saved)
+        hostInput.clearFocus()
+        val message = when {
+            diagnose -> "正在诊断局域网连接…"
+            address != null -> "正在直连电脑…"
+            else -> "正在查找电脑…请在同一网络打开 Windows 相册。"
+        }
+        work(message, {
+            val discovery = AlbumDiscovery(applicationContext, trace)
+            val last = AlbumAddress.parse(preferences.getString("endpoint", "").orEmpty())
+            if (address == null && !diagnose && saved != null && last != null) {
+                trace.add("先验证上次配对地址")
+                try {
+                    discovery.find(saved, last, false)
+                } catch (failure: Exception) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    trace.add("旧地址不可用，重新查找已配对电脑：" + AlbumDiagnostics.reason(failure))
+                    discovery.find(saved, null, false)
+                }
+            } else discovery.find(saved, address, diagnose)
         }, { found ->
             client = found
-            if (saved != null) loadPage(null)
-            else status("已发现电脑，首次连接需要在电脑上确认。", "开始配对") { requestPair(found) }
+            if (saved != null) {
+                preferences.edit().putString("endpoint", found.endpoint.toString()).apply()
+                loadPage(null)
+            } else {
+                trace.add("配对：等待手动点击「开始配对」，未发送配对请求")
+                status("已连接电脑，首次配对需在电脑上确认。", "开始配对") { requestPair(found) }
+            }
         }, ::showError)
+        if (diagnose) showReport()
     }
 
     private fun requestPair(found: AlbumClient) {
         val nonce = AlbumPair.nonce()
         val code = found.code(nonce)
-        work("核对码  " + code + "\n请在电脑上核对，一致才点允许。", { found.pair(nonce) }, { token ->
-            preferences.edit().putString("pair", token.encode()).apply()
+        val trace = log
+        work("核对码  " + code + "\n请在电脑上核对，一致才点允许。", { trace.step("申请配对") { found.pair(nonce) } }, { token ->
+            preferences.edit().putString("pair", token.encode()).putString("endpoint", found.endpoint.toString()).apply()
             pair = token
             loadPage(null)
         }, ::showError)
     }
 
     private fun showError(error: Throwable) {
-        val message = when (error) {
-            is AlbumNoWifi -> "请让手机和电脑连接同一个家庭网络。"
-            is SecurityException -> "无法访问局域网，请检查网络权限。"
-            is AlbumPinError -> "这台电脑的身份已改变，未连接。确认是自己的电脑后，可在 ⋯ 解除配对。"
-            is AlbumNotFound -> "未找到电脑。请打开电脑相册，确认连接同一个家庭网络。"
-            is AlbumHttpError -> when (error.status) {
-                401 -> "配对已失效，请重新配对。"
-                403 -> "电脑未允许本次连接。"
-                408 -> "配对超时，请在电脑旁重试。"
-                409 -> "电脑正忙或相册有变化，请刷新。"
-                429 -> "刚完成一次配对请求，请稍后重试。"
-                else -> "电脑相册暂不可用。"
-            }
-            else -> "连接中断，请确认电脑相册已打开。"
-        }
+        val message = AlbumDiagnostics.reason(error)
+        log.add("结果：" + message, true)
         retryNeeded = true
         if (error is AlbumHttpError && error.status == 401) {
             reset()
             preferences.edit().remove("pair").apply()
-            status(message, "重新连接", ::startSearch)
-        } else status(message, "重试", ::startSearch)
+            status(message, "重新连接") { startSearch(manual) }
+        } else status(message, "重试") { startSearch(manual) }
     }
 
     private fun loadPage(cursor: String?) {
         val current = client ?: return
         val credential = pair ?: return
         if (busy) return
-        work("正在读取缩略图…", { current.page(credential, cursor) }, { page ->
+        val trace = log
+        work("正在读取缩略图…", {
+            trace.step("验证授权 / 读取相册") { current.page(credential, cursor) }
+        }, { page ->
             next = page.next
             val fresh = page.items.filter { ids.add(it.id) }
             if (fresh.isEmpty() && next != null) {
@@ -312,9 +398,11 @@ class ComputerAlbumActivity : Activity() {
             runOnUiThread {
                 if (generation != epoch) return@runOnUiThread
                 result.onSuccess {
+                    log.add("缩略图：已收到并解码", true)
                     cache.put(key, it)
                     if (view.tag == key) view.setImageBitmap(it)
                 }.onFailure {
+                    log.add("缩略图：" + AlbumDiagnostics.reason(it), true)
                     if (it is AlbumHttpError && it.status == 401) showError(it)
                     else if (view.tag == key) {
                         view.contentDescription = "缩略图不可用，点击重试"
