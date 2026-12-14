@@ -244,6 +244,13 @@ internal class AlbumClient private constructor(
     fun reviewPage(pair: AlbumPair, filter: ReviewFilter, cursor: String?): ReviewPage =
         ReviewPage.parse(request(filter.path(cursor), pair).toString(Charsets.UTF_8), cursor, filter)
 
+    // The desktop's category filter only covers human decisions. Fetch the bounded
+    // metadata, not the photos, to also group drafts from the original desktop API.
+    fun reviewIndex(pair: AlbumPair) = ReviewIndex.collect { cursor ->
+        val path = ReviewFilter.ALL.path(cursor, ReviewIndex.LIMIT)
+        ReviewPage.parse(request(path, pair).toString(Charsets.UTF_8), cursor, ReviewFilter.ALL, ReviewIndex.LIMIT)
+    }
+
     fun reviewDetail(pair: AlbumPair, id: String, names: Map<String, String>): ReviewItem {
         val body = request(ReviewItem.path(id), pair).toString(Charsets.UTF_8)
         return ReviewItem.parse(JSONObject(body), names, id)

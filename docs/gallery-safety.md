@@ -101,14 +101,18 @@ reopen without pairing, then revoke on Windows and refresh. Use test images.
 
 ## Reviewing labels on a paired Windows album
 
-**电脑相册 → 照片复核** is separate from photo browsing. It uses the existing
-pinned Wi-Fi session and a second Windows-side scope check. It never asks
-for a file path or original. A desktop without this endpoint can still
-serve the ordinary album. The last tab is remembered, not review content.
+**电脑相册** opens grouped cards automatically for paired computers with a
+review grant. The original **浏览照片** list remains available. Version 177
+remembers an explicit choice of view, not the old review flag, not the photos.
+Older or ungranted desktops still open the ordinary album. Review continues
+to require pinned Wi-Fi pairing plus the explicit Windows-side scope.
 
-- **待确认** includes items with and without AI suggestions. The three class
-  filters use human decisions only. Matching duplicate numbers share one
-  decision. **采用草稿** copies suggestions only into the current edit;
+- Classification cards use the human choice first, then the AI draft. A
+  missing or uncertain suggestion stays separate from **未检出**. Counts are
+  computed from complete, deduplicated metadata; matching duplicate numbers
+  share one decision. No preview is requested until a group is opened.
+- **待确认** includes items with and without AI suggestions.
+  **采用草稿** copies suggestions only into the current edit;
   choose one coarse group, any number of fine labels, then press **确认**.
 - The app reads the current queue/detail on return and refreshes it every
   15 seconds while open. Review thumbnails and edits live in memory only.

@@ -130,7 +130,7 @@ class ComputerAlbumActivity : Activity() {
             setTextColor(SoulColors.green)
             isSelected = true
         }, LinearLayout.LayoutParams(0, dp(46), 1f))
-        modes.addView(chip("照片复核") {
+        modes.addView(chip("按分类看") {
             val current = client
             val token = pair
             if (current != null && token != null) openReview(current, token)
@@ -217,25 +217,30 @@ class ComputerAlbumActivity : Activity() {
         review?.goBack() ?: super.onBackPressed()
     }
 
-    private fun openReview(current: AlbumClient, credential: AlbumPair) {
+    private fun openReview(current: AlbumClient, credential: AlbumPair, automatic: Boolean = false) {
         if (review != null) return
         reset()
         report?.dismiss()
-        preferences.edit().putBoolean("review", true).apply()
+        if (!automatic) preferences.edit().putString("albumView", "groups").apply()
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         gallery.visibility = View.GONE
-        val panel = AlbumReviewPanel(this, current, credential, control, images, ::decode) { expired ->
+        val panel = AlbumReviewPanel(this, current, credential, control, images, ::decode, automatic) { exit ->
             review?.pauseReview()
             shell.removeView(review)
             review = null
             gallery.visibility = View.VISIBLE
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-            preferences.edit().remove("review").apply()
-            if (expired) {
-                preferences.edit().remove("pair").remove("review").apply()
+            if (exit == ReviewExit.EXPIRED) {
+                preferences.edit().remove("pair").remove("review").remove("albumView").apply()
                 Toast.makeText(this, "配对已失效，请重新连接。", Toast.LENGTH_LONG).show()
+                startSearch()
+            } else {
+                // An older or ungranted server falls back only for this session.
+                if (exit == ReviewExit.BROWSE) preferences.edit().putString("albumView", "photos").apply()
+                client = current
+                pair = credential
+                loadPage(null)
             }
-            startSearch()
         }
         review = panel
         shell.addView(panel, LinearLayout.LayoutParams(-1, -1))
@@ -243,8 +248,9 @@ class ComputerAlbumActivity : Activity() {
     }
 
     private fun connected(current: AlbumClient, credential: AlbumPair) {
-        if (preferences.getBoolean("review", false)) openReview(current, credential)
-        else loadPage(null)
+        // v176's old "review" flag did not represent a choice about AI groups.
+        if (preferences.getString("albumView", null) == "photos") loadPage(null)
+        else openReview(current, credential, automatic = true)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -330,7 +336,7 @@ class ComputerAlbumActivity : Activity() {
                 else "清除手机上的电脑地址和连接凭据。下次连接需要在电脑上重新允许。")
             .setNegativeButton("取消", null)
             .setPositiveButton(label) { _, _ ->
-                preferences.edit().remove("pair").remove("review").remove("endpoint").apply()
+                preferences.edit().remove("pair").remove("review").remove("albumView").remove("endpoint").apply()
                 hostInput.error = null
                 hostInput.text.clear()
                 startSearch()
@@ -488,7 +494,7 @@ class ComputerAlbumActivity : Activity() {
         retryNeeded = true
         if (expired) {
             reset()
-            preferences.edit().remove("pair").remove("review").apply()
+            preferences.edit().remove("pair").remove("review").remove("albumView").apply()
             status(message, "重新连接") { startSearch(manual) }
         } else status(message, "重试") { startSearch(manual) }
     }

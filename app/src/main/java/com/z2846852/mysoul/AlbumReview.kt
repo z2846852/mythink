@@ -17,14 +17,14 @@ internal enum class ReviewFilter(val key: String, val title: String) {
     PENDING("pending", "待确认"), DONE("done", "已确认"), ALL("all", "全部"),
     NONE("none", "未检出"), ORDINARY("ordinary", "普通部位"), PRIVATE("private", "私密");
 
-    fun path(cursor: String?): String {
+    fun path(cursor: String?, limit: Int = 24): String {
         val status = if (this == PENDING || this == DONE) key else "all"
         val category = if (ReviewGroup.entries.any { it.key == key }) key else "all"
         val suffix = cursor?.let {
             require(it.length in 1..1024)
             "&cursor=" + URLEncoder.encode(it, "UTF-8")
         }.orEmpty()
-        return "/v1/review?limit=24&category=$category&status=$status$suffix"
+        return "/v1/review?limit=$limit&category=$category&status=$status$suffix"
     }
 }
 
@@ -40,11 +40,11 @@ internal data class ReviewItem(
 ) {
     val done get() = human.group != null
     val hasDraft get() = draft.group != null || draft.labels.isNotEmpty()
-    val number get() = numbers.firstOrNull()?.let { "#$it" } ?: "照片"
+    val number get() = numbers.firstOrNull()?.let { "#$it" } ?: "图 · " + id.take(5)
     val badge get() = when {
         done -> "已确认 · " + human.group?.title
-        hasDraft -> "草稿 · " + (draft.group?.title ?: "待确认")
-        else -> "待确认"
+        hasDraft -> "AI 初标 · " + (draft.group?.title ?: "看不准")
+        else -> "待判断"
     }
 
     companion object {
@@ -119,7 +119,7 @@ internal data class ReviewPage(
         if (unavailable > 0) " · 不可用 " + unavailable else ""
 
     companion object {
-        fun parse(body: String, cursor: String?, filter: ReviewFilter): ReviewPage {
+        fun parse(body: String, cursor: String?, filter: ReviewFilter, limit: Int = 24): ReviewPage {
             val data = JSONObject(body)
             val labels = data.getJSONArray("labels")
             require(labels.length() in 1..80)
@@ -134,7 +134,7 @@ internal data class ReviewPage(
             val totals = data.getJSONObject("counts")
             val counts = ReviewFilter.entries.associate { it.key to totals.getInt(it.key).also { n -> require(n >= 0) } }
             val array = data.getJSONArray("items")
-            require(array.length() <= 24)
+            require(limit in 1..100 && array.length() <= limit)
             val items = List(array.length()) { ReviewItem.parse(array.getJSONObject(it), names) }
             require(items.map { it.id }.distinct().size == items.size)
             require(items.all {

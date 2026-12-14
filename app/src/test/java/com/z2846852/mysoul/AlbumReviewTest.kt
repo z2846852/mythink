@@ -26,7 +26,7 @@ class AlbumReviewTest {
         assertTrue(item.hasDraft)
         assertFalse(item.done)
         assertEquals(ReviewGroup.ORDINARY, item.draft.group)
-        assertEquals("草稿 · 普通部位", item.badge)
+        assertEquals("AI 初标 · 普通部位", item.badge)
         assertEquals("已确认 1 / 25 · 待确认 24 · 不可用 2", queue.summary)
         assertThrows(IllegalArgumentException::class.java) { page(filter = ReviewFilter.ORDINARY) }
         val none = data.replace("\"category\":null", "\"category\":\"none\"")
@@ -90,7 +90,7 @@ class AlbumReviewTest {
         assertFalse(edit.canConfirm)
         assertFalse(edit.dirty)
         val noDraft = page(data.replace("\"ordinary\",\"draftLabels\":[\"A\"]", "null,\"draftLabels\":[]")).items.single()
-        assertEquals("待确认", noDraft.badge)
+        assertEquals("待判断", noDraft.badge)
         assertFalse(noDraft.hasDraft)
         assertFalse(ReviewEdit(noDraft).canConfirm)
     }
@@ -121,5 +121,49 @@ class AlbumReviewTest {
         for ((code, text) in mapOf(401 to "失效", 403 to "授权", 404 to "更新", 409 to "最新", 503 to "正在准备")) {
             assertTrue(reviewFailure(AlbumHttpError(code)).contains(text))
         }
+    }
+
+    @Test fun landingGroupsUseDraftsUntilHumanOverridesWithoutHidingUnknowns() {
+        val sample = first
+        val entries = (0 until 487).map { n ->
+            val bucket = when (n % 4) {
+                0 -> null
+                1 -> ReviewGroup.PRIVATE
+                2 -> ReviewGroup.ORDINARY
+                else -> ReviewGroup.NONE
+            }
+            sample.copy(id = n.toString(16).padStart(32, '0'), draft = ReviewChoice(bucket, emptySet()))
+        }
+        val requests = mutableListOf<String?>()
+        val groups = ReviewIndex.collect { cursor ->
+            requests.add(cursor)
+            val offset = cursor?.toInt() ?: 0
+            page().copy(items = entries.drop(offset).take(100), counts = mapOf("all" to 487),
+                next = (offset + 100).takeIf { it < entries.size }?.toString())
+        }
+        assertEquals(listOf(null, "100", "200", "300", "400"), requests)
+        assertEquals(listOf(122, 122, 122, 121), ReviewBucket.groups.map { groups.rows(it).size })
+        assertEquals(0, groups.done)
+        assertEquals(487, groups.rows(ReviewBucket.PENDING).size)
+        assertTrue(groups.rows(ReviewBucket.PRIVATE).all { !it.done && it.hasDraft })
+        val changed = groups.update(entries[25].copy(human = ReviewChoice(ReviewGroup.NONE, emptySet()), revision = 1))
+        assertEquals(listOf(122, 121, 122, 122), ReviewBucket.groups.map { changed.rows(it).size })
+        assertEquals(1, changed.done)
+        assertEquals(486, changed.rows(ReviewBucket.PENDING).size)
+        assertEquals(ReviewGroup.PRIVATE, changed.rows(ReviewBucket.DONE).single().draft.group)
+        assertEquals(487, ReviewBucket.groups.flatMap { changed.rows(it) }.map { it.id }.toSet().size)
+    }
+
+    @Test fun incompleteOrRepeatedIndexIsNeverShownAsTheWholeAlbum() {
+        val initial = page()
+        assertThrows(IllegalArgumentException::class.java) { ReviewIndex.collect { initial.copy(next = null) } }
+        assertThrows(IllegalArgumentException::class.java) { ReviewIndex.collect { initial } }
+        assertThrows(IllegalArgumentException::class.java) {
+            ReviewIndex.collect { initial.copy(counts = mapOf("all" to 5001)) }
+        }
+        assertThrows(AlbumHttpError::class.java) {
+            ReviewIndex.collect { if (it == null) initial else initial.copy(counts = mapOf("all" to 2)) }
+        }
+        assertEquals("/v1/review?limit=100&category=all&status=all", ReviewFilter.ALL.path(null, ReviewIndex.LIMIT))
     }
 }

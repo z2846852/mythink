@@ -18,13 +18,16 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.ThreadPoolExecutor
 
+internal enum class ReviewExit { EXPIRED, UNSUPPORTED, BROWSE }
+
 /** Only constructed after the existing pairing flow. Nothing here goes to the
  * phone gallery, SharedPreferences, savedInstanceState, clipboard or disk. */
 internal class AlbumReviewPanel(
     private val host: Activity, private val client: AlbumClient, private val pair: AlbumPair,
     private val control: ExecutorService, private val images: ThreadPoolExecutor,
     private val decode: (ByteArray, Int) -> Bitmap,
-    private val leave: (Boolean) -> Unit
+    private val automatic: Boolean,
+    private val leave: (ReviewExit) -> Unit
 ) : LinearLayout(host) {
     private val colors = SoulColors
     private fun dp(n: Int) = (resources.displayMetrics.density * n).toInt()
@@ -58,24 +61,31 @@ internal class AlbumReviewPanel(
         addView(v, LayoutParams(0, -2, weight).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
     }
 
-    private var filter = ReviewFilter.PENDING
-    private val cursors = mutableListOf<String?>(null)
-    private var page: ReviewPage? = null
+    private var group: ReviewBucket? = null
+    private var pageNumber = 0
+    private var index: ReviewIndex? = null
+    private var firstLoad = true
     private var editor: ReviewEdit? = null
     private var selection: ReviewItem? = null
     private var pending: Future<*>? = null
     private var saving = false
     private var blocked = false
-    private var preferredNext: String? = null
+    private var scopeLost = false
     private var active = false
     @Volatile private var generation = 0
-    private val heading = text("照片复核", colors.text, 17f).apply {
+    private val heading = text("电脑相册", colors.text, 17f).apply {
         gravity = Gravity.CENTER
         setTypeface(typeface, Typeface.BOLD)
     }
     private val back = button("‹ 相册") { goBack() }
     private val refresh = button("刷新") { if (!saving) reload() }
     private val status = text("", colors.muted).apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
+    private val history = button("查看记录 ›") { showGroup(ReviewBucket.DONE) }.apply {
+        visibility = GONE
+        textSize = 13f
+        setTextColor(colors.blue)
+        setBackgroundColor(colors.bg)
+    }
     private val body = column()
     private val scroll = ScrollView(host).apply { addView(body) }
     private val actions = row()
@@ -93,7 +103,10 @@ internal class AlbumReviewPanel(
             cell(heading)
             addView(refresh, LayoutParams(dp(72), dp(46)))
         })
-        addView(status)
+        addView(row().apply {
+            cell(status)
+            addView(history, LayoutParams(dp(82), dp(46)))
+        })
         addView(scroll, LayoutParams(-1, 0, 1f))
         addView(actions)
     }
@@ -119,6 +132,7 @@ internal class AlbumReviewPanel(
         body.removeAllViews()
         actions.removeAllViews()
         status.text = ""
+        history.visibility = GONE
     }
 
     private fun invalidateRequests() {
@@ -151,8 +165,9 @@ internal class AlbumReviewPanel(
     }
 
     private fun failure(e: Throwable) {
+        history.visibility = GONE
         if (e is AlbumHttpError && e.status == 401) {
-            leave(true)
+            leave(ReviewExit.EXPIRED)
             return
         }
         if (e is AlbumHttpError && (e.status == 403 || e.status == 404)) {
@@ -161,7 +176,12 @@ internal class AlbumReviewPanel(
             photo = null
             body.removeAllViews()
             actions.removeAllViews()
-            if (selection == null) page = null
+            if (automatic && firstLoad && selection == null) {
+                leave(ReviewExit.UNSUPPORTED)
+                return
+            }
+            if (selection == null) index = null
+            scopeLost = true
             errorDialog?.dismiss()
             blocked = true
             // Do not poll unsupported older desktops, or display a revoked scope.
@@ -170,7 +190,9 @@ internal class AlbumReviewPanel(
         status.text = if (editor?.uncertain == true) "暂时无法核实是否已保存，请刷新。" + reviewFailure(e) else reviewFailure(e)
         if (selection == null || body.childCount == 0) {
             actions.removeAllViews()
-            actions.cell(button(if (selection == null) "普通相册" else "返回列表") { goBack() })
+            actions.cell(button(if (selection == null) "浏览照片" else "返回列表") {
+                if (selection == null) leave(ReviewExit.BROWSE) else goBack()
+            })
             actions.cell(button("重试") { reload() })
         }
     }
@@ -187,96 +209,129 @@ internal class AlbumReviewPanel(
 
     fun goBack() {
         if (saving) return
-        if (selection == null) leave(false)
-        else if (editor?.dirty == true) discard("这张照片的修改尚未确认写回电脑。") { returnToPage() }
-        else returnToPage()
+        when {
+            selection != null && editor?.dirty == true -> discard("这张照片的修改尚未确认写回电脑。") { returnToPage() }
+            selection != null -> returnToPage()
+            group != null && index != null -> showGroup(null)
+            else -> host.finish()
+        }
     }
 
     private fun returnToPage() {
         selection = null
         editor = null
         photo = null
-        back.text = "‹ 相册"
-        heading.text = "照片复核"
-        body.removeAllViews()
-        actions.removeAllViews()
-        reload()
+        if (scopeLost) {
+            invalidateRequests()
+            index = null
+            group = null
+            reload()
+            return
+        }
+        index?.let { renderPage(it) }
+        reload(quiet = true)
     }
 
     private fun reload(quiet: Boolean = false) {
         if (!active || saving) return
         val target = selection
-        if (target == null) loadPage(quiet) else loadItem(target, quiet)
-    }
-
-    private fun loadPage(quiet: Boolean = false, advance: Boolean = false) {
-        val category = filter
-        val cursor = cursors.last()
+        if (target != null) {
+            loadItem(target, quiet)
+            return
+        }
         if (!quiet) {
             invalidateRequests()
             actions.removeAllViews()
             body.removeAllViews()
-            status.text = "正在读取电脑复核列表…"
+            history.visibility = GONE
+            status.text = "正在整理分类…"
+            actions.cell(button("浏览照片") { leave(ReviewExit.BROWSE) })
         }
-        request({ client.reviewPage(pair, category, cursor) }, { data ->
-            val previous = page
+        request({ client.reviewIndex(pair) }, { data ->
+            val previous = index
+            firstLoad = false
+            scopeLost = false
             quickPolls = 0
-            page = data
-            if (data.items.isEmpty() && cursor != null) {
-                cursors.removeAt(cursors.lastIndex)
-                loadPage(advance = advance)
-            } else if (advance && data.items.isNotEmpty()) {
-                open(data.items.firstOrNull { it.id == preferredNext } ?: data.items.first())
-                preferredNext = null
-            } else {
-                status.text = data.summary
-                if (!quiet || previous != data || body.childCount == 0) {
-                    if (quiet) top = scroll.scrollY
-                    renderPage(data)
-                }
-            }
-        }, { error ->
-            if (error is AlbumHttpError && error.status == 409 && cursor != null) {
-                cursors.clear()
-                cursors.add(null)
-                loadPage()
-            } else failure(error)
-        })
+            index = data
+            if (!quiet || previous != data || body.childCount == 0) {
+                if (quiet) top = scroll.scrollY
+                renderPage(data)
+            } else updateHeader(data)
+        }, { failure(it) })
     }
 
-    private fun renderPage(data: ReviewPage) {
+    private fun updateHeader(data: ReviewIndex) {
+        val current = group
+        val items = current?.let { data.rows(it) }
+        history.visibility = if (current == null) VISIBLE else GONE
+        back.text = if (current == null) "‹ 相册" else "‹ 分类"
+        heading.text = if (items == null) "电脑相册" else current.title + " · " + items.size
+        status.text = when {
+            current == null -> "人工" + data.summary
+            current == ReviewBucket.UNKNOWN -> "AI 暂无明确初标，请逐张判断。"
+            current in ReviewBucket.groups && items != null -> {
+                val done = items.count { it.done }
+                "AI 初标 " + (items.size - done) + " · 人工确认 " + done
+            }
+            else -> data.summary
+        }
+    }
+
+    private fun showGroup(target: ReviewBucket?, number: Int = 0) {
+        if (!active || saving || selection != null) return
+        val data = index ?: return
+        group = target
+        pageNumber = number
+        top = 0
+        renderPage(data)
+        schedule()
+    }
+
+    private fun renderPage(data: ReviewIndex) {
         invalidateRequests()
         body.removeAllViews()
         actions.removeAllViews()
-        ReviewFilter.entries.chunked(3).forEach { group ->
-            body.addView(row().apply {
-                group.forEach { option ->
-                    cell(button(option.title + " " + data.counts[option.key]) {
-                        if (option != filter) {
-                            filter = option
-                            cursors.clear()
-                            cursors.add(null)
-                            top = 0
-                            body.removeAllViews()
-                            actions.removeAllViews()
-                            loadPage()
-                        }
-                    }.apply { highlight(option == filter) })
+        updateHeader(data)
+        val current = group
+        if (current == null) {
+            body.addView(ReviewOverview(host, data) { showGroup(it) })
+            actions.cell(button("浏览照片") { leave(ReviewExit.BROWSE) })
+        } else {
+            if (current !in ReviewBucket.groups) body.addView(row().apply {
+                listOf(ReviewBucket.PENDING, ReviewBucket.DONE, ReviewBucket.ALL).forEach { target ->
+                    cell(button(target.title + " " + data.rows(target).size) { showGroup(target) }.apply {
+                        highlight(current == target)
+                    })
                 }
             })
-        }
-        if (data.items.isEmpty()) {
-            val message = when {
-                data.counts["all"] == 0 -> "当前共享范围内没有可复核的照片。"
-                filter == ReviewFilter.PENDING && data.unavailable > 0 -> "可用部分已确认，另有 " + data.unavailable + " 张不可用。"
-                filter == ReviewFilter.PENDING -> "全部确认完成。可在「已确认」中查看或修改。"
-                else -> "这一组还没有已确认的照片。"
+            val rows = data.rows(current)
+            val lastPage = rows.lastIndex.coerceAtLeast(0) / ReviewIndex.PAGE
+            pageNumber = pageNumber.coerceIn(0, lastPage)
+            val items = rows.drop(pageNumber * ReviewIndex.PAGE).take(ReviewIndex.PAGE)
+            if (items.isEmpty()) {
+                val message = when {
+                    data.items.isEmpty() -> "当前共享范围内暂无可用照片。"
+                    current == ReviewBucket.PENDING && data.unavailable > 0 -> "可用部分已确认，另有 " + data.unavailable + " 张不可用。"
+                    current == ReviewBucket.PENDING -> "全部确认完成。"
+                    else -> "这一组暂无照片。"
+                }
+                body.addView(text(message, colors.green, 16f))
             }
-            body.addView(text(message, colors.green, 16f))
-        } else {
-            body.addView(text("分类只统计人工确认。点照片查看 AI 草稿和细标签。", colors.muted, 12f))
+            renderGrid(items)
+            if (lastPage > 0) {
+                actions.cell(button("上一页") { showGroup(current, pageNumber - 1) }
+                    .apply { isEnabled = pageNumber > 0; if (!isEnabled) alpha = .45f })
+                actions.cell(text((pageNumber + 1).toString() + " / " + (lastPage + 1)).apply { gravity = Gravity.CENTER })
+                actions.cell(button("下一页") { showGroup(current, pageNumber + 1) }
+                    .apply { isEnabled = pageNumber < lastPage; if (!isEnabled) alpha = .45f })
+            }
         }
-        data.items.chunked(3).forEach { group ->
+        val run = generation
+        scroll.post { if (generation == run) scroll.scrollTo(0, top) }
+    }
+
+    private fun renderGrid(items: List<ReviewItem>) {
+        items.chunked(3).forEach { group ->
             body.addView(row().apply {
                 group.forEach { item ->
                     val frame = column().apply {
@@ -296,17 +351,6 @@ internal class AlbumReviewPanel(
                 repeat(3 - group.size) { cell(View(host)) }
             })
         }
-        actions.cell(button("上一页") {
-            cursors.removeAt(cursors.lastIndex)
-            top = 0
-            loadPage()
-        }.apply { isEnabled = cursors.size > 1; if (!isEnabled) alpha = .45f })
-        actions.cell(text("第 " + cursors.size + " 页").apply { gravity = Gravity.CENTER })
-        actions.cell(button("下一页") {
-            data.next?.let { cursors.add(it); top = 0; loadPage() }
-        }.apply { isEnabled = data.next != null; if (!isEnabled) alpha = .45f })
-        val run = generation
-        scroll.post { if (generation == run) scroll.scrollTo(0, top) }
     }
 
     private fun thumbnail(item: ReviewItem, target: ImageView) {
@@ -329,6 +373,7 @@ internal class AlbumReviewPanel(
         selection = item
         editor = null
         photo = null
+        history.visibility = GONE
         back.text = "‹ 列表"
         heading.text = item.number
         body.removeAllViews()
@@ -337,7 +382,7 @@ internal class AlbumReviewPanel(
     }
 
     private fun loadItem(target: ReviewItem, quiet: Boolean) {
-        val data = checkNotNull(page)
+        val data = checkNotNull(index)
         val needsPhoto = photo == null
         if (!quiet) {
             invalidateRequests()
@@ -348,12 +393,13 @@ internal class AlbumReviewPanel(
             val image = if (needsPhoto) decode(client.reviewThumb(pair, target.id), 768) else null
             fresh to image
         }, { (fresh, image) ->
+            scopeLost = false
             if (image != null) photo = image
             val prior = editor
             val unchanged = prior?.item == fresh && prior.conflict == null && !prior.uncertain
             val edit = prior ?: ReviewEdit(fresh).also { editor = it }
             if (edit.uncertain && fresh.revision > edit.item.revision && fresh.human == edit.selected) {
-                saved()
+                saved(fresh)
                 return@request
             }
             val uncertain = edit.uncertain
@@ -368,7 +414,7 @@ internal class AlbumReviewPanel(
         }, { failure(it) })
     }
 
-    private fun renderItem(edit: ReviewEdit, data: ReviewPage, first: Boolean) {
+    private fun renderItem(edit: ReviewEdit, data: ReviewIndex, first: Boolean) {
         body.removeAllViews()
         actions.removeAllViews()
         val original = edit.item
@@ -421,7 +467,7 @@ internal class AlbumReviewPanel(
         val choices = mutableListOf<Button>()
         val groupButtons = linkedMapOf<ReviewGroup, Button>()
         val labelButtons = linkedMapOf<String, Button>()
-        val submit = button(if (filter == ReviewFilter.PENDING) "确认并下一张" else "确认写回电脑") { submit(edit, data) }
+        val submit = button(if (group == ReviewBucket.PENDING) "确认并下一张" else "确认写回电脑") { submit(edit, data) }
         val skip = button("下一张") { nextItem(original) }
         fun mark() {
             groupButtons.forEach { (key, v) -> v.highlight(edit.selected.group == key) }
@@ -483,20 +529,18 @@ internal class AlbumReviewPanel(
 
     private fun nextItem(item: ReviewItem) {
         if (editor?.dirty == true || saving) return
-        val data = checkNotNull(page)
-        val index = data.items.indexOfFirst { it.id == item.id }
-        val next = data.items.getOrNull(index + 1)
-        if (next != null) open(next)
-        else {
-            if (data.next != null) {
-                cursors.add(data.next)
-                top = 0
-            }
-            returnToPage()
-        }
+        val rows = checkNotNull(index).rows(checkNotNull(group))
+        val position = rows.indexOfFirst { it.id == item.id }
+        val next = rows.getOrNull(position + 1)
+        if (position >= 0 && next != null) {
+            val nextPage = (position + 1) / ReviewIndex.PAGE
+            if (nextPage != pageNumber) top = 0
+            pageNumber = nextPage
+            open(next)
+        } else returnToPage()
     }
 
-    private fun submit(edit: ReviewEdit, data: ReviewPage) {
+    private fun submit(edit: ReviewEdit, data: ReviewIndex) {
         if (!active || saving || edit !== editor || !edit.canConfirm) return
         val item = edit.item
         val choice = edit.selected
@@ -508,7 +552,8 @@ internal class AlbumReviewPanel(
         request({
             val result = client.confirmReview(pair, item.id, data.names, payload)
             if (result.human != choice || result.revision <= item.revision) throw AlbumProtocolError()
-        }, { saved() }, { error ->
+            result
+        }, { saved(it) }, { error ->
             saving = false
             if (error is AlbumHttpError && error.status in listOf(401, 403, 404)) {
                 failure(error)
@@ -522,22 +567,24 @@ internal class AlbumReviewPanel(
         })
     }
 
-    private fun saved() {
+    private fun saved(result: ReviewItem) {
         saving = false
         Toast.makeText(host, "已写回电脑", Toast.LENGTH_SHORT).show()
-        if (filter != ReviewFilter.PENDING) {
-            returnToPage()
-            return
+        val previous = checkNotNull(index)
+        val fresh = previous.update(result)
+        index = fresh
+        if (group == ReviewBucket.PENDING) {
+            val before = previous.rows(ReviewBucket.PENDING)
+            val after = fresh.rows(ReviewBucket.PENDING)
+            val pos = before.indexOfFirst { it.id == result.id }
+            if (after.isNotEmpty()) {
+                val next = pos.coerceAtLeast(0) % after.size
+                if (next / ReviewIndex.PAGE != pageNumber) top = 0
+                pageNumber = next / ReviewIndex.PAGE
+                open(after[next])
+                return
+            }
         }
-        val previous = page?.items.orEmpty()
-        val index = previous.indexOfFirst { it.id == selection?.id }
-        preferredNext = previous.getOrNull(index + 1)?.id
-        selection = null
-        editor = null
-        photo = null
-        top = 0
-        heading.text = "照片复核"
-        back.text = "‹ 相册"
-        loadPage(advance = true)
+        returnToPage()
     }
 }
