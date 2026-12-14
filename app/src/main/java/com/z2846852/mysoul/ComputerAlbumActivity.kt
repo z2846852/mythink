@@ -65,6 +65,7 @@ class ComputerAlbumActivity : Activity() {
     private var log = AlbumDiagnostics()
     private var manual: AlbumAddress? = null
     private var report: AlertDialog? = null
+    private var indexPoll: Runnable? = null
 
     private fun dp(value: Int) = (resources.displayMetrics.density * value).toInt()
     private fun chip(label: String, onTap: () -> Unit) = Button(this).apply {
@@ -247,6 +248,9 @@ class ComputerAlbumActivity : Activity() {
 
     private fun reset() {
         epoch++
+        state.keepScreenOn = false
+        indexPoll?.let { state.removeCallbacks(it) }
+        indexPoll = null
         pending?.cancel(true)
         pending = null
         images.queue.clear()
@@ -404,46 +408,88 @@ class ComputerAlbumActivity : Activity() {
         val nonce = AlbumPair.nonce()
         val code = found.code(nonce)
         val trace = log
-        work("核对码  " + code + "\n请在电脑上核对，一致才点允许。", { trace.step("申请配对") { found.pair(nonce) } }, { token ->
+        state.keepScreenOn = true
+        work("核对码  " + code + "\n请在 45 秒内核对、选目录并允许。", {
+            trace.step("POST /v1/pair 申请配对") { found.pair(nonce) }
+        }, { token ->
+            state.keepScreenOn = false
             preferences.edit().putString("pair", token.encode()).putString("endpoint", found.endpoint.toString()).apply()
             pair = token
+            trace.add("已配对：手机已收到并保存电脑授权")
             if (!hostInput.hasFocus()) hostInput.setText(found.endpoint.toString())
             loadPage(null)
         }, ::showError)
     }
 
     private fun showError(error: Throwable) {
-        val message = AlbumDiagnostics.reason(error)
-        log.add("结果：" + message, true)
+        state.keepScreenOn = false
+        val expired = error is AlbumHttpError && error.status == 401
+        val stage = if (client != null && pair != null && !expired) "已保存配对 · 读取失败：" else ""
+        val message = stage + AlbumDiagnostics.reason(error)
+        log.add("结果（" + error.javaClass.simpleName + "）：" + message, true)
         retryNeeded = true
-        if (error is AlbumHttpError && error.status == 401) {
+        if (expired) {
             reset()
             preferences.edit().remove("pair").apply()
             status(message, "重新连接") { startSearch(manual) }
         } else status(message, "重试") { startSearch(manual) }
     }
 
-    private fun loadPage(cursor: String?) {
+    private fun waitForIndex(page: AlbumPage, started: Long, poll: Int) {
+        val elapsed = android.os.SystemClock.elapsedRealtime() - started
+        if (elapsed >= 300_000) {
+            log.add("索引仍未结束：已停止本次自动刷新，配对保留")
+            status("已配对 · 电脑仍在整理照片，自动刷新已暂停。", "刷新") { loadPage(null) }
+            return
+        }
+        val generation = epoch
+        busy = true
+        status(page.summary(0))
+        val task = Runnable {
+            if (generation != epoch) return@Runnable
+            indexPoll = null
+            busy = false
+            loadPage(null, started, poll + 1)
+        }
+        indexPoll = task
+        state.postDelayed(task, (poll + 1L).coerceAtMost(5L) * 1000L)
+    }
+
+    private fun loadPage(cursor: String?, started: Long = android.os.SystemClock.elapsedRealtime(), poll: Int = 0) {
         val current = client ?: return
         val credential = pair ?: return
         if (busy) return
         val trace = log
-        work("正在读取缩略图…", {
-            trace.step("验证授权 / 读取相册") { current.page(credential, cursor) }
+        val label = if (cursor == null) "GET /v1/photos 首屏" else "GET /v1/photos 下一页"
+        val message = if (poll > 0) state.text.toString() else "已保存配对 · 正在读取相册…"
+        work(message, {
+            val page = if (poll == 0) trace.step(label) { current.page(credential, cursor) }
+                else current.page(credential, null)
+            // Keep the original connection and pairing evidence in the bounded diagnostic log.
+            if (!page.indexing || poll % 5 == 0) trace.add(page.countLog(cursor == null))
+            page
         }, { page ->
             next = page.next
-            val fresh = page.items.filter { ids.add(it.id) }
-            if (fresh.isEmpty() && next != null) {
-                showError(AlbumHttpError(409))
+            if (page.indexing) {
+                waitForIndex(page, started, poll)
+            } else if (page.indexError || (cursor == null && page.total == 0)) {
+                status(page.summary(0), if (page.indexError) "重试" else "刷新") { loadPage(null) }
             } else {
-                photos.addAll(fresh)
-                status(if (photos.isEmpty()) "电脑相册里还没有照片。"
-                    else "只读 · 已加载 " + photos.size + " / " + page.total + " 张")
-                tiles.notifyDataSetChanged()
+                val fresh = page.items.filter { ids.add(it.id) }
+                if (fresh.isEmpty() && next != null) {
+                    showError(AlbumHttpError(409))
+                } else {
+                    photos.addAll(fresh)
+                    status(page.summary(photos.size))
+                    tiles.notifyDataSetChanged()
+                }
             }
         }, { failure ->
             if (cursor != null && failure is AlbumHttpError && failure.status == 409) startSearch()
-            else showError(failure)
+            else {
+                trace.add(label + " 失败：" + AlbumDiagnostics.reason(failure), true)
+                showError(failure)
+            }
         })
     }
 

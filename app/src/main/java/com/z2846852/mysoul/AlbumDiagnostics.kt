@@ -74,6 +74,8 @@ internal class AlbumDiagnostics {
             val causes = generateSequence(e) { it.cause }.take(8).toList()
             val status = causes.filterIsInstance<AlbumHttpError>().firstOrNull()?.status
             return when {
+                causes.any { it is org.json.JSONException || it is IllegalArgumentException } ->
+                    "相册响应格式异常，请检查电脑相册版本。"
                 causes.any { it is AlbumPinError } -> "TLS 证书指纹不符，未连接。请核对电脑身份，勿直接解除配对。"
                 causes.any { it is AlbumNoWifi } -> "没有可用的私网 Wi-Fi IPv4，请检查 Wi-Fi 和 VPN 的局域网权限。"
                 causes.any { it is AlbumOffLink } -> "目标不在本机 Wi-Fi 子网，或地址不可用。请核对电脑地址。"
@@ -95,7 +97,7 @@ internal class AlbumDiagnostics {
                 status != null -> when (status) {
                     401 -> "HTTP 401：配对已失效，请重新配对。"
                     403 -> "HTTP 403：电脑未允许本次连接。"
-                    408 -> "HTTP 408：配对超时，请在电脑旁重试。"
+                    408 -> "HTTP 408：配对超时，请重试并在 45 秒内选好目录、点允许。"
                     409 -> "HTTP 409：电脑正忙或相册有变化，请刷新。"
                     429 -> "HTTP 429：配对请求过于频繁，请稍后重试。"
                     else -> "HTTP $status：电脑相册暂不可用。"

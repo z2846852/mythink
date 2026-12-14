@@ -72,6 +72,25 @@ class ComputerAlbumTest {
         assertThrows(IllegalArgumentException::class.java) { AlbumPage.parse("""{"items":[],"next":"x","total":1}""",null) }
     }
 
+    @Test fun emptyIndexingFailureAndSuccessDoNotLookTheSame() {
+        fun read(extra: String) = AlbumPage.parse("""{"items":[],"total":0,"next":null$extra}""", null)
+        val empty = read("")
+        val pending = read(""","indexing":true,"indexed":12""")
+        val failure = read(""","indexError":true,"indexing":false""")
+        assertTrue(empty.summary(0).contains("0 张"))
+        assertTrue(pending.indexing && pending.summary(0).contains("已发现 12 张"))
+        assertTrue(failure.indexError && failure.summary(0).contains("索引失败"))
+        assertTrue(listOf(empty, pending, failure).all { it.summary(0).startsWith("已配对") })
+        val actual = AlbumPage.parse(
+            """{"items":[{"id":"secretPath"}],"total":7,"next":"secretCursor","indexing":false}""", null)
+        assertTrue(actual.summary(1).contains("1 / 7"))
+        assertTrue(actual.countLog(true).contains("GET /v1/photos 首屏 HTTP 200"))
+        assertTrue(actual.countLog(true).contains("本页 1 / 总数 7"))
+        assertFalse(actual.countLog(true).contains("secret"))
+        assertThrows(IllegalArgumentException::class.java) { read(""","indexing":true,"indexError":true""") }
+        assertThrows(IllegalArgumentException::class.java) { read(""","indexing":true,"indexed":-1""") }
+    }
+
     @Test fun strictPrivateEndpointAcceptsOnlyOriginOrInfoAndRejectsHostConfusion() {
         val host = AlbumAddress(address("192.168.8.22"), 44321)
         listOf("192.168.8.22", "192.168.8.22:44321", "https://192.168.8.22:44321",

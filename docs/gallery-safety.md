@@ -63,6 +63,15 @@ waits for **开始配对**; a saved pairing can verify access to the album.
 and a certificate fingerprint prefix, not credentials, codes or photo paths.
 No IP ranges are scanned and the app does not change VPN settings.
 
+The phone keeps the comparison code visible during the 45-second pairing
+window. A saved grant is not proof that any thumbnails were returned. The
+read-only list distinguishes indexing in progress, index failure, an empty
+response and a populated grid. While indexing, it retries the first page
+for up to five minutes, only while this view stays open. Use **刷新** to
+check again. An older desktop reporting zero rows cannot distinguish a
+missing index from an empty folder. The diagnostic log includes the request
+stage, returned count, total and index state, never a picture ID or cursor.
+
 - Discovery runs only in the PC view, using Android NSD and a subnet
   broadcast on private Wi-Fi. The Android app targets API 35. Revisit
   local-network permissions before raising the target to API 37.

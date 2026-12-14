@@ -70,7 +70,28 @@ internal class AlbumPair(val id: String, val pin: String, val token: String) {
 }
 
 internal data class PcPhoto(val id: String, val date: String)
-internal data class AlbumPage(val items: List<PcPhoto>, val next: String?, val total: Int) {
+internal data class AlbumPage(
+    val items: List<PcPhoto>, val next: String?, val total: Int,
+    val indexing: Boolean = false, val indexed: Int = 0, val indexError: Boolean = false
+) {
+    fun summary(loaded: Int): String = when {
+        indexing -> "已配对 · 电脑正在整理照片，已发现 " + indexed + " 张。完成后自动显示。"
+        indexError -> "已配对 · 电脑索引失败。请检查共享文件夹权限，稍后重试。"
+        total == 0 -> "已配对 · 电脑返回 0 张。请检查共享文件夹，或在电脑上刷新索引。"
+        else -> "已配对 · 只读 · 已加载 " + loaded + " / " + total + " 张"
+    }
+
+    fun countLog(first: Boolean): String {
+        val endpoint = if (first) "首屏" else "下一页"
+        val state = when {
+            indexing -> "索引中，已发现 " + indexed + " 张"
+            indexError -> "电脑索引失败"
+            total == 0 -> "无结果，请检查共享范围或索引"
+            else -> "已返回列表"
+        }
+        return "GET /v1/photos " + endpoint + " HTTP 200 · 本页 " + items.size + " / 总数 " + total + " · " + state
+    }
+
     companion object {
         const val LIMIT = 60
         val photoId = Regex("[A-Za-z0-9_-]{1,180}")
@@ -86,7 +107,15 @@ internal data class AlbumPage(val items: List<PcPhoto>, val next: String?, val t
             }
             val next = if (j.isNull("next")) null else j.getString("next")
             require(next == null || (next.length in 1..1024 && next != cursor && items.isNotEmpty()))
-            return AlbumPage(items, next, j.getInt("total").also { require(it >= items.size) })
+            val total = j.getInt("total")
+            require(total >= items.size && (items.isNotEmpty() || total == 0 || cursor != null))
+            // Older desktops have no index state. A pending/error response is never an empty album.
+            val pending = j.optBoolean("indexing")
+            val failed = j.optBoolean("indexError")
+            val indexed = j.optInt("indexed", 0)
+            require(indexed >= 0 && !(pending && failed))
+            if (pending || failed) require(cursor == null && total == 0 && items.isEmpty() && next == null)
+            return AlbumPage(items, next, total, pending, indexed, failed)
         }
     }
 }
