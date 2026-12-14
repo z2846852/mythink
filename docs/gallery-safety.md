@@ -63,6 +63,15 @@ waits for **开始配对**; a saved pairing can verify access to the album.
 and a certificate fingerprint prefix, not credentials, codes or photo paths.
 No IP ranges are scanned and the app does not change VPN settings.
 
+For a scanned, typed or remembered on-link address only, Android can reject
+explicit Wi-Fi binding while a VPN is active. On a permission-denied socket
+error, the phone retries only the anonymous HTTPS info check once through
+the default route, respecting the VPN, without an HTTP proxy. Discovery stays
+on Wi-Fi. No fallback occurs for timeouts, certificate, protocol or HTTP errors.
+The selected route is logged. Subsequent requests still require a matched
+certificate, the same physical Wi-Fi address and prefix, and the same default
+network. A cellular-only default is ineligible. Refresh after a network change.
+
 The phone keeps the comparison code visible during the 45-second pairing
 window. A saved grant is not proof that any thumbnails were returned. The
 read-only list distinguishes indexing in progress, index failure, an empty

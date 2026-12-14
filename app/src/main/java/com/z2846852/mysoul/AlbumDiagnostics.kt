@@ -40,6 +40,7 @@ internal data class AlbumAddress(val ip: Inet4Address, val port: Int) {
 
 internal class AlbumNoWifi : IOException()
 internal class AlbumOffLink : IOException()
+internal class AlbumRouteChanged : IOException()
 internal class AlbumNotFound : IOException()
 internal class AlbumProtocolError : IOException()
 
@@ -70,6 +71,21 @@ internal class AlbumDiagnostics {
     }
 
     companion object {
+        // Android can wrap errno in ConnectException, SocketException or SecurityException.
+        // Never change routes in response to a handshake, HTTP, protocol or timeout failure.
+        fun bindingDenied(e: Throwable): Boolean {
+            val causes = generateSequence(e) { it.cause }.take(8).toList()
+            if (causes.any { it is SSLException || it is CertificateException || it is AlbumHttpError ||
+                it is AlbumProtocolError || it is SocketTimeoutException || it is NoRouteToHostException }) return false
+            return causes.any { cause ->
+                val text = cause.message.orEmpty()
+                (cause is IOException || cause is SecurityException || cause.javaClass.name == "android.system.ErrnoException") &&
+                    (deniedErrno.containsMatchIn(text) || text.contains("operation not permitted", true) ||
+                        text.contains("permission denied", true))
+            }
+        }
+        private val deniedErrno = Regex("""\b(EPERM|EACCES)\b""", RegexOption.IGNORE_CASE)
+
         fun reason(e: Throwable): String {
             val causes = generateSequence(e) { it.cause }.take(8).toList()
             val status = causes.filterIsInstance<AlbumHttpError>().firstOrNull()?.status
@@ -78,9 +94,10 @@ internal class AlbumDiagnostics {
                     "相册响应格式异常，请检查电脑相册版本。"
                 causes.any { it is AlbumPinError } -> "TLS 证书指纹不符，未连接。请核对电脑身份，勿直接解除配对。"
                 causes.any { it is AlbumNoWifi } -> "没有可用的私网 Wi-Fi IPv4，请检查 Wi-Fi 和 VPN 的局域网权限。"
+                causes.any { it is AlbumRouteChanged } -> "当前路由无法确认仍在原 Wi-Fi 下，已停止连接。请确认 Wi-Fi 和 VPN 状态后刷新。"
                 causes.any { it is AlbumOffLink } -> "目标不在本机 Wi-Fi 子网，或地址不可用。请核对电脑地址。"
                 causes.any { it is AlbumNotFound } -> "未发现电脑。请确认 Windows 相册已打开，或试手动直连。"
-                causes.any { it is SecurityException } -> "系统拒绝访问，请检查本地网络及 VPN 的局域网权限。"
+                bindingDenied(e) || causes.any { it is SecurityException } -> "系统拒绝访问，请检查本地网络及 VPN 的局域网权限。"
                 causes.any { it is SocketTimeoutException } -> "连接或读取超时，请检查地址、防火墙与 VPN 的局域网规则。"
                 causes.any { it is NoRouteToHostException } -> "没有到电脑的路由，请检查 Wi-Fi 隔离与 VPN 的局域网规则。"
                 causes.any { it is ConnectException || it is SocketException } -> when {
@@ -89,8 +106,6 @@ internal class AlbumDiagnostics {
                         it.message.orEmpty().contains("refused", true) } -> "连接被拒绝，请检查 Windows 相册是否已启动、端口是否正确。"
                     causes.any { it.message.orEmpty().contains("ENETUNREACH", true) ||
                         it.message.orEmpty().contains("EHOSTUNREACH", true) } -> "网络不可达，请检查 Wi-Fi 隔离与 VPN 的局域网规则。"
-                    causes.any { it.message.orEmpty().contains("EPERM",true) ||
-                        it.message.orEmpty().contains("EACCES",true) } -> "系统拒绝连接，请检查本地网络及 VPN 访问规则。"
                     else -> "连接失败，请检查电脑端口和本机的局域网访问权限。"
                 }
                 causes.any { it is SSLException || it is CertificateException } -> "TLS 握手失败，请检查设备时间与电脑证书。"

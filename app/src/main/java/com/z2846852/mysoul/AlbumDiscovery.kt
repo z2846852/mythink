@@ -16,18 +16,26 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Proxy
 import java.net.SocketTimeoutException
+import java.net.URL
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.HttpsURLConnection
 
-/** No cellular or proxy fallback. Diagnose only this Wi-Fi and the selected album, never scan. */
+/** Discovery stays on Wi-Fi. Only a known private address can retry via the OS route. */
 @Suppress("DEPRECATION")
-internal class AlbumDiscovery(context: Context, private val log: AlbumDiagnostics) {
+internal class AlbumDiscovery(
+    context: Context,
+    private val log: AlbumDiagnostics,
+    private val systemOpen: (URL) -> HttpsURLConnection = { it.openConnection(Proxy.NO_PROXY) as HttpsURLConnection }
+) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val nsd = context.getSystemService(NsdManager::class.java)
 
-    private data class Link(val network: Network, val ip: Inet4Address, val bits: Int, val device: String?) {
+    private data class Link(
+        val network: Network, val ip: Inet4Address, val bits: Int, val device: String?,
+        val defaultNetwork: Network?
+    ) {
         fun accepts(address: AlbumAddress) = AlbumHost.sameLan(ip, bits, address.ip)
     }
 
@@ -54,7 +62,7 @@ internal class AlbumDiscovery(context: Context, private val log: AlbumDiagnostic
                 val ip = it.address as? Inet4Address ?: return@mapNotNull null
                 if (!ip.isSiteLocalAddress || it.prefixLength !in 1..30) return@mapNotNull null
                 log.add("Wi-Fi：" + ip.hostAddress + "/" + it.prefixLength)
-                Link(network, ip, it.prefixLength, props.interfaceName)
+                Link(network, ip, it.prefixLength, props.interfaceName, active)
             }
         }
         if (links.isEmpty()) throw AlbumNoWifi()
@@ -92,16 +100,45 @@ internal class AlbumDiscovery(context: Context, private val log: AlbumDiagnostic
             }
             // A filtered or failed echo/TCP probe must not suppress the actual HTTPS test.
             runCatching {
-                log.step("TCP "+address) {
+                log.step("TCP（绑定 Wi-Fi）"+address) {
                     link.network.socketFactory.createSocket().use {
                         it.connect(InetSocketAddress(address.ip, address.port), 3500)
                     }
                 }
             }
         }
-        return AlbumClient.open(address, id, previous, { url ->
-            link.network.openConnection(url, Proxy.NO_PROXY) as HttpsURLConnection
-        }, log)
+        try {
+            return AlbumClient.open(address, id, previous, { url ->
+                link.network.openConnection(url, Proxy.NO_PROXY) as HttpsURLConnection
+            }, log)
+        } catch (e: Exception) {
+            // Only anonymous /info is retried. Never replay pairing, an authenticated
+            // request or a host suggested by mDNS/UDP, even if its ID looks familiar.
+            if (id != null || !AlbumDiagnostics.bindingDenied(e)) throw e
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+        }
+        log.add("绑定 Wi-Fi 被系统拒绝；仅向同一地址重试 TCP / HTTPS，使用系统默认路由（保留 VPN）")
+        return AlbumClient.open(address, null, previous, { url ->
+            // Check again before every request, including pair, page and thumbnail.
+            if (!canUseDefault(link, address)) throw AlbumRouteChanged()
+            systemOpen(url)
+        }, log).also { log.add("系统默认路由：TCP / HTTPS 成功，后续沿用本次路由") }
+    }
+
+    private fun canUseDefault(link: Link, address: AlbumAddress): Boolean {
+        val cm = connectivity ?: return false
+        val active = cm.activeNetwork ?: return false
+        if (active != link.defaultNetwork || !link.accepts(address)) return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        if (active != link.network && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return false
+        val physical = cm.getNetworkCapabilities(link.network) ?: return false
+        if (!physical.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            !physical.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return false
+        return cm.getLinkProperties(link.network)?.linkAddresses?.any {
+            it.address == link.ip && it.prefixLength == link.bits
+        } == true
     }
 
     private fun discover(link: Link, previous: AlbumPair?, target: AlbumAddress?, diagnose: Boolean): AlbumClient {

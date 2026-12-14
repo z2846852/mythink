@@ -323,8 +323,8 @@ class ComputerAlbumActivity : Activity() {
             hostInput.error = "请用电脑的私网 IPv4:端口或 HTTPS 地址"
             return
         }
-        val known = client?.endpoint ?: lastAddress()
-        startSearch(address ?: known, diagnose)
+        // A discovery-only candidate is not a user-selected address, even during diagnostics.
+        startSearch(address ?: lastAddress(), diagnose)
     }
 
     private fun showReport() {

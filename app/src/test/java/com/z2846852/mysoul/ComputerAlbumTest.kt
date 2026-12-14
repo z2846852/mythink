@@ -145,6 +145,24 @@ class ComputerAlbumTest {
         assertEquals(60, log.report().lines().size)
     }
 
+    @Test fun onlyExplicitPermissionErrorsCanTriggerRouteRetry() {
+        val denied = java.net.ConnectException("connect failed: EACCES (Permission denied)")
+        val wrapped = java.io.IOException("connect").apply { initCause(denied) }
+        for (e in listOf(denied, wrapped, java.net.SocketException("connect failed: EPERM"),
+            java.net.SocketException("Operation not permitted"), SecurityException("Permission denied"))) {
+            assertTrue(AlbumDiagnostics.bindingDenied(e))
+        }
+        for (e in listOf(SecurityException("unrelated"), AlbumHttpError(401), AlbumHttpError(403),
+            AlbumPinError(), AlbumProtocolError(), java.net.ConnectException("ECONNREFUSED"),
+            java.net.SocketException("not_EPERM"), java.net.SocketTimeoutException("timeout"),
+            javax.net.ssl.SSLHandshakeException("handshake failed").apply { initCause(denied) },
+            java.security.cert.CertificateException("EPERM"), java.net.NoRouteToHostException("EACCES"),
+            AlbumHttpError(401).apply { initCause(denied) })) {
+            assertFalse(AlbumDiagnostics.bindingDenied(e))
+        }
+        assertTrue(AlbumDiagnostics.reason(AlbumRouteChanged()).contains("刷新"))
+    }
+
     @Test fun rejectConflictingDiscoveryIdentityBeforeSocket() {
         val endpoint = AlbumAddress(address("192.168.2.8"), 44321)
         val prior = AlbumPair("a".repeat(32), pin, secret)
