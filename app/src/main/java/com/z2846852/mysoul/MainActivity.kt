@@ -866,8 +866,8 @@ class MainActivity:Activity() {
         prefs.edit().putString("diary_auto_day",day).apply()
         diarySync(includeJots=false)
     }
-    override fun onResume(){super.onResume();diaryDaily();featureUsage.onOpen(token)}
-    override fun onPause(){diaryFlush?.invoke();super.onPause()}
+    override fun onResume(){super.onResume();updater.onHostResumed();diaryDaily();featureUsage.onOpen(token)}
+    override fun onPause(){updater.onHostPaused();diaryFlush?.invoke();super.onPause()}
     private fun diarySync(includeJots:Boolean=true,onlyJots:Boolean=false,refreshFinance:Boolean=false){
         if(diaryRunning||diaryFlush!=null)return
         if(token.isBlank()){toast("请在设置配置日记仓库 PAT");return}
