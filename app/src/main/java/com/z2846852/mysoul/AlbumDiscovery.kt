@@ -61,11 +61,16 @@ internal class AlbumDiscovery(context: Context, private val log: AlbumDiagnostic
         return links.firstOrNull { target == null || it.accepts(target) } ?: links.first()
     }
 
-    fun find(previous: AlbumPair?, target: AlbumAddress?, diagnose: Boolean): AlbumClient {
+    fun find(previous: AlbumPair?, target: AlbumAddress?, diagnose: Boolean,
+             onLocalTarget: (AlbumAddress) -> Unit = {}): AlbumClient {
         log.add(if (previous == null) "配对：无保存凭据，不会自动申请" else "配对：已有凭据，先核对证书")
         target?.let { log.add("直连目标："+it) }
         val link = log.step("检查 Wi-Fi 路由") { wifi(target) }
-        if (!diagnose && target != null) return verify(link, target, null, previous, false)
+        if (target != null) {
+            if (!link.accepts(target)) throw AlbumOffLink()
+            onLocalTarget(target)
+            if (!diagnose) return verify(link, target, null, previous, false)
+        }
         return discover(link, previous, target, diagnose)
     }
 
@@ -200,7 +205,7 @@ internal class AlbumDiscovery(context: Context, private val log: AlbumDiagnostic
         if (diagnose) {
             if (target != null) return verify(link, target, null, previous, true)
             found?.let { return verify(link, AlbumAddress(it.ip, it.port), it.id, previous, true) }
-            log.add("Ping、TCP、HTTPS：没有已知目标。请粘贴电脑显示的地址后再诊断。")
+            log.add("Ping、TCP、HTTPS：没有已知目标。请扫码或粘贴电脑地址后再诊断。")
         }
         throw failure ?: AlbumNotFound()
     }

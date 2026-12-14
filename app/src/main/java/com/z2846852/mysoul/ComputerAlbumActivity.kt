@@ -4,6 +4,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
+import com.google.zxing.client.android.Intents
+import com.journeyapps.barcodescanner.ScanOptions
 import android.text.InputType
 import android.widget.EditText
 import android.widget.ScrollView
@@ -35,6 +38,8 @@ import java.util.concurrent.TimeUnit
 
 /** A separate read-only surface: no local MediaStore, meal, journal or upload actions. */
 class ComputerAlbumActivity : Activity() {
+    private companion object { const val SCAN_ADDRESS = 4310 }
+    private var scanning = false
     private val preferences by lazy { getSharedPreferences("computer_album_v1", MODE_PRIVATE) }
     private val control = Executors.newFixedThreadPool(2)
     private val images = ThreadPoolExecutor(3, 3, 0L, TimeUnit.MILLISECONDS,
@@ -79,6 +84,7 @@ class ComputerAlbumActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        scanning = savedInstanceState?.getBoolean("scanning") == true
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(SoulColors.bg)
@@ -95,7 +101,8 @@ class ComputerAlbumActivity : Activity() {
             }
         }
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        bar.addView(chip("‹ 手机相册") { finish() }, LinearLayout.LayoutParams(dp(94), dp(46)))
+        bar.addView(chip("‹ 相册") { finish() }.apply { contentDescription = "返回手机相册" },
+            LinearLayout.LayoutParams(dp(66), dp(46)))
         bar.addView(TextView(this).apply {
             text = "电脑相册"
             gravity = Gravity.CENTER
@@ -103,8 +110,10 @@ class ComputerAlbumActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(SoulColors.text)
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        forget = chip("⋯") { confirmForget() }.apply { contentDescription = "解除配对" }
-        bar.addView(forget, LinearLayout.LayoutParams(dp(44), dp(46)))
+        bar.addView(chip("扫码") { scanAddress() }.apply { contentDescription = "扫码填写电脑地址" },
+            LinearLayout.LayoutParams(dp(50), dp(46)))
+        forget = chip("⋯") { confirmForget() }
+        bar.addView(forget, LinearLayout.LayoutParams(dp(44), dp(46)).apply { marginStart = dp(4) })
         bar.addView(chip("刷新") { startSearch() }, LinearLayout.LayoutParams(dp(54), dp(46)).apply {
             marginStart = dp(4)
         })
@@ -118,6 +127,7 @@ class ComputerAlbumActivity : Activity() {
             setTextSize(14f)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setText(lastAddress()?.toString().orEmpty())
         }
         tools.addView(hostInput, LinearLayout.LayoutParams(0, dp(48), 1f))
         fun tool(label: String, tap: () -> Unit) = tools.addView(
@@ -175,6 +185,51 @@ class ComputerAlbumActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        if (!scanning) startSearch()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("scanning", scanning)
+        super.onSaveInstanceState(outState)
+    }
+
+    // The embedded, non-exported camera activity handles permission only after a tap.
+    // Never open a scanned URL, store a frame, or interpret the QR as a credential.
+    private fun scanAddress() {
+        if (scanning) return
+        val intent = ScanOptions()
+            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            .setOrientationLocked(false)
+            .setPrompt("请对准 Windows 相册的二维码")
+            .setBeepEnabled(false)
+            .setBarcodeImageEnabled(false)
+            .addExtra(Intents.Scan.SHOW_MISSING_CAMERA_PERMISSION_DIALOG, false)
+            .createScanIntent(this)
+        scanning = true
+        try {
+            startActivityForResult(intent, SCAN_ADDRESS)
+        } catch (_: RuntimeException) {
+            scanning = false
+            Toast.makeText(this, "无法启动扫码，可粘贴电脑地址。", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != SCAN_ADDRESS) return
+        scanning = false
+        if (resultCode == RESULT_OK) {
+            val address = AlbumAddress.fromQr(data?.getStringExtra(Intents.Scan.RESULT))
+            if (address != null) {
+                hostInput.error = null
+                hostInput.setText(address.toString())
+                startSearch(address)
+                return
+            }
+            Toast.makeText(this, "不是电脑相册的局域网地址，原地址未变。", Toast.LENGTH_LONG).show()
+        } else if (data?.getBooleanExtra(Intents.Scan.MISSING_CAMERA_PERMISSION, false) == true) {
+            Toast.makeText(this, "未授权相机，仍可粘贴地址或自动发现电脑。", Toast.LENGTH_LONG).show()
+        }
         startSearch()
     }
 
@@ -207,11 +262,14 @@ class ComputerAlbumActivity : Activity() {
     }
 
     private fun confirmForget() {
-        AlertDialog.Builder(this).setTitle("解除配对？")
-            .setMessage("只清除手机上的连接凭据。下次连接需要在电脑上重新允许。")
+        val label = if (pair == null) "忘记地址" else "解除配对"
+        AlertDialog.Builder(this).setTitle(label + "？")
+            .setMessage(if (pair == null) "清除手机上记住的电脑地址。"
+                else "清除手机上的电脑地址和连接凭据。下次连接需要在电脑上重新允许。")
             .setNegativeButton("取消", null)
-            .setPositiveButton("解除配对") { _, _ ->
+            .setPositiveButton(label) { _, _ ->
                 preferences.edit().remove("pair").remove("endpoint").apply()
+                hostInput.error = null
                 hostInput.text.clear()
                 startSearch()
             }.show()
@@ -223,7 +281,20 @@ class ComputerAlbumActivity : Activity() {
         action.visibility = if (button == null) View.GONE else View.VISIBLE
         action.text = button.orEmpty()
         action.setOnClickListener { tap() }
-        forget.visibility = if (pair == null) View.GONE else View.VISIBLE
+        updateForget()
+    }
+
+    private fun lastAddress() = AlbumAddress.parse(preferences.getString("endpoint", "").orEmpty())
+
+    private fun updateForget() {
+        forget.contentDescription = if (pair == null) "忘记地址" else "解除配对"
+        forget.visibility = if (pair != null || lastAddress() != null) View.VISIBLE else View.GONE
+    }
+
+    private fun remember(address: AlbumAddress) {
+        preferences.edit().putString("endpoint", address.toString()).apply()
+        if (!hostInput.hasFocus()) hostInput.setText(address.toString())
+        updateForget()
     }
 
     private fun <T> work(message: String, run: () -> T, ok: (T) -> Unit, fail: (Throwable) -> Unit) {
@@ -248,7 +319,7 @@ class ComputerAlbumActivity : Activity() {
             hostInput.error = "请用电脑的私网 IPv4:端口或 HTTPS 地址"
             return
         }
-        val known = client?.endpoint ?: AlbumAddress.parse(preferences.getString("endpoint", "").orEmpty())
+        val known = client?.endpoint ?: lastAddress()
         startSearch(address ?: known, diagnose)
     }
 
@@ -284,36 +355,46 @@ class ComputerAlbumActivity : Activity() {
         log = AlbumDiagnostics()
         val trace = log
         trace.add("My Think · " + if (diagnose) "一键诊断" else if (address == null) "自动发现" else "手动直连")
+        val generation = epoch
         manual = address
         val saved = AlbumPair.decode(preferences.getString("pair", null))
         pair = saved
-        hostInput.clearFocus()
+        // Avoid overwriting an address being edited when discovery completes.
+        state.isFocusableInTouchMode = true
+        state.requestFocus()
         val message = when {
             diagnose -> "正在诊断局域网连接…"
-            address != null -> "正在直连电脑…"
+            address != null -> "正在直连 " + address + "…"
             else -> "正在查找电脑…请在同一网络打开 Windows 相册。"
         }
         work(message, {
             val discovery = AlbumDiscovery(applicationContext, trace)
-            val last = AlbumAddress.parse(preferences.getString("endpoint", "").orEmpty())
-            if (address == null && !diagnose && saved != null && last != null) {
-                trace.add("先验证上次配对地址")
+            val last = lastAddress()
+            if (address == null && !diagnose && last != null) {
+                trace.add("先验证上次局域网地址")
                 try {
                     discovery.find(saved, last, false)
                 } catch (failure: Exception) {
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                    trace.add("旧地址不可用，重新查找已配对电脑：" + AlbumDiagnostics.reason(failure))
-                    discovery.find(saved, null, false)
+                    trace.add("旧地址不可用，重新查找电脑：" + AlbumDiagnostics.reason(failure))
+                    try {
+                        discovery.find(saved, null, false)
+                    } catch (_: AlbumNotFound) {
+                        throw failure
+                    }
                 }
-            } else discovery.find(saved, address, diagnose)
+            } else discovery.find(saved, address, diagnose) { local ->
+                // Record only a valid on-link address, even if TCP, TLS or pairing fails.
+                runOnUiThread { if (generation == epoch) remember(local) }
+            }
         }, { found ->
             client = found
             if (saved != null) {
-                preferences.edit().putString("endpoint", found.endpoint.toString()).apply()
+                remember(found.endpoint)
                 loadPage(null)
             } else {
                 trace.add("配对：等待手动点击「开始配对」，未发送配对请求")
-                status("已连接电脑，首次配对需在电脑上确认。", "开始配对") { requestPair(found) }
+                status("已找到 " + found.endpoint + "，首次配对需在电脑上确认。", "开始配对") { requestPair(found) }
             }
         }, ::showError)
         if (diagnose) showReport()
@@ -326,6 +407,7 @@ class ComputerAlbumActivity : Activity() {
         work("核对码  " + code + "\n请在电脑上核对，一致才点允许。", { trace.step("申请配对") { found.pair(nonce) } }, { token ->
             preferences.edit().putString("pair", token.encode()).putString("endpoint", found.endpoint.toString()).apply()
             pair = token
+            if (!hostInput.hasFocus()) hostInput.setText(found.endpoint.toString())
             loadPage(null)
         }, ::showError)
     }

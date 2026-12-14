@@ -44,11 +44,17 @@ Gallery opens **手机相册** as before. Tap **电脑相册** on the same Wi-Fi
 as the Windows viewer. No URL or local media permission is needed to browse
 the PC. For the first connection tap **开始配对**; only approve on Windows
 if the two eight-character codes match. Windows chooses the shared folder.
-The next visit first checks the last paired private address over Wi-Fi. If the
-PC has moved, discovery can locate it again; the certificate must still match.
+If discovery fails, tap **扫码** and point at the Windows album QR, or paste
+the PC's private IPv4:port or HTTPS origin and tap **直连**. Scanning runs
+locally with the optional camera permission. It accepts only a private HTTPS
+address and checks the same route and identity as manual entry. Scanning
+never opens a browser, saves camera frames, or grants trust.
 
-If discovery fails, paste the PC's private IPv4:port or HTTPS origin into the
-address field and tap **直连**. Only an on-link, non-broadcast address is eligible.
+Once validated on this Wi-Fi, a submitted address is remembered privately
+before connecting, even if the PC is offline or pairing fails. It is filled in
+automatically on the next visit. Only on-link, non-broadcast addresses can be
+contacted. If the PC moved, discovery can locate the paired PC by its identity;
+the certificate must still match.
 **一键诊断** checks the visible Wi-Fi/VPN state, mDNS and UDP separately, then
 the entered, remembered or discovered target. The reachability hint is not a
 definitive ICMP ping; TCP and pinned HTTPS checks still run. A new connection
@@ -67,8 +73,9 @@ No IP ranges are scanned and the app does not change VPN settings.
 - Results load in pages of 60; tap an image to inspect its thumbnail.
   The app keeps a bounded in-memory cache only. It does not request originals,
   synchronize, upload, delete, or add PC images to the phone's local catalog.
-- Use **刷新** after reconnecting; **⋯ → 解除配对** removes this phone's
-  saved credential. Revoke access on Windows to invalidate the token itself.
+- Use **刷新** after reconnecting; **⋯ → 忘记地址** clears an unpaired
+  address, and **⋯ → 解除配对** clears both the address and the saved
+  credential. Revoke on Windows to invalidate the token itself.
 
 Handset check: confirm the unpaired and offline states, reject a pairing,
 pair again, scroll past 60 thumbnails, back out to the unchanged phone grid,

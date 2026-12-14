@@ -90,6 +90,20 @@ class ComputerAlbumTest {
         assertFalse(AlbumHost.sameLan(local, 25, address("192.168.2.255")))
     }
 
+    @Test fun qrOnlyAcceptsPrivateHttpsAndRetainsOnlyNormalizedEndpoint() {
+        val target = "192.168.8.22:44321"
+        for (value in listOf("https://$target", "https://$target/", "HTTPS://$target/v1/info")) {
+            val address = checkNotNull(AlbumAddress.fromQr(value))
+            assertEquals(target, address.toString())
+            assertEquals(address, AlbumAddress.parse(address.toString()))
+        }
+        for (invalid in listOf(null, "", target, "http://$target", "https://8.8.8.8:44321",
+            "https://$target/v1/pair", "https://$target?token=unsafe", "https://$target@host.test",
+            "https://$target#pin", "intent://external", "https://$target\nfoo")) {
+            assertNull(AlbumAddress.fromQr(invalid))
+        }
+    }
+
     @Test fun diagnosticsClassifyAndNeverIncludeExternalErrorBodies() {
         val log = AlbumDiagnostics()
         val raw = "Bearer $secret /private/test.jpg hello 4321ABCD"

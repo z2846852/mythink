@@ -20,6 +20,11 @@ internal data class AlbumAddress(val ip: Inet4Address, val port: Int) {
             """(?:https://)?([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?::([1-9][0-9]{0,4}))?(?:/v1/info)?/?""",
             RegexOption.IGNORE_CASE
         )
+        fun fromQr(value: String?): AlbumAddress? {
+            val text = value?.trim() ?: return null
+            if (!text.startsWith("https://", ignoreCase = true)) return null
+            return parse(text)
+        }
         fun parse(value: String): AlbumAddress? {
             val m = form.matchEntire(value.trim()) ?: return null
             val octets = m.groupValues[1].split(".").map {
