@@ -259,10 +259,13 @@ class GalleryActivity:Activity(){
         val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(0,dp(2),0,dp(2))}
         header.addView(toolbarChip("‹"){if(scope.active&&day!=null)closeDay() else finish()}.apply{contentDescription="返回"},
             LinearLayout.LayoutParams(dp(44),dp(46)))
-        header.addView(label("相册").apply{
-            textSize=23f;maxLines=1;setTypeface(typeface,Typeface.BOLD);gravity=Gravity.CENTER_VERTICAL
-            setPadding(dp(12),0,0,0)
+        header.addView(label("手机相册").apply{
+            textSize=16f;maxLines=1;setTypeface(typeface,Typeface.BOLD);gravity=Gravity.CENTER
+            setPadding(0,0,0,0)
         },LinearLayout.LayoutParams(0,dp(46),1f))
+        header.addView(toolbarChip("电脑相册"){
+            startActivity(Intent(this, ComputerAlbumActivity::class.java))
+        }, LinearLayout.LayoutParams(dp(70),dp(46)).apply{marginEnd=dp(5)})
         header.addView(toolbarChip("搜索"){
             val show=searchPanel.visibility!=View.VISIBLE
             searchPanel.visibility=if(show)View.VISIBLE else View.GONE

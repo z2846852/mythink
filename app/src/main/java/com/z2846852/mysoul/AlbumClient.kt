@@ -1,0 +1,199 @@
+package com.z2846852.mysoul
+
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.util.Locale
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
+
+/** No hostnames, paths or full photo URLs come from discovery or the picture index. */
+internal data class AlbumHost(val id: String, val ip: Inet4Address, val port: Int) {
+    init {
+        require(id.matches(Regex("[a-f0-9]{32}")))
+        require(ip.isSiteLocalAddress && port in 1..65535)
+    }
+
+    companion object {
+        const val TYPE = "_mythink-album._tcp."
+        const val DISCOVERY_PORT = 42736
+        const val PROBE = "MYTHINK_ALBUM_DISCOVER_V1"
+
+        fun fromUdp(source: InetAddress, body: String): AlbumHost? = runCatching {
+            val reply = JSONObject(body)
+            require(reply.getInt("v") == 1)
+            AlbumHost(reply.getString("id"), source as Inet4Address, reply.getInt("port"))
+        }.getOrNull()
+
+        fun sameLan(local: Inet4Address, length: Int, peer: Inet4Address): Boolean {
+            if (!peer.isSiteLocalAddress || peer == local || length !in 1..30) return false
+            return (0 until length).all { bit ->
+                val mask = 128 shr (bit % 8)
+                (local.address[bit / 8].toInt() xor peer.address[bit / 8].toInt()) and mask == 0
+            }
+        }
+    }
+}
+
+internal class AlbumPair(val id: String, val pin: String, val token: String) {
+    init {
+        require(id.matches(Regex("[a-f0-9]{32}")) && pin.matches(Regex("[a-f0-9]{64}")))
+        require(token.matches(Regex("[a-zA-Z0-9.=_~+/-]{24,512}")))
+    }
+    fun encode(): String = JSONObject().put("id", id).put("pin", pin).put("token", token).toString()
+
+    companion object {
+        fun decode(value: String?): AlbumPair? = runCatching {
+            val j = JSONObject(value ?: return null)
+            AlbumPair(j.getString("id"), j.getString("pin"), j.getString("token"))
+        }.getOrNull()
+        private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(Locale.ROOT, it) }
+        fun sha(bytes: ByteArray) = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        fun nonce() = hex(ByteArray(16).also { SecureRandom().nextBytes(it) })
+        fun checkCode(pin: String, nonce: String) =
+            sha((pin + nonce).toByteArray(Charsets.US_ASCII)).take(8).uppercase(Locale.ROOT)
+    }
+}
+
+internal data class PcPhoto(val id: String, val date: String)
+internal data class AlbumPage(val items: List<PcPhoto>, val next: String?, val total: Int) {
+    companion object {
+        const val LIMIT = 60
+        val photoId = Regex("[A-Za-z0-9_-]{1,180}")
+        fun parse(text: String, cursor: String?): AlbumPage {
+            val j = JSONObject(text)
+            val array = j.getJSONArray("items")
+            require(array.length() <= LIMIT)
+            val items = List(array.length()) { i ->
+                val item = array.getJSONObject(i)
+                val id = item.getString("id")
+                require(id.matches(photoId))
+                PcPhoto(id, item.optString("date").takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }.orEmpty())
+            }
+            val next = if (j.isNull("next")) null else j.getString("next")
+            require(next == null || (next.length in 1..1024 && next != cursor && items.isNotEmpty()))
+            return AlbumPage(items, next, j.getInt("total").also { require(it >= items.size) })
+        }
+    }
+}
+
+internal class AlbumHttpError(val status: Int) : IOException()
+internal class AlbumPinError : CertificateException()
+
+/**
+ * The only unpinned request is anonymous GET /v1/info. Pairing is bound to that leaf
+ * and a fresh client nonce. An existing credential must never be sent before pinning,
+ * even if another computer advertises the same service ID.
+ */
+internal class AlbumClient(
+    val host: AlbumHost,
+    private val connect: (URL) -> HttpsURLConnection,
+    private val expectedPin: String?
+) {
+    @Volatile private var observed: String? = null
+    private val socketFactory = SSLContext.getInstance("TLS").apply {
+        init(null, arrayOf(object : X509TrustManager {
+            override fun getAcceptedIssuers() = emptyArray<X509Certificate>()
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
+                throw CertificateException()
+            }
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                val leaf = chain.firstOrNull() ?: throw CertificateException()
+                leaf.checkValidity()
+                val pin = AlbumPair.sha(leaf.encoded)
+                if (!pin.startsWith(host.id) || (expectedPin != null && pin != expectedPin)) throw AlbumPinError()
+                if (expectedPin == null) leaf.verify(leaf.publicKey)
+                observed = pin
+            }
+        }), null)
+    }.socketFactory
+
+    private fun request(
+        path: String, pair: AlbumPair? = null, post: ByteArray? = null, thumb: Boolean = false
+    ): ByteArray {
+        require(expectedPin != null || (path == "/v1/info" && pair == null && post == null))
+        require(pair == null || (pair.id == host.id && pair.pin == expectedPin))
+        val connection = connect(URL("https://" + host.ip.hostAddress + ":" + host.port + path))
+        try {
+            connection.sslSocketFactory = socketFactory
+            connection.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
+                runCatching {
+                    AlbumPair.sha(session.peerCertificates.first().encoded) == (expectedPin ?: observed)
+                }.getOrDefault(false)
+            }
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.connectTimeout = 3500
+            connection.readTimeout = when {
+                post != null -> 55000
+                path == "/v1/info" -> 3500
+                else -> 12000
+            }
+            connection.setRequestProperty("Accept", if (thumb) "image/jpeg" else "application/json")
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            if (pair != null) connection.setRequestProperty("Authorization", "Bearer " + pair.token)
+            if (post != null) {
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setFixedLengthStreamingMode(post.size)
+                connection.outputStream.use { it.write(post) }
+            }
+            val status = connection.responseCode
+            if (status != 200) throw AlbumHttpError(status)
+            if (thumb && connection.contentType?.substringBefore(';') != "image/jpeg") throw IOException()
+            val cap = if (thumb) 2 * 1024 * 1024 else 128 * 1024
+            if (connection.contentLengthLong > cap) throw IOException()
+            return connection.inputStream.use { it.readBounded(cap) }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun info(): String {
+        val info = JSONObject(request("/v1/info").toString(Charsets.UTF_8))
+        require(info.getInt("v") == 1 && info.getString("id") == host.id)
+        return expectedPin ?: checkNotNull(observed)
+    }
+
+    fun code(nonce: String): String = AlbumPair.checkCode(checkNotNull(expectedPin), nonce)
+
+    fun pair(nonce: String): AlbumPair {
+        val pin = checkNotNull(expectedPin)
+        val body = JSONObject().put("name", "My Think").put("nonce", nonce).toString().toByteArray()
+        val json = JSONObject(request("/v1/pair", post = body).toString(Charsets.UTF_8))
+        return AlbumPair(host.id, pin, json.getString("token"))
+    }
+
+    fun page(pair: AlbumPair, cursor: String?): AlbumPage {
+        val suffix = cursor?.let { "&cursor=" + URLEncoder.encode(it, "UTF-8") }.orEmpty()
+        val path = "/v1/photos?limit=" + AlbumPage.LIMIT + suffix
+        return AlbumPage.parse(request(path, pair).toString(Charsets.UTF_8), cursor)
+    }
+
+    fun thumbnail(pair: AlbumPair, id: String): ByteArray {
+        require(id.matches(AlbumPage.photoId))
+        return request("/v1/thumb/" + id, pair, thumb = true)
+    }
+}
+
+private fun InputStream.readBounded(limit: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (true) {
+        val count = read(buffer)
+        if (count < 0) return out.toByteArray()
+        if (out.size() + count > limit) throw IOException()
+        out.write(buffer, 0, count)
+    }
+}

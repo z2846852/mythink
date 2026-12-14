@@ -37,3 +37,28 @@ labels can refer to the same photo. Order by local use, count, or English name.
 Pinned top/bottom labels override that order. The label table and usage stay
 on the device. The shared model cache preserves labels across updates and only
 re-runs the model when identity/version changes or the prior read failed.
+
+## Read-only Windows album
+
+Gallery opens **手机相册** as before. Tap **电脑相册** on the same Wi-Fi
+as the Windows viewer. No URL or local media permission is needed to browse
+the PC. For the first connection tap **开始配对**; only approve on Windows
+if the two eight-character codes match. Windows chooses the shared folder.
+The next visit rediscovers the same computer without entering its address.
+
+- Discovery runs only in the PC view, using Android NSD and a subnet
+  broadcast on private Wi-Fi. The Android app targets API 35. Revisit
+  local-network permissions before raising the target to API 37.
+- Discovery is not authentication. Only an anonymous info request can use a
+  new self-signed certificate. The comparison binds the leaf fingerprint
+  and a fresh phone nonce. Subsequent HTTPS requests pin the certificate.
+  A device credential persists in private app preferences (backup disabled).
+- Results load in pages of 60; tap an image to inspect its thumbnail.
+  The app keeps a bounded in-memory cache only. It does not request originals,
+  synchronize, upload, delete, or add PC images to the phone's local catalog.
+- Use **刷新** after reconnecting; **⋯ → 解除配对** removes this phone's
+  saved credential. Revoke access on Windows to invalidate the token itself.
+
+Handset check: confirm the unpaired and offline states, reject a pairing,
+pair again, scroll past 60 thumbnails, back out to the unchanged phone grid,
+reopen without pairing, then revoke on Windows and refresh. Use test images.
