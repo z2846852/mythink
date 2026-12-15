@@ -74,9 +74,14 @@ internal class AlbumTransferPanel(
         if (previous != null && previous != uri) {
             val grant = resolver.persistedUriPermissions.firstOrNull { it.uri == previous }
             if (grant != null) runCatching {
-                resolver.releasePersistableUriPermission(previous,
-                    (if (grant.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
-                        (if (grant.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0))
+                if (grant.isReadPermission && grant.isWritePermission) {
+                    resolver.releasePersistableUriPermission(previous,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                } else if (grant.isWritePermission) {
+                    resolver.releasePersistableUriPermission(previous, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                } else if (grant.isReadPermission) {
+                    resolver.releasePersistableUriPermission(previous, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
             }
         }
     }
@@ -95,7 +100,10 @@ internal class AlbumTransferPanel(
             runCatching {
                 val flags = intent.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 require(flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0)
-                resolver.takePersistableUriPermission(uri, flags)
+                if (flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) {
+                    resolver.takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                } else resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 setTree(uri)
             }.onFailure { status.text = "没有取得长期写入权限，原设置未改。" }
             render()
