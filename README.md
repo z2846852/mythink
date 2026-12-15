@@ -3,11 +3,11 @@
 My Think 接续 My Soul。Android 内部包名保持 `com.z2846852.mysoul`，原签名不变，版本从 0.1.117 起递增。第一次请安装 My Think 的正式完整 APK 直接覆盖旧应用，**不要先卸载**。安装后「检查更新」只从本仓库查新版本。
 
 <!-- latest-release:start -->
-**最新正式版本：[v0.1.178](https://github.com/z2846852/mythink/releases/tag/v0.1.178)**
+**最新正式版本：[v0.1.179](https://github.com/z2846852/mythink/releases/tag/v0.1.179)**
 
-- **[下载完整 APK](https://github.com/z2846852/mythink/releases/download/v0.1.178/MyThink-release.apk)**
-- [差分包及更新清单](https://github.com/z2846852/mythink/releases/tag/v0.1.178) · [历史版本](https://github.com/z2846852/mythink/releases)
-- 差分包：10 个
+- **[下载完整 APK](https://github.com/z2846852/mythink/releases/download/v0.1.179/MyThink-release.apk)**
+- [差分包及更新清单](https://github.com/z2846852/mythink/releases/tag/v0.1.179) · [历史版本](https://github.com/z2846852/mythink/releases)
+- 差分包：0 个
 <!-- latest-release:end -->
 
 **电脑相册**：在同一家庭网络打开 Windows 相册，手机进入「相册 → 电脑相册」。首次点「开始配对」，在电脑核对验证码、选择已索引的目录后允许。以后自动查找，不用输入网址。只读浏览缩略图，不同步或删除照片。[连接说明](docs/gallery-safety.md#read-only-windows-album)
