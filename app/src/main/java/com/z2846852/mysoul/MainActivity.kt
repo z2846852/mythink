@@ -63,7 +63,10 @@ class MainActivity:Activity() {
     private val featureUsage by lazy{ThinkFeatureUsage.get(this)}
     private var vaultError=""
     private var owner="z2846852"
-    private val tabs=listOf("时间线","","日记","认知","","财务","茧房")
+    private val tabs=listOf("时间线","","日记","认知","","财务","茧房","TXT")
+    private val txtWorker = Executors.newFixedThreadPool(2)
+    private var txtSource: TxtSource? = null
+    private var txtPage: TxtShelfPage? = null
     private val bootApp get()=application as ThinkApp
     private var bootUiBuilt=false
     override fun onCreate(state:Bundle?){
@@ -154,6 +157,7 @@ class MainActivity:Activity() {
         for(i in 0 until c.childCount)(c.getChildAt(i) as? TextView)?.setTextIsSelectable(false)
     }
     private fun show(n:Int){
+        txtPage?.close();txtPage=null
         screen=n;generation++;syncStatus=null;syncAction=null;diaryChrome=null
         val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(colors.bg)}
         root.setOnApplyWindowInsetsListener{v,insets->
@@ -189,7 +193,7 @@ class MainActivity:Activity() {
             header.addView(diaryTap("设置","设置",14f){settings()},LinearLayout.LayoutParams(dp(52),dp(48)))
             header.addView(diaryTap("更新","检查并更新 My Think",14f){updater.checkAndUpdate()},LinearLayout.LayoutParams(dp(52),dp(48)))
             root.addView(header)
-        }else{
+        }else if(n!=7){
             val heading=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
             label(heading,when(n){4->"同步";6->"茧房";else->tabs[n]},27f)
             label(heading,if(n==4)"个人记录同步" else "MY THINK / "+listOf("","","DIARY","BRAIN","","FINANCE","EXPLORE")[n],11f)
@@ -201,7 +205,7 @@ class MainActivity:Activity() {
             root.addView(header)
         }
         // Same compact installed-version row as My Plan; keep book reading immersive.
-        if(n!=2||diaryBook==null){
+        if(n!=7&&(n!=2||diaryBook==null)){
             val releaseLine=updater.versionSummary().replace("（尚无本机记录）","").replace("版本："," ")
             root.addView(diaryText(releaseLine,11f,colors.muted).apply{
                 setPadding(dp(6),dp(1),dp(6),dp(6));maxLines=2
@@ -209,17 +213,19 @@ class MainActivity:Activity() {
         }
         val scroll=ScrollView(this).apply{isFillViewport=true;clipToPadding=n==2;isVerticalScrollBarEnabled=n!=1&&n!=2}
         body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(0,dp(if(n==1)0 else 6),0,dp(if(n==1)4 else 10))}
-        if(n==6)root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
+        if(n==6||n==7)root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
         else {scroll.addView(body);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))}
         val nav=LinearLayout(this).apply{background=shape(colors.panel,22,colors.line);setPadding(dp(4),dp(5),dp(4),dp(5))}
-        val glyphs=listOf("◉","⌘","▤","◇","⇅","¥","✧")
-        listOf(0,2,3,6,5).forEach{i->
+        val glyphs=listOf("◉","⌘","▤","◇","⇅","¥","✧","▥")
+        listOf(0,2,3,6,5,7).forEach{i->
             val pendingReview=i==3&&runCatching{MonthlyReviewStore(this).pending().isNotEmpty()}.getOrDefault(false)
             val t=tabs[i]+if(pendingReview)" ●" else ""
             val item=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6));isFocusable=true;isClickable=true;contentDescription=t;isSelected=i==n
                 if(i==n)background=shape(colors.selected,16);setOnClickListener{openFeatureTab(i)}}
             val symbol=TextView(this).apply{text=glyphs[i];textSize=20f;gravity=Gravity.CENTER;setTextColor(if(pendingReview)Color.rgb(215,65,65) else if(i==n)colors.purple else colors.muted)}
-            val caption=TextView(this).apply{text=t;textSize=11f;gravity=Gravity.CENTER;setTextColor(if(i==n)colors.text else colors.muted)}
+            val caption=TextView(this).apply{text=t;textSize=11f;gravity=Gravity.CENTER
+                maxLines=1;setAutoSizeTextTypeUniformWithConfiguration(9,11,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+                setTextColor(if(i==n)colors.text else colors.muted)}
             item.addView(symbol);item.addView(caption);nav.addView(item,LinearLayout.LayoutParams(0,-2,1f))
             if(i==2){
                 val galleryTab=LinearLayout(this).apply{
@@ -232,7 +238,13 @@ class MainActivity:Activity() {
         }
         if(n!=2||diaryBook==null)root.addView(nav)
         setContentView(root);root.requestApplyInsets()
-        when(n){0->home();2->diary();3->brain();4->sync();5->finance();6->horizon()}
+        when(n){
+            0->home();2->diary();3->brain();4->sync();5->finance();6->horizon()
+            7->{
+                if (token.isNotBlank() && txtSource == null) txtSource = DiaryRemote(applicationContext,token)
+                txtPage = TxtShelfPage(this,body,nav,txtSource,txtWorker,::settings).also { it.open() }
+            }
+        }
     }
     private fun openFeatureTab(next:Int){
         ThinkFeature.forTabEntry(screen,next)?.let(featureUsage::record)
@@ -841,6 +853,7 @@ class MainActivity:Activity() {
             if(!o.matches(Regex("[A-Za-z0-9-]{1,39}"))){name.error="用户名无效";return@setOnClickListener}
             try{
                 if(t.isBlank())vault.delete("pat") else vault.write("pat",t)
+                txtSource=null
                 token=t;owner=o;vaultError=""
                 prefs.edit().putString("owner",owner).apply()
                 dialog.dismiss();show(screen);diaryDaily()
@@ -1930,7 +1943,8 @@ class MainActivity:Activity() {
     }
     @Suppress("DEPRECATION")
     override fun onBackPressed(){
-        if(screen in setOf(4,5,6))show(0) else if(screen==2&&diaryBook!=null&&diaryFlush==null)diaryBack() else super.onBackPressed()
+        if(screen==7&&txtPage?.back()==true)return
+        if(screen in setOf(4,5,6,7))show(0) else if(screen==2&&diaryBook!=null&&diaryFlush==null)diaryBack() else super.onBackPressed()
     }
     private fun diaryText(value:String,size:Float,color:Int,bold:Boolean=false)=TextView(this).apply{
         text=value;textSize=size;setTextColor(color)
@@ -2667,5 +2681,5 @@ class MainActivity:Activity() {
             }
         }
     }
-    override fun onDestroy(){generation++;executor.shutdownNow();diaryExecutor.shutdownNow();meaningWorker.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){txtPage?.close();txtWorker.shutdownNow();generation++;executor.shutdownNow();diaryExecutor.shutdownNow();meaningWorker.shutdownNow();super.onDestroy()}
 }

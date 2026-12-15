@@ -143,7 +143,7 @@ internal fun diaryPullDecision(local:DiaryStore.Book?, remoteSha:String, remoteT
         else -> DiaryPullDecision.CONFLICT
     }
 
-internal class DiaryRemote(context:Context,private val token:String) {
+internal class DiaryRemote(context:Context,private val token:String) : TxtSource {
     private val client=GitHubClient(context,DIARY_REPO)
     data class RemoteBook(val sha:String,val text:String)
     data class Outcome(val uploaded:Int,val loaded:Int,val errors:List<String>,val jots:Int=0,val financeUpdated:Boolean=false)
@@ -194,7 +194,7 @@ internal class DiaryRemote(context:Context,private val token:String) {
         }finally{c.disconnect()}
     }
     private fun remote(name:String,branch:String):RemoteBook = remoteFile(path(name),branch)?:error("日记文件不存在")
-    private fun remoteFile(filePath:String,branch:String,optional:Boolean=false):RemoteBook?{
+    private fun remoteFile(filePath:String,branch:String,optional:Boolean=false,maxBytes:Int=MAX_GIT_FILE_BYTES):RemoteBook?{
         // Object media type also returns metadata for files above 1 MiB, where
         // GitHub omits inline Base64 content. Fetch raw bytes from the immutable blob SHA.
         val metadata=try{readApi(filePath+"?ref="+enc(branch),"application/vnd.github.object+json",4_000_000)}
@@ -204,7 +204,7 @@ internal class DiaryRemote(context:Context,private val token:String) {
         val id=j.getString("sha")
         check(id.matches(Regex("[0-9a-f]{40}"))){"无效的远端文件 SHA"}
         val size=j.getLong("size")
-        check(size in 0L..MAX_GIT_FILE_BYTES.toLong()){"远端文件超过 GitHub 单文件上限"}
+        check(size in 0L..maxBytes.toLong()){"远端文件超过 GitHub 单文件上限"}
         val bytes=if(j.optString("encoding")=="base64") Base64.decode(j.getString("content"),Base64.DEFAULT)
             else readApi("/git/blobs/"+id,"application/vnd.github.raw+json",size.toInt())
         check(bytes.size.toLong()==size){"远端文件长度校验失败"}
@@ -213,6 +213,22 @@ internal class DiaryRemote(context:Context,private val token:String) {
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
         check(text.toByteArray(Charsets.UTF_8).contentEquals(bytes)){"原始编码无法无损往返"}
         return RemoteBook(id,text)
+    }
+    // Read-only: txt/ is not a diary book and never enters DiaryStore or its upload queue.
+    private fun txtFile(path:String, revision:String):String {
+        val endpoint="/contents/"+path.split('/').joinToString("/") { enc(it) }
+        return remoteFile(endpoint,checkedSha(revision),optional=true,maxBytes=TxtLibrary.MAX_BYTES)?.text
+            ?: throw TxtMissing()
+    }
+    override fun loadShelf():TxtShelf {
+        val branch=checkPrivate()
+        val head=checkedSha(jsonRequest("GET","/git/ref/heads/"+enc(branch)).getJSONObject("object").getString("sha"))
+        return TxtLibrary.parse(head,txtFile(TxtLibrary.INDEX,head))
+    }
+    override fun loadChapter(shelf:TxtShelf,chapter:TxtChapter):String {
+        val path=TxtLibrary.pathFor(shelf,chapter)
+        checkPrivate()
+        return TxtLibrary.text(txtFile(path,shelf.revision))
     }
     /** Read original inbox and its receipts from the same immutable private commit. */
     private fun jotReceipts(head:String)=remoteFile("/contents/"+enc("碎碎念归档.json"),head,optional=true)?.text.orEmpty()
