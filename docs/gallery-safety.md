@@ -55,6 +55,7 @@ before connecting, even if the PC is offline or pairing fails. It is filled in
 automatically on the next visit. Only on-link, non-broadcast addresses can be
 contacted. If the PC moved, discovery can locate the paired PC by its identity;
 the certificate must still match.
+After connecting, **⋯ → 连接与诊断** reopens connection tools.
 **一键诊断** checks the visible Wi-Fi/VPN state, mDNS and UDP separately, then
 the entered, remembered or discovered target. The reachability hint is not a
 definitive ICMP ping; TCP and pinned HTTPS checks still run. A new connection
@@ -99,10 +100,38 @@ Handset check: confirm the unpaired and offline states, reject a pairing,
 pair again, scroll past 60 thumbnails, back out to the unchanged phone grid,
 reopen without pairing, then revoke on Windows and refresh. Use test images.
 
+## Filtering one paired Windows folder
+
+Choose a folder (for example **手机图片**) on **电脑相册**, then tap **筛选**.
+For a single folder with the review view open, use **浏览照片** first.
+Select one value per dimension and tap **应用**. Counts in the dialog
+describe individual options across the whole folder; the result count
+is the intersection. Search within long option lists locally. Tap **×** on
+a chip to remove just one condition, **清空** on the grid to start over,
+or **修改筛选** on an empty intersection. **刷新** reloads the current
+filtered list from its first page. Changing folder resets all conditions.
+
+- Options come from the Windows server, not the loaded page. File month
+  refers to modification time. Camera model and capture-first month need a
+  separate opt-in on Windows and its local metadata scan. Missing capture
+  dates fall back to file dates. **类型·推测** is a heuristic, not a reviewed
+  label. Existing semantic search is separate and replaces filters.
+- **GET /v1/facets** and **GET /v1/folders/{id}/facets** receive the same
+  pinned credential as the corresponding photo list. A missing endpoint
+  (404) leaves old Windows browsers usable. Conditions use opaque IDs and
+  the same folder's **photos** cursor; filtered pages must echo the exact
+  **appliedFilters**, including empty results. No original image, location,
+  face data, classification database or local filename is requested.
+- Handset check: switch between two approved directories, apply two filters
+  spanning more than 60 results, scroll, refresh, remove one condition, test
+  an empty intersection, clear it, and revoke the selected directory on
+  Windows. Check that old thumbnails and cursors cannot follow a switch.
+
 ## Reviewing labels on a paired Windows album
 
-**电脑相册** opens grouped cards automatically for paired computers with a
-review grant. The original **浏览照片** list remains available. Version 177
+**电脑相册** can open grouped cards automatically for a single folder with a
+review grant. Multiple folders open in browse mode; **按分类看** appears only
+for the primary scope. The original **浏览照片** list remains available. Version 177
 remembers an explicit choice of view, not the old review flag, not the photos.
 Older or ungranted desktops still open the ordinary album. Review continues
 to require pinned Wi-Fi pairing plus the explicit Windows-side scope.

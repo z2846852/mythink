@@ -95,8 +95,9 @@ internal data class AlbumPage(
     companion object {
         const val LIMIT = 60
         val photoId = Regex("[A-Za-z0-9_-]{1,180}")
-        fun parse(text: String, cursor: String?): AlbumPage {
+        fun parse(text: String, cursor: String?, filters: AlbumFilters = AlbumFilters.NONE): AlbumPage {
             val j = JSONObject(text)
+            filters.verify(j)
             val array = j.getJSONArray("items")
             require(array.length() <= LIMIT)
             val items = List(array.length()) { i ->
@@ -223,7 +224,11 @@ internal class AlbumClient private constructor(
             val status = connection.responseCode
             if (status != 200) throw AlbumHttpError(status)
             if (thumb && connection.contentType?.substringBefore(';') != "image/jpeg") throw IOException()
-            val cap = if (thumb) 2 * 1024 * 1024 else 128 * 1024
+            val cap = when {
+                thumb -> 2 * 1024 * 1024
+                path.endsWith("/facets") -> AlbumFacets.MAX_BYTES
+                else -> 128 * 1024
+            }
             if (connection.contentLengthLong > cap) throw IOException()
             return connection.inputStream.use { it.readBounded(cap) }
         } finally {
@@ -271,10 +276,19 @@ internal class AlbumClient private constructor(
         return Triple(page, covered, available)
     }
 
-    fun page(pair: AlbumPair, cursor: String?, folder: AlbumFolder? = null): AlbumPage {
+    fun facets(pair: AlbumPair, folder: AlbumFolder?): AlbumFacets? = try {
+        val path = (folder?.prefix ?: "/v1") + "/facets"
+        AlbumFacets.parse(request(path, pair).toString(Charsets.UTF_8))
+    } catch (error: AlbumHttpError) {
+        if (error.status != 404) throw error
+        null // Older Windows: ordinary pages and thumbnails still work unchanged.
+    }
+
+    fun page(pair: AlbumPair, cursor: String?, folder: AlbumFolder? = null,
+             filters: AlbumFilters = AlbumFilters.NONE): AlbumPage {
         val suffix = cursor?.let { "&cursor=" + URLEncoder.encode(it, "UTF-8") }.orEmpty()
-        val path = (folder?.prefix ?: "/v1") + "/photos?limit=" + AlbumPage.LIMIT + suffix
-        return AlbumPage.parse(request(path, pair).toString(Charsets.UTF_8), cursor)
+        val path = (folder?.prefix ?: "/v1") + "/photos?limit=" + AlbumPage.LIMIT + suffix + filters.query()
+        return AlbumPage.parse(request(path, pair).toString(Charsets.UTF_8), cursor, filters)
     }
 
     fun reviewPage(pair: AlbumPair, filter: ReviewFilter, cursor: String?): ReviewPage =

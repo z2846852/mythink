@@ -8,6 +8,7 @@ import android.content.Intent
 import com.google.zxing.client.android.Intents
 import com.journeyapps.barcodescanner.ScanOptions
 import android.text.InputType
+import android.text.TextUtils
 import android.widget.EditText
 import android.widget.ScrollView
 import android.widget.Toast
@@ -50,12 +51,24 @@ class ComputerAlbumActivity : Activity() {
     }
     private lateinit var foldersBar: android.widget.HorizontalScrollView
     private lateinit var reviewButton: View
+    private lateinit var browseActions: LinearLayout
+    private lateinit var connectTools: LinearLayout
+    private lateinit var searchButton: Button
+    private lateinit var filterButton: Button
+    private lateinit var activeFilters: LinearLayout
+    private var filters = AlbumFilters.NONE
+    private var filterMenu: AlbumFilterDialog? = null
+    private var facetTask: Future<*>? = null
+    private var preview: AlertDialog? = null
+    // Revision changes on a new query, epoch changes when the folder/grant changes.
+    @Volatile private var revision = 0
     private var folder: AlbumFolder? = null
     private val photos = mutableListOf<PcPhoto>()
     private val ids = hashSetOf<String>()
     private var client: AlbumClient? = null
     private var pair: AlbumPair? = null
     private var next: String? = null
+    private var queuedCursor: String? = null
     private var busy = false
     private var retryNeeded = false
     @Volatile private var epoch = 0
@@ -123,36 +136,58 @@ class ComputerAlbumActivity : Activity() {
         }, LinearLayout.LayoutParams(0, -2, 1f))
         bar.addView(chip("扫码") { scanAddress() }.apply { contentDescription = "扫码填写电脑地址" },
             LinearLayout.LayoutParams(dp(50), dp(46)))
-        forget = chip("⋯") { confirmForget() }
+        forget = chip("⋯") {
+            if (browseActions.visibility == View.VISIBLE) {
+                val toggle = if (connectTools.visibility == View.VISIBLE) "收起连接与诊断" else "连接与诊断"
+                AlertDialog.Builder(this).setItems(arrayOf(toggle, "解除配对")) { _, choice ->
+                    if (choice == 0) connectTools.visibility =
+                        if (connectTools.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                    else confirmForget()
+                }.show()
+            } else confirmForget()
+        }
         bar.addView(forget, LinearLayout.LayoutParams(dp(44), dp(46)).apply { marginStart = dp(4) })
-        bar.addView(chip("刷新") { startSearch() }, LinearLayout.LayoutParams(dp(54), dp(46)).apply {
+        bar.addView(chip("刷新") {
+            if (filters.active) browse(filters) else startSearch()
+        }, LinearLayout.LayoutParams(dp(54), dp(46)).apply {
             marginStart = dp(4)
         })
         root.addView(bar)
         foldersBar = android.widget.HorizontalScrollView(this).apply { visibility = View.GONE }
         root.addView(foldersBar, LinearLayout.LayoutParams(-1, dp(48)))
-        val modes = LinearLayout(this)
-        modes.addView(chip("浏览照片") { grid.smoothScrollToPosition(0) }.apply {
-            setTextColor(SoulColors.green)
-            isSelected = true
-        }, LinearLayout.LayoutParams(0, dp(46), 1f))
-        modes.addView(chip("按分类看") {
-            val current = client
-            val token = pair
-            if (current != null && token != null) openReview(current, token)
-            else Toast.makeText(this, "请先连接电脑并完成配对。", Toast.LENGTH_SHORT).show()
-        }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(4) })
-        reviewButton = modes.getChildAt(1)
-        reviewButton.visibility = View.GONE
-        root.addView(modes)
-        root.addView(chip("文件互传") {
-            val current = client
-            val credential = pair
-            if (current == null || credential == null || busy)
-                Toast.makeText(this, "请先连接并配对电脑。", Toast.LENGTH_SHORT).show()
-            else openTransfer(current, credential)
-        }, LinearLayout.LayoutParams(-1, dp(46)))
+        browseActions = LinearLayout(this).apply { visibility = View.GONE }
+        fun mode(button: Button, weight: Float = 1f): Button {
+            button.setPadding(dp(2), 0, dp(2), 0)
+            button.ellipsize = TextUtils.TruncateAt.END
+            browseActions.addView(button, LinearLayout.LayoutParams(0, dp(46), weight).apply {
+                if (browseActions.childCount > 0) marginStart = dp(4)
+            })
+            return button
+        }
+        filterButton = mode(chip("筛选") { openFilters() }.apply {
+            setTextColor(SoulColors.bg)
+            setTypeface(typeface, Typeface.BOLD)
+            background = GradientDrawable().apply {
+                setColor(SoulColors.green)
+                cornerRadius = dp(12).toFloat()
+            }
+        })
+        searchButton = mode(chip("搜照片") { searchComputer() })
+        reviewButton = mode(chip("按分类看") {
+            val current = client ?: return@chip
+            val token = pair ?: return@chip
+            if (folder?.primary != false) openReview(current, token)
+        }, 1.16f)
+        mode(chip("文件互传") {
+            val current = client ?: return@chip
+            val credential = pair ?: return@chip
+            openTransfer(current, credential)
+        }, 1.16f)
+        root.addView(browseActions)
+        activeFilters = LinearLayout(this).apply { visibility = View.GONE }
+        root.addView(activeFilters)
         val tools = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        connectTools = tools
         hostInput = EditText(this).apply {
             hint = "可粘贴电脑地址"
             setSingleLine()
@@ -179,6 +214,7 @@ class ComputerAlbumActivity : Activity() {
         info.addView(spinner, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) })
         state = TextView(this).apply {
             textSize = 14f
+            setOnClickListener { grid.setSelection(0) }
             setTextColor(SoulColors.muted)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -194,16 +230,14 @@ class ComputerAlbumActivity : Activity() {
             setOnScrollListener(object : AbsListView.OnScrollListener {
                 override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
                 override fun onScroll(view: AbsListView?, first: Int, count: Int, total: Int) {
-                    if (total > 0 && first + count >= total - 12 && !busy && !retryNeeded) {
-                        next?.let { loadPage(it) }
-                    }
+                    if (total > 0) offerNext(first + count - 1)
                 }
             })
             setOnItemClickListener { _, tile, position, _ ->
                 val photo = photos.getOrNull(position) ?: return@setOnItemClickListener
                 val bitmap = cache.get(photo.id)
                 if (bitmap == null) bind(tile as ImageView, photo)
-                else AlertDialog.Builder(this@ComputerAlbumActivity)
+                else preview = AlertDialog.Builder(this@ComputerAlbumActivity)
                     .setTitle(photo.date.ifEmpty { "电脑相册" })
                     .setView(ImageView(this@ComputerAlbumActivity).apply {
                         adjustViewBounds = true
@@ -297,7 +331,7 @@ class ComputerAlbumActivity : Activity() {
                 foldersBar.removeAllViews()
                 foldersBar.addView(strip)
                 val generation = epoch
-                if(!missing) strip.addView(chip("搜照片") { if(epoch == generation) searchComputer() })
+                foldersBar.isFillViewport = true
                 rows.forEach { row ->
                     val label = if (rows.count { it.name == row.name } > 1)
                         row.name + " · " + row.id.take(6) else row.name
@@ -310,12 +344,17 @@ class ComputerAlbumActivity : Activity() {
                             connected(current, credential, browse = true)
                         }
                     }
-                    strip.addView(button, LinearLayout.LayoutParams(-2, dp(46)).apply { marginEnd = dp(6) })
+                    button.ellipsize = TextUtils.TruncateAt.MIDDLE
+                    val params = if (rows.size <= 2) LinearLayout.LayoutParams(0, dp(46), 1f)
+                        else LinearLayout.LayoutParams(-2, dp(46))
+                    strip.addView(button, params.apply { marginEnd = dp(4) })
                     if (!missing && row == selected) {
                         button.isSelected = true
                         button.text = "✓ $label"
                         button.setTextColor(SoulColors.green)
-                        button.post { if (epoch == generation) foldersBar.scrollTo(button.left, 0) }
+                        button.post {
+                            if (epoch == generation) foldersBar.scrollTo(if (rows.size <= 2) 0 else button.left, 0)
+                        }
                     }
                 }
                 foldersBar.visibility = View.VISIBLE
@@ -329,6 +368,9 @@ class ComputerAlbumActivity : Activity() {
                 } else status("目录授权已变化，请在上方重新选择。")
             } else {
                 folder = selected
+                browseActions.visibility = View.VISIBLE
+                connectTools.visibility = View.GONE
+                searchButton.visibility = if (selected == null) View.GONE else View.VISIBLE
                 reviewButton.visibility = if (selected?.primary == false) View.GONE else View.VISIBLE
                 if (browse || rows.size > 1 || preferences.getString("albumView", null) == "photos")
                     loadPage(null)
@@ -409,23 +451,43 @@ class ComputerAlbumActivity : Activity() {
         epoch++
         foldersBar.visibility = View.GONE
         foldersBar.removeAllViews()
-        reviewButton.visibility = View.GONE
+        browseActions.visibility = View.GONE
+        connectTools.visibility = View.VISIBLE
         folder = null
         state.keepScreenOn = false
+        client = null
+        pair = null
+        cache.evictAll()
+        clearResults()
+    }
+
+    // A cursor, preview, image job or late callback must not survive its query.
+    private fun clearResults() {
+        revision++
         indexPoll?.let { state.removeCallbacks(it) }
         indexPoll = null
         pending?.cancel(true)
         pending = null
+        facetTask?.cancel(true)
+        facetTask = null
+        filterMenu?.dismiss()
+        filterMenu = null
+        preview?.dismiss()
+        preview = null
         images.queue.clear()
-        client = null
         next = null
-        pair = null
+        queuedCursor = null
         busy = false
         retryNeeded = false
-        cache.evictAll()
         photos.clear()
         ids.clear()
         tiles.notifyDataSetChanged()
+        grid.setSelection(0)
+        filters = AlbumFilters.NONE
+        options = null
+        activeFilters.removeAllViews()
+        activeFilters.visibility = View.GONE
+        filterButton.text = "筛选"
     }
 
     private fun confirmForget() {
@@ -454,7 +516,11 @@ class ComputerAlbumActivity : Activity() {
     private fun lastAddress() = AlbumAddress.parse(preferences.getString("endpoint", "").orEmpty())
 
     private fun updateForget() {
-        forget.contentDescription = if (pair == null) "忘记地址" else "解除配对"
+        forget.contentDescription = when {
+            pair == null -> "忘记地址"
+            browseActions.visibility == View.VISIBLE -> "连接与诊断、解除配对"
+            else -> "解除配对"
+        }
         forget.visibility = if (pair != null || lastAddress() != null) View.VISIBLE else View.GONE
     }
 
@@ -465,13 +531,13 @@ class ComputerAlbumActivity : Activity() {
     }
 
     private fun <T> work(message: String, run: () -> T, ok: (T) -> Unit, fail: (Throwable) -> Unit) {
-        val generation = epoch
+        val generation = revision
         busy = true
         status(message)
         pending = control.submit {
             val result = runCatching(run)
             runOnUiThread {
-                if (generation == epoch) {
+                if (generation == revision) {
                     busy = false
                     result.fold(ok, fail)
                 }
@@ -605,17 +671,88 @@ class ComputerAlbumActivity : Activity() {
             status("已配对 · 电脑仍在整理照片，自动刷新已暂停。", "刷新") { loadPage(null) }
             return
         }
-        val generation = epoch
+        val generation = revision
         busy = true
         status(page.summary(0))
         val task = Runnable {
-            if (generation != epoch) return@Runnable
+            if (generation != revision) return@Runnable
             indexPoll = null
             busy = false
             loadPage(null, started, poll + 1)
         }
         indexPoll = task
         state.postDelayed(task, (poll + 1L).coerceAtMost(5L) * 1000L)
+    }
+
+    private fun filterTitle() = if (filters.active) "筛选 · " + filters.values.size else "筛选"
+
+    private fun openFilters() {
+        val current = client ?: return
+        val credential = pair ?: return
+        val scope = folder
+        if (facetTask != null || filterMenu?.isShowing == true) return
+        val generation = revision
+        filterButton.text = "读取中"
+        facetTask = control.submit {
+            val result = runCatching { current.facets(credential, scope) }
+            runOnUiThread {
+                if (generation != revision || isFinishing || isDestroyed) return@runOnUiThread
+                facetTask = null
+                filterButton.text = filterTitle()
+                fun hint(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+                result.fold({ catalog ->
+                    when {
+                        catalog == null -> hint("电脑端版本不支持筛选，请更新 Window。仍可浏览照片。")
+                        catalog.indexing -> hint("电脑正在整理照片，完成后再筛选。")
+                        catalog.indexError -> hint("电脑索引失败，请检查共享目录后刷新。")
+                        catalog.facets.isEmpty() -> hint("当前目录暂无可用筛选项。")
+                        else -> {
+                            val initial = runCatching { catalog.select(filters.values) }.getOrNull()
+                            if (initial == null) hint("目录选项已变化，请重新选择条件。")
+                            filterMenu = AlbumFilterDialog(this, scope?.name ?: "电脑相册",
+                                catalog, initial ?: AlbumFilters.NONE) { chosen ->
+                                if (generation == revision) browse(chosen, catalog)
+                            }.also { it.show() }
+                        }
+                    }
+                }, { error ->
+                    when ((error as? AlbumHttpError)?.status) {
+                        401 -> showError(error)
+                        403 -> revokeFolder()
+                        else -> hint("筛选项读取失败 · " + AlbumDiagnostics.reason(error))
+                    }
+                })
+            }
+        }
+    }
+
+    private var options: AlbumFacets? = null
+
+    private fun browse(chosen: AlbumFilters = AlbumFilters.NONE, catalog: AlbumFacets? = options) {
+        clearResults()
+        filters = chosen
+        options = if (chosen.active) catalog else null
+        filterButton.text = filterTitle()
+        if (chosen.active && catalog != null) {
+            val generation = revision
+            val chips = LinearLayout(this)
+            catalog.facets.forEach { facet ->
+                val id = chosen.values[facet.key] ?: return@forEach
+                val label = facet.options.first { it.id == id }.label
+                val remove = chip("$label ×") {
+                    if (generation == revision) browse(catalog.select(chosen.values - facet.key), catalog)
+                }
+                remove.contentDescription = "移除" + facet.label + "：" + label
+                remove.setTextColor(SoulColors.blue)
+                chips.addView(remove, LinearLayout.LayoutParams(-2, dp(42)).apply { marginEnd = dp(4) })
+            }
+            activeFilters.addView(android.widget.HorizontalScrollView(this).apply { addView(chips) },
+                LinearLayout.LayoutParams(0, dp(42), 1f))
+            activeFilters.addView(chip("清空") { if (generation == revision) browse() },
+                LinearLayout.LayoutParams(dp(54), dp(42)))
+            activeFilters.visibility = View.VISIBLE
+        }
+        loadPage(null)
     }
 
     private fun searchComputer() {
@@ -631,7 +768,8 @@ class ComputerAlbumActivity : Activity() {
             imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         }
         AlertDialog.Builder(this).setTitle("语义预览 · " + selected.name)
-            .setMessage("仅把这次输入的查询发给已配对电脑，只查当前目录已建索引的描述。")
+            .setMessage("仅把这次输入的查询发给已配对电脑，只查当前目录已建索引的描述。" +
+                if (filters.active) "开始搜索会清空筛选条件。" else "")
             .setView(field).setNegativeButton("取消", null)
             .setPositiveButton("语义预览") { _, _ ->
                 val q=field.text.toString().trim()
@@ -640,15 +778,14 @@ class ComputerAlbumActivity : Activity() {
                     Toast.makeText(this, "请输入 1–128 字", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                photos.clear(); ids.clear(); next = null; tiles.notifyDataSetChanged()
+                clearResults()
                 work("正在搜索当前目录…", {current.semantic(credential, selected, q)}, { (page, covered, available) ->
                     photos.addAll(page.items)
                     ids.addAll(page.items.map { it.id })
                     tiles.notifyDataSetChanged()
                     grid.setSelection(0)
                     status(if(covered==0) "尚无已索引的描述，请在电脑上添加" else if(photos.isEmpty()) "无相近结果 · 描述覆盖 $covered / $available" else "描述覆盖 $covered / $available 张 · 相近 ${photos.size} 张", "全部照片") {
-                        photos.clear(); ids.clear(); tiles.notifyDataSetChanged()
-                        loadPage(null)
+                        browse()
                     }
                 }, { error ->
                     when ((error as? AlbumHttpError)?.status) {
@@ -667,10 +804,15 @@ class ComputerAlbumActivity : Activity() {
         val trace = log
         val scope = folder
         val label = if (cursor == null) "GET /v1/photos 首屏" else "GET /v1/photos 下一页"
-        val message = if (poll > 0) state.text.toString() else "已保存配对 · 正在读取相册…"
+        val selection = filters
+        val message = when {
+            poll > 0 -> state.text.toString()
+            selection.active -> "正在筛选当前目录…"
+            else -> "已保存配对 · 正在读取相册…"
+        }
         work(message, {
-            val page = if (poll == 0) trace.step(label) { current.page(credential, cursor, scope) }
-                else current.page(credential, null, scope)
+            val page = if (poll == 0) trace.step(label) { current.page(credential, cursor, scope, selection) }
+                else current.page(credential, null, scope, selection)
             // Keep the original connection and pairing evidence in the bounded diagnostic log.
             if (!page.indexing || poll % 5 == 0) trace.add(page.countLog(cursor == null))
             page
@@ -678,6 +820,8 @@ class ComputerAlbumActivity : Activity() {
             next = page.next
             if (page.indexing) {
                 waitForIndex(page, started, poll)
+            } else if (selection.active && !page.indexError && cursor == null && page.total == 0) {
+                status("没有同时符合条件的照片", "修改筛选") { openFilters() }
             } else if (page.indexError || (cursor == null && page.total == 0)) {
                 status(page.summary(0), if (page.indexError) "重试" else "刷新") { loadPage(null) }
             } else {
@@ -686,18 +830,39 @@ class ComputerAlbumActivity : Activity() {
                     showError(AlbumHttpError(409))
                 } else {
                     photos.addAll(fresh)
-                    status(page.summary(photos.size))
+                    status(if (selection.active) "符合 " + page.total + " 张 · 已加载 " + photos.size
+                        else page.summary(photos.size))
                     tiles.notifyDataSetChanged()
                 }
             }
         }, { failure ->
             if (scope != null && failure is AlbumHttpError && failure.status == 403) revokeFolder()
-            else if (cursor != null && failure is AlbumHttpError && failure.status == 409) startSearch()
+            else if (cursor != null && failure is AlbumHttpError && failure.status == 409) browse(selection)
+            else if (selection.active && failure is AlbumHttpError && failure.status in listOf(400, 404)) {
+                retryNeeded = true
+                status("电脑筛选项已变化，请重新选择。", "重新筛选") { openFilters() }
+            }
             else {
                 trace.add(label + " 失败：" + AlbumDiagnostics.reason(failure), true)
                 showError(failure)
             }
         })
+    }
+
+    // Some GridView position changes bind the final cells without an onScroll callback.
+    // Merge both hints and wait until the layout pass is finished before changing status.
+    private fun offerNext(position: Int) {
+        val cursor = next ?: return
+        val threshold = photos.lastIndex - 12 // four rows remaining, including a partially visible row
+        if (busy || retryNeeded || queuedCursor == cursor || position < threshold) return
+        val generation = revision
+        queuedCursor = cursor
+        grid.post {
+            if (generation != revision) return@post
+            queuedCursor = null
+            if (!busy && !retryNeeded && cursor == next && grid.lastVisiblePosition >= threshold)
+                loadPage(cursor)
+        }
     }
 
     private val tiles = object : BaseAdapter() {
@@ -711,6 +876,7 @@ class ComputerAlbumActivity : Activity() {
             }
             view.layoutParams = AbsListView.LayoutParams(-1, grid.columnWidth.coerceAtLeast(dp(72)))
             bind(view, photos[position])
+            offerNext(position)
             return view
         }
     }
@@ -718,7 +884,7 @@ class ComputerAlbumActivity : Activity() {
     private fun bind(view: ImageView, photo: PcPhoto) {
         val current = client ?: return
         val credential = pair ?: return
-        val generation = epoch
+        val generation = revision
         val scope = folder
         val key = photo.id
         val cached = cache.get(key)
@@ -727,12 +893,12 @@ class ComputerAlbumActivity : Activity() {
         view.setImageBitmap(cached)
         if (cached != null) return
         images.execute {
-            if (epoch != generation) return@execute
+            if (revision != generation) return@execute
             val result = runCatching {
                 cache.get(key) ?: decode(current.thumbnail(credential, key, scope))
             }
             runOnUiThread {
-                if (generation != epoch) return@runOnUiThread
+                if (generation != revision) return@runOnUiThread
                 result.onSuccess {
                     log.add("缩略图：已收到并解码", true)
                     cache.put(key, it)

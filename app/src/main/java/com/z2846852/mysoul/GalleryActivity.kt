@@ -265,6 +265,10 @@ class GalleryActivity:Activity(){
         },LinearLayout.LayoutParams(0,dp(46),1f))
         header.addView(toolbarChip("电脑相册"){
             startActivity(Intent(this, ComputerAlbumActivity::class.java))
+        }.apply{
+            setTextColor(SoulColors.green)
+            setTypeface(typeface,Typeface.BOLD)
+            contentDescription="打开电脑相册，浏览和筛选照片"
         }, LinearLayout.LayoutParams(dp(70),dp(46)).apply{marginEnd=dp(5)})
         header.addView(toolbarChip("搜索"){
             val show=searchPanel.visibility!=View.VISIBLE
@@ -1194,7 +1198,7 @@ class GalleryActivity:Activity(){
                 control.background=GradientDrawable().apply{setColor(if(active)SoulColors.selected else SoulColors.panel);setStroke(dp(1),if(active)categoryColors[i] else SoulColors.line);cornerRadius=dp(6).toFloat()}
             }
         }
-        status.text=if(busy)"读取或保存中…" else if(readingError.isNotEmpty())readingError else "本机 "+all.size+" · 当前 "+(if(current==null) (if(advancedEnabled&&globalFilter&&matchedKeys!=null)filteredDays.sumOf{it.total} else matchingItems.size) else visible.size)+(if(!canRead())" · 请授权" else if(!fullAccess())" · 部分授权" else "")+" · Window 未接入"
+        status.text=if(busy)"读取或保存中…" else if(readingError.isNotEmpty())readingError else "本机 "+all.size+" · 当前 "+(if(current==null) (if(advancedEnabled&&globalFilter&&matchedKeys!=null)filteredDays.sumOf{it.total} else matchingItems.size) else visible.size)+(if(!canRead())" · 手机照片未授权" else if(!fullAccess())" · 部分授权" else "")
         if(indexing)status.text=indexProgress
         else if(advancedRunning)status.text="正在筛选媒体…"
         else if(advancedEnabled&&criteria.location!=LocationFilter.ANY&&matchedKeys!=null)status.append(" · 位置未知 "+unknownLocations)
@@ -1469,7 +1473,7 @@ class GalleryActivity:Activity(){
         val commands=arrayOf("inbox","reviewed","archive","trash","favorite","favorite","hidden","hidden","tag_add","tag_remove")
         AlertDialog.Builder(this).setTitle("整理 "+keys.size+" 项 · 尚未同步").setItems(names){_,i->
             when(i){
-                3->AlertDialog.Builder(this).setTitle("移入本地回收区？").setMessage("仅记录可撤销的整理意图，不会删除系统相册文件。Window 尚未连接。").setNegativeButton("取消",null).setPositiveButton("暂存"){_,_->apply(keys,commands[i],"",onChanged)}.show()
+                3->AlertDialog.Builder(this).setTitle("移入本地回收区？").setMessage("仅记录可撤销的整理意图，不会删除系统相册文件。不会改动电脑相册。").setNegativeButton("取消",null).setPositiveButton("暂存"){_,_->apply(keys,commands[i],"",onChanged)}.show()
                 8,9->{val input=EditText(this).apply{hint="标签";isSingleLine=true}
                     AlertDialog.Builder(this).setTitle(names[i]).setView(input).setNegativeButton("取消",null).setPositiveButton("确定"){_,_->apply(keys,commands[i],input.text.toString(),onChanged)}.show()}
                 else->apply(keys,commands[i],if(i==4||i==6)"true" else if(i==5||i==7)"false" else "",onChanged)
