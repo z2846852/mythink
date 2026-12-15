@@ -235,9 +235,16 @@ internal class AlbumClient private constructor(
         return AlbumPair(checkNotNull(serverId), pin, json.getString("token"))
     }
 
-    fun page(pair: AlbumPair, cursor: String?): AlbumPage {
+    fun folders(pair: AlbumPair): List<AlbumFolder> = try {
+        AlbumFolder.parse(request("/v1/folders", pair).toString(Charsets.UTF_8))
+    } catch (error: AlbumHttpError) {
+        if (error.status != 404) throw error
+        emptyList()
+    }
+
+    fun page(pair: AlbumPair, cursor: String?, folder: AlbumFolder? = null): AlbumPage {
         val suffix = cursor?.let { "&cursor=" + URLEncoder.encode(it, "UTF-8") }.orEmpty()
-        val path = "/v1/photos?limit=" + AlbumPage.LIMIT + suffix
+        val path = (folder?.prefix ?: "/v1") + "/photos?limit=" + AlbumPage.LIMIT + suffix
         return AlbumPage.parse(request(path, pair).toString(Charsets.UTF_8), cursor)
     }
 
@@ -263,9 +270,9 @@ internal class AlbumClient private constructor(
         return ReviewItem.parse(JSONObject(body), names, id)
     }
 
-    fun thumbnail(pair: AlbumPair, id: String): ByteArray {
+    fun thumbnail(pair: AlbumPair, id: String, folder: AlbumFolder? = null): ByteArray {
         require(id.matches(AlbumPage.photoId))
-        return request("/v1/thumb/" + id, pair, thumb = true)
+        return request((folder?.prefix ?: "/v1") + "/thumb/" + id, pair, thumb = true)
     }
 }
 

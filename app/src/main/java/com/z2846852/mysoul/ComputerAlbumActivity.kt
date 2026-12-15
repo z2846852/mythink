@@ -47,6 +47,9 @@ class ComputerAlbumActivity : Activity() {
     private val cache = object : LruCache<String, Bitmap>(18 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
+    private lateinit var foldersBar: android.widget.HorizontalScrollView
+    private lateinit var reviewButton: View
+    private var folder: AlbumFolder? = null
     private val photos = mutableListOf<PcPhoto>()
     private val ids = hashSetOf<String>()
     private var client: AlbumClient? = null
@@ -125,6 +128,8 @@ class ComputerAlbumActivity : Activity() {
             marginStart = dp(4)
         })
         root.addView(bar)
+        foldersBar = android.widget.HorizontalScrollView(this).apply { visibility = View.GONE }
+        root.addView(foldersBar, LinearLayout.LayoutParams(-1, dp(48)))
         val modes = LinearLayout(this)
         modes.addView(chip("浏览照片") { grid.smoothScrollToPosition(0) }.apply {
             setTextColor(SoulColors.green)
@@ -136,6 +141,8 @@ class ComputerAlbumActivity : Activity() {
             if (current != null && token != null) openReview(current, token)
             else Toast.makeText(this, "请先连接电脑并完成配对。", Toast.LENGTH_SHORT).show()
         }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(4) })
+        reviewButton = modes.getChildAt(1)
+        reviewButton.visibility = View.GONE
         root.addView(modes)
         val tools = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         hostInput = EditText(this).apply {
@@ -185,7 +192,7 @@ class ComputerAlbumActivity : Activity() {
                 }
             })
             setOnItemClickListener { _, tile, position, _ ->
-                val photo = photos[position]
+                val photo = photos.getOrNull(position) ?: return@setOnItemClickListener
                 val bitmap = cache.get(photo.id)
                 if (bitmap == null) bind(tile as ImageView, photo)
                 else AlertDialog.Builder(this@ComputerAlbumActivity)
@@ -231,7 +238,7 @@ class ComputerAlbumActivity : Activity() {
             gallery.visibility = View.VISIBLE
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             if (exit == ReviewExit.EXPIRED) {
-                preferences.edit().remove("pair").remove("review").remove("albumView").apply()
+                preferences.edit().remove("folder").remove("pair").remove("review").remove("albumView").apply()
                 Toast.makeText(this, "配对已失效，请重新连接。", Toast.LENGTH_LONG).show()
                 startSearch()
             } else {
@@ -239,7 +246,7 @@ class ComputerAlbumActivity : Activity() {
                 if (exit == ReviewExit.BROWSE) preferences.edit().putString("albumView", "photos").apply()
                 client = current
                 pair = credential
-                loadPage(null)
+                connected(current, credential, browse = true)
             }
         }
         review = panel
@@ -247,10 +254,63 @@ class ComputerAlbumActivity : Activity() {
         panel.resumeReview()
     }
 
-    private fun connected(current: AlbumClient, credential: AlbumPair) {
-        // v176's old "review" flag did not represent a choice about AI groups.
-        if (preferences.getString("albumView", null) == "photos") loadPage(null)
-        else openReview(current, credential, automatic = true)
+    private fun connected(current: AlbumClient, credential: AlbumPair, browse: Boolean = false,
+                          revoked: Boolean = false) {
+        work("正在读取已授权目录…", { current.folders(credential) }, { rows ->
+            val saved = preferences.getString("folder", null)
+            val selected = AlbumFolder.resolve(rows, saved)
+            val missing = revoked || (saved != null && selected == null)
+            if (rows.isNotEmpty()) {
+                val strip = LinearLayout(this)
+                foldersBar.removeAllViews()
+                foldersBar.addView(strip)
+                val generation = epoch
+                rows.forEach { row ->
+                    val label = if (rows.count { it.name == row.name } > 1)
+                        row.name + " · " + row.id.take(6) else row.name
+                    val button = chip(label) {
+                        if (epoch == generation && (missing || row != folder)) {
+                            reset()
+                            preferences.edit().putString("folder", row.id).putString("albumView", "photos").apply()
+                            client = current
+                            pair = credential
+                            connected(current, credential, browse = true)
+                        }
+                    }
+                    strip.addView(button, LinearLayout.LayoutParams(-2, dp(46)).apply { marginEnd = dp(6) })
+                    if (!missing && row == selected) {
+                        button.isSelected = true
+                        button.text = "✓ $label"
+                        button.setTextColor(SoulColors.green)
+                        button.post { if (epoch == generation) foldersBar.scrollTo(button.left, 0) }
+                    }
+                }
+                foldersBar.visibility = View.VISIBLE
+            }
+            if (missing) {
+                if (rows.isEmpty()) {
+                    status("电脑只支持默认目录。", "打开默认目录") {
+                        preferences.edit().remove("folder").apply()
+                        startSearch(manual)
+                    }
+                } else status("目录授权已变化，请在上方重新选择。")
+            } else {
+                folder = selected
+                reviewButton.visibility = if (selected?.primary == false) View.GONE else View.VISIBLE
+                if (browse || rows.size > 1 || preferences.getString("albumView", null) == "photos")
+                    loadPage(null)
+                else openReview(current, credential, automatic = true)
+            }
+        }, ::showError)
+    }
+
+    private fun revokeFolder() {
+        val current = client ?: return
+        val credential = pair ?: return
+        reset()
+        client = current
+        pair = credential
+        connected(current, credential, revoked = true)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -312,6 +372,10 @@ class ComputerAlbumActivity : Activity() {
 
     private fun reset() {
         epoch++
+        foldersBar.visibility = View.GONE
+        foldersBar.removeAllViews()
+        reviewButton.visibility = View.GONE
+        folder = null
         state.keepScreenOn = false
         indexPoll?.let { state.removeCallbacks(it) }
         indexPoll = null
@@ -336,7 +400,7 @@ class ComputerAlbumActivity : Activity() {
                 else "清除手机上的电脑地址和连接凭据。下次连接需要在电脑上重新允许。")
             .setNegativeButton("取消", null)
             .setPositiveButton(label) { _, _ ->
-                preferences.edit().remove("pair").remove("review").remove("albumView").remove("endpoint").apply()
+                preferences.edit().remove("folder").remove("pair").remove("review").remove("albumView").remove("endpoint").apply()
                 hostInput.error = null
                 hostInput.text.clear()
                 startSearch()
@@ -459,7 +523,7 @@ class ComputerAlbumActivity : Activity() {
             client = found
             if (saved != null) {
                 remember(found.endpoint)
-                if (diagnose) loadPage(null) else connected(found, saved)
+                connected(found, saved, browse = diagnose)
             } else {
                 trace.add("配对：等待手动点击「开始配对」，未发送配对请求")
                 status("已找到 " + found.endpoint + "，首次配对需在电脑上确认。", "开始配对") { requestPair(found) }
@@ -477,7 +541,7 @@ class ComputerAlbumActivity : Activity() {
             trace.step("POST /v1/pair 申请配对") { found.pair(nonce) }
         }, { token ->
             state.keepScreenOn = false
-            preferences.edit().putString("pair", token.encode()).putString("endpoint", found.endpoint.toString()).apply()
+            preferences.edit().remove("folder").putString("pair", token.encode()).putString("endpoint", found.endpoint.toString()).apply()
             pair = token
             trace.add("已配对：手机已收到并保存电脑授权")
             if (!hostInput.hasFocus()) hostInput.setText(found.endpoint.toString())
@@ -494,7 +558,7 @@ class ComputerAlbumActivity : Activity() {
         retryNeeded = true
         if (expired) {
             reset()
-            preferences.edit().remove("pair").remove("review").remove("albumView").apply()
+            preferences.edit().remove("folder").remove("pair").remove("review").remove("albumView").apply()
             status(message, "重新连接") { startSearch(manual) }
         } else status(message, "重试") { startSearch(manual) }
     }
@@ -524,11 +588,12 @@ class ComputerAlbumActivity : Activity() {
         val credential = pair ?: return
         if (busy) return
         val trace = log
+        val scope = folder
         val label = if (cursor == null) "GET /v1/photos 首屏" else "GET /v1/photos 下一页"
         val message = if (poll > 0) state.text.toString() else "已保存配对 · 正在读取相册…"
         work(message, {
-            val page = if (poll == 0) trace.step(label) { current.page(credential, cursor) }
-                else current.page(credential, null)
+            val page = if (poll == 0) trace.step(label) { current.page(credential, cursor, scope) }
+                else current.page(credential, null, scope)
             // Keep the original connection and pairing evidence in the bounded diagnostic log.
             if (!page.indexing || poll % 5 == 0) trace.add(page.countLog(cursor == null))
             page
@@ -549,7 +614,8 @@ class ComputerAlbumActivity : Activity() {
                 }
             }
         }, { failure ->
-            if (cursor != null && failure is AlbumHttpError && failure.status == 409) startSearch()
+            if (scope != null && failure is AlbumHttpError && failure.status == 403) revokeFolder()
+            else if (cursor != null && failure is AlbumHttpError && failure.status == 409) startSearch()
             else {
                 trace.add(label + " 失败：" + AlbumDiagnostics.reason(failure), true)
                 showError(failure)
@@ -576,6 +642,7 @@ class ComputerAlbumActivity : Activity() {
         val current = client ?: return
         val credential = pair ?: return
         val generation = epoch
+        val scope = folder
         val key = photo.id
         val cached = cache.get(key)
         view.contentDescription = photo.date + " 缩略图"
@@ -585,7 +652,7 @@ class ComputerAlbumActivity : Activity() {
         images.execute {
             if (epoch != generation) return@execute
             val result = runCatching {
-                cache.get(key) ?: decode(current.thumbnail(credential, key))
+                cache.get(key) ?: decode(current.thumbnail(credential, key, scope))
             }
             runOnUiThread {
                 if (generation != epoch) return@runOnUiThread
@@ -596,6 +663,7 @@ class ComputerAlbumActivity : Activity() {
                 }.onFailure {
                     log.add("缩略图：" + AlbumDiagnostics.reason(it), true)
                     if (it is AlbumHttpError && it.status == 401) showError(it)
+                    else if (scope != null && it is AlbumHttpError && it.status == 403) revokeFolder()
                     else if (view.tag == key) {
                         view.contentDescription = "缩略图不可用，点击重试"
                         view.setImageResource(android.R.drawable.ic_menu_rotate)
