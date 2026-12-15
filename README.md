@@ -3,11 +3,11 @@
 My Think 接续 My Soul。Android 内部包名保持 `com.z2846852.mysoul`，原签名不变，版本从 0.1.117 起递增。第一次请安装 My Think 的正式完整 APK 直接覆盖旧应用，**不要先卸载**。安装后「检查更新」只从本仓库查新版本。
 
 <!-- latest-release:start -->
-**最新正式版本：[v0.1.184](https://github.com/z2846852/mythink/releases/tag/v0.1.184)**
+**最新正式版本：[v0.1.185](https://github.com/z2846852/mythink/releases/tag/v0.1.185)**
 
-- **[下载完整 APK](https://github.com/z2846852/mythink/releases/download/v0.1.184/MyThink-release.apk)**
-- [差分包及更新清单](https://github.com/z2846852/mythink/releases/tag/v0.1.184) · [历史版本](https://github.com/z2846852/mythink/releases)
-- 差分包：4 个
+- **[下载完整 APK](https://github.com/z2846852/mythink/releases/download/v0.1.185/MyThink-release.apk)**
+- [差分包及更新清单](https://github.com/z2846852/mythink/releases/tag/v0.1.185) · [历史版本](https://github.com/z2846852/mythink/releases)
+- 差分包：5 个
 <!-- latest-release:end -->
 
 **TXT 书架**：点「财务」右边的「TXT」，选书名查看简介与目录，再点章节阅读。返回可逐级回到目录和书架，阅读时点 Aa 使用与日记共用的字体设置。使用已有 My Diary 权限，在线读取私仓默认分支的 `txt/index.json` 及同一提交中的章节；点「刷新」更新目录。只读，不并入日记、时间线或上传队列。
