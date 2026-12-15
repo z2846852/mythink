@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit
 /** Read-only photos. Only explicit review decisions can be sent to the paired PC. */
 class ComputerAlbumActivity : Activity() {
     private companion object { const val SCAN_ADDRESS = 4310 }
+    private var transfer: AlbumTransferPanel? = null
     private var scanning = false
     private val preferences by lazy { getSharedPreferences("computer_album_v1", MODE_PRIVATE) }
     private val control = Executors.newFixedThreadPool(2)
@@ -144,6 +145,13 @@ class ComputerAlbumActivity : Activity() {
         reviewButton = modes.getChildAt(1)
         reviewButton.visibility = View.GONE
         root.addView(modes)
+        root.addView(chip("文件互传") {
+            val current = client
+            val credential = pair
+            if (current == null || credential == null || busy)
+                Toast.makeText(this, "请先连接并配对电脑。", Toast.LENGTH_SHORT).show()
+            else openTransfer(current, credential)
+        }, LinearLayout.LayoutParams(-1, dp(46)))
         val tools = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         hostInput = EditText(this).apply {
             hint = "可粘贴电脑地址"
@@ -211,7 +219,7 @@ class ComputerAlbumActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if (!scanning && review == null) startSearch()
+        if (!scanning && review == null && transfer == null) startSearch()
     }
 
     override fun onResume() {
@@ -221,7 +229,25 @@ class ComputerAlbumActivity : Activity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        review?.goBack() ?: super.onBackPressed()
+        if (transfer != null) closeTransfer() else review?.goBack() ?: super.onBackPressed()
+    }
+
+    private fun openTransfer(current: AlbumClient, credential: AlbumPair) {
+        reset()
+        gallery.visibility = View.GONE
+        val panel = AlbumTransferPanel(this, current, credential, ::closeTransfer)
+        transfer = panel
+        shell.addView(panel.view, LinearLayout.LayoutParams(-1, -1))
+        panel.refresh()
+    }
+
+    private fun closeTransfer() {
+        val panel = transfer ?: return
+        panel.close()
+        shell.removeView(panel.view)
+        transfer = null
+        gallery.visibility = View.VISIBLE
+        startSearch()
     }
 
     private fun openReview(current: AlbumClient, credential: AlbumPair, automatic: Boolean = false) {
@@ -231,7 +257,13 @@ class ComputerAlbumActivity : Activity() {
         if (!automatic) preferences.edit().putString("albumView", "groups").apply()
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         gallery.visibility = View.GONE
-        val panel = AlbumReviewPanel(this, current, credential, control, images, ::decode, automatic) { exit ->
+        val panel = AlbumReviewPanel(this, current, credential, control, images, ::decode, automatic, {
+            review?.pauseReview()
+            shell.removeView(review)
+            review = null
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            openTransfer(current, credential)
+        }) { exit ->
             review?.pauseReview()
             shell.removeView(review)
             review = null
@@ -342,6 +374,7 @@ class ComputerAlbumActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (transfer?.result(requestCode, resultCode, data) == true) return
         if (requestCode != SCAN_ADDRESS) return
         scanning = false
         if (resultCode == RESULT_OK) {
@@ -360,12 +393,13 @@ class ComputerAlbumActivity : Activity() {
     }
 
     override fun onStop() {
-        review?.pauseReview() ?: reset()
+        if (transfer == null) review?.pauseReview() ?: reset()
         report?.dismiss()
         super.onStop()
     }
 
     override fun onDestroy() {
+        transfer?.close()
         control.shutdownNow()
         images.shutdownNow()
         super.onDestroy()

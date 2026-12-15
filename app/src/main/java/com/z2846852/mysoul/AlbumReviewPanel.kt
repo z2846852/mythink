@@ -27,6 +27,7 @@ internal class AlbumReviewPanel(
     private val control: ExecutorService, private val images: ThreadPoolExecutor,
     private val decode: (ByteArray, Int) -> Bitmap,
     private val automatic: Boolean,
+    private val transfer: () -> Unit,
     private val leave: (ReviewExit) -> Unit
 ) : LinearLayout(host) {
     private val colors = SoulColors
@@ -106,6 +107,7 @@ internal class AlbumReviewPanel(
         addView(row().apply {
             cell(status)
             addView(history, LayoutParams(dp(82), dp(46)))
+            addView(button("文件互传", transfer), LayoutParams(dp(90), dp(46)))
         })
         addView(scroll, LayoutParams(-1, 0, 1f))
         addView(actions)

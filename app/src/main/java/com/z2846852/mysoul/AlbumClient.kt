@@ -173,6 +173,22 @@ internal class AlbumClient private constructor(
         }), null)
     }.socketFactory
 
+    internal fun transferConnection(path: String, pair: AlbumPair): javax.net.ssl.HttpsURLConnection {
+        require(path.startsWith("/v1/transfer") && pair.id == serverId && pair.pin == expectedPin)
+        return connect(URL("https://$endpoint$path")).apply {
+            sslSocketFactory = socketFactory
+            hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
+                runCatching { AlbumPair.sha(session.peerCertificates.first().encoded) == expectedPin }.getOrDefault(false)
+            }
+            instanceFollowRedirects = false
+            useCaches = false
+            connectTimeout = 5000
+            readTimeout = 20000
+            setRequestProperty("Authorization", "Bearer " + pair.token)
+            setRequestProperty("Accept-Encoding", "identity")
+        }
+    }
+
     private fun request(
         path: String, pair: AlbumPair? = null, post: ByteArray? = null, thumb: Boolean = false
     ): ByteArray {
