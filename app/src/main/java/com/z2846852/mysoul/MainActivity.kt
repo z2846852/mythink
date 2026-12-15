@@ -1202,13 +1202,102 @@ class MainActivity:Activity() {
             if((page+1)*60<entries.size)button(p,"下一页"){d.dismiss();diaryEntryList(title,entries,query,page+1)}
         }
     }
-    private fun diaryGlobalSearch(){
-        val f=EditText(this).apply{isSingleLine=true;hint="标题、日期、正文"}
-        AlertDialog.Builder(this).setTitle("三本书全局搜索").setView(f).setPositiveButton("搜索"){_,_->
-            val q=f.text.toString().trim()
-            if(q.isNotEmpty())diaryEntryList("搜索："+q,DiaryIndex.search(diaryEntries(),q),q)
-        }.setNegativeButton("取消",null).show()
+    private val meaningIndex = MeaningIndex()
+    private val meaningWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private data class LocalHit(val source:String,val heading:String,val text:String,val entry:DiaryIndex.Entry?=null)
+    private fun localHits(books:Boolean,jots:Boolean,notes:Boolean)=buildList {
+        if(books) diaryStore.books().filter{it.name in DiaryFormat.books}.let{ allowed ->
+            DiaryIndex.entries(allowed.associate{it.name to it.draft}).forEach {
+                add(LocalHit(it.book,it.title+" · "+it.section.date,it.body,it))
+            }
+        }
+        if(jots) diaryStore.jots().filterNot{it.filed}.forEach {
+            add(LocalHit("碎碎念",it.date.toString(),it.text))
+        }
+        if(notes) HorizonNotes.decode(getSharedPreferences("horizon_notes",MODE_PRIVATE)
+            .getString("notes",null)?:"[]").forEach{
+            add(LocalHit("茧房笔记",it.title,it.detail))
+        }
     }
+
+    private fun localMeaning(query:String,books:Boolean,jots:Boolean,notes:Boolean){
+        if(query.isBlank() || query.length > 256){toast("请输入 1–256 字");return}
+        if(!books && !jots && !notes){toast("请选择搜索范围");return}
+        val dialog=AlertDialog.Builder(this).setTitle("本机语义搜索")
+            .setMessage("加载本机模型，首次搜索会慢一些").setNegativeButton("取消",null).show()
+        val job=meaningWorker.submit {
+            val results=runCatching {
+                val entries=localHits(books,jots,notes)
+                val vocab=assets.open("semantic/vocab.txt").bufferedReader().use{it.readLines()}
+                val hits=MeaningEncoder(assets.open("semantic/model.onnx").use{it.readBytes()},vocab).use { encoder ->
+                    meaningIndex.rank(entries,query,{it.heading+" "+it.text},encoder::embed){i->
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                        if(i%10==0)runOnUiThread { if(dialog.isShowing)dialog.setMessage("已处理 "+i+" / "+entries.size+" 条 · 不上传原文") }
+                    }
+                }
+                check(entries==localHits(books,jots,notes)){"changed"}
+                hits
+            }
+            runOnUiThread {
+                if(!isDestroyed && !isFinishing && dialog.isShowing){
+                    dialog.dismiss()
+                    results.onSuccess { hits ->
+                        diaryPanel("语义相近 · 非精确匹配"){p,d->
+                            if(hits.isEmpty())label(p,"没有足够相近的内容，试试换一种说法或用关键词")
+                            hits.forEach{hit->
+                                val c=card(p)
+                                label(c,hit.source+" · "+hit.heading,14f)
+                                label(c,hit.text.take(120),13f)
+                                button(c,"查看原文"){
+                                    if(runCatching{hit !in localHits(books,jots,notes)}.getOrDefault(true)){
+                                        toast("内容已变化，请重新搜索");return@button
+                                    }
+                                    d.dismiss()
+                                    if(hit.entry!=null)diaryEntryList(hit.heading,listOf(hit.entry),query)
+                                    else diaryPanel(hit.heading){box,_->label(box,hit.text,16f)}
+                                }
+                            }
+                        }
+                    }.onFailure { toast("语义搜索未完成，请重试或改用关键词") }
+                }
+            }
+        }
+        dialog.setOnDismissListener{job.cancel(true)}
+    }
+
+    private fun diaryGlobalSearch(){
+        val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(20),0,dp(20),0)}
+        val f=EditText(this).apply{isSingleLine=true;hint="输入词语或描述一件事"}
+        box.addView(f)
+        fun scope(title:String,selected:Boolean)=CheckBox(this).apply{text=title;isChecked=selected;box.addView(this)}
+        val books=scope("三本书 · 回忆录、梦、杂记",true)
+        val jots=scope("未归档碎碎念",false)
+        val notes=scope("茧房笔记",false)
+        label(box,"仅本机。语义预览会有错漏，首次较慢；具体字词请选关键词。",12f)
+        AlertDialog.Builder(this).setTitle("本机搜索").setView(box)
+            .setNeutralButton("语义预览"){_,_->localMeaning(f.text.toString().trim(),books.isChecked,jots.isChecked,notes.isChecked)}
+            .setPositiveButton("关键词"){_,_->
+                val q=f.text.toString().trim()
+                if(q.isNotEmpty()){
+                    if(books.isChecked&&!notes.isChecked&&!jots.isChecked)
+                        diaryEntryList("搜索："+q,DiaryIndex.search(diaryEntries().filter{it.book in DiaryFormat.books},q),q)
+                    else {
+                        val matching=runCatching{localHits(books.isChecked,jots.isChecked,notes.isChecked)
+                            .filter{it.heading.contains(q,true)||it.text.contains(q,true)||it.source.contains(q,true)}}
+                        matching.onSuccess{hits->diaryPanel("关键词 · "+hits.size+" 条"){p,_->
+                            if(hits.isEmpty())label(p,"没有匹配记录")
+                            hits.take(60).forEach{h->button(p,h.source+" · "+h.heading+"\n"+h.text.take(58)){
+                                if(runCatching{h in localHits(books.isChecked,jots.isChecked,notes.isChecked)}.getOrDefault(false))
+                                    diaryPanel(h.heading){box,_->label(box,h.text,16f)}
+                                else toast("内容已变化，请重新搜索")
+                            }}
+                            if(hits.size>60)label(p,"仅显示前 60 条，请缩小范围")
+                        }}.onFailure{toast("本机记录读取失败")}
+                    }
+                }
+            }.setNegativeButton("取消",null).show()
+    }
+
     private fun diaryTimeline(){
         val entries=diaryEntries();val dated=DiaryIndex.timeline(entries)
         val years=dated.mapNotNull{it.date?.year}.distinct()
@@ -2578,5 +2667,5 @@ class MainActivity:Activity() {
             }
         }
     }
-    override fun onDestroy(){generation++;executor.shutdownNow();diaryExecutor.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){generation++;executor.shutdownNow();diaryExecutor.shutdownNow();meaningWorker.shutdownNow();super.onDestroy()}
 }

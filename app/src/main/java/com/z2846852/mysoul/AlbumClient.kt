@@ -242,6 +242,19 @@ internal class AlbumClient private constructor(
         emptyList()
     }
 
+    fun semantic(pair: AlbumPair, folder: AlbumFolder, query: String): Triple<AlbumPage, Int, Int> {
+        require(query.length in 1..128)
+        val data = JSONObject().put("query", query).toString().toByteArray(Charsets.UTF_8)
+        val raw = request("/v1/folders/${folder.id}/search", pair, data).toString(Charsets.UTF_8)
+        val page = AlbumPage.parse(raw, null)
+        val obj = JSONObject(raw)
+        val covered = obj.getInt("covered")
+        val available = obj.getInt("available")
+        require(page.next == null && page.total == page.items.size && page.total <= 20 &&
+                page.total <= covered && covered <= available && !page.indexing && !page.indexError)
+        return Triple(page, covered, available)
+    }
+
     fun page(pair: AlbumPair, cursor: String?, folder: AlbumFolder? = null): AlbumPage {
         val suffix = cursor?.let { "&cursor=" + URLEncoder.encode(it, "UTF-8") }.orEmpty()
         val path = (folder?.prefix ?: "/v1") + "/photos?limit=" + AlbumPage.LIMIT + suffix

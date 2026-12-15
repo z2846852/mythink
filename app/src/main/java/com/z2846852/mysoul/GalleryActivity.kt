@@ -366,6 +366,9 @@ class GalleryActivity:Activity(){
             setSingleLine(true);setPadding(dp(1),0,dp(1),0);setTextColor(SoulColors.blue)
         }
         actions.addView(mealSelectionButton,LinearLayout.LayoutParams(0,dp(48),1f))
+        actions.addView(button("描述"){selected.singleOrNull()?.let{editNote(it)}}.apply{
+            setPadding(0,0,0,0);setSingleLine(true)
+        },LinearLayout.LayoutParams(0,dp(48),1f))
         val viewport=FrameLayout(this)
         grid=object:ListView(this){
             override fun dispatchTouchEvent(event:MotionEvent):Boolean{
@@ -625,6 +628,7 @@ class GalleryActivity:Activity(){
     }
     private fun showMenu()=galleryMenu("相册工具",
         "找照片" to {galleryMenu("找照片",
+            "搜本机照片描述 · 语义预览" to {findByNote()},
             "批量找餐照" to {openGalleryBatch()},
             "那年今日" to {showAnniversary()},
             "在日历选起止日期" to {
@@ -751,6 +755,7 @@ class GalleryActivity:Activity(){
     private fun browseInput()=BrowseInput(search.text.toString().trim(),stateFilter.selectedItemPosition,scope,columns,groupDates)
     private fun prepareBrowse(items:List<Item>,state:Map<String,GalleryMark>,input:BrowseInput):PreparedBrowse{
         val tokens=input.query.split(Regex("\\s+")).filter{it.isNotBlank()}
+        val localNotes=if(tokens.isEmpty())emptyMap<String,Any?>() else photoNotes.all
         val matching=items.filter{item->
             val mark=state[item.key]?:GalleryMark()
             val pass=when(input.mode){
@@ -763,7 +768,7 @@ class GalleryActivity:Activity(){
                 6->mark.hidden&&mark.state!=GalleryState.TRASH
                 else->true
             }
-            pass&&tokens.all{t->item.name.contains(t,true)||item.album.contains(t,true)||item.date.contains(t,true)||mark.tags.any{it.contains(t,true)}}
+            pass&&tokens.all{t->item.name.contains(t,true)||item.album.contains(t,true)||item.date.contains(t,true)||mark.tags.any{it.contains(t,true)}||(localNotes[item.key] as? String)?.contains(t,true)==true}
         }
         val byDay=matching.groupBy{it.date}
         val days=GalleryTimeline.categorizedDays(matching,{it.date},{it.kind})
@@ -1237,11 +1242,95 @@ class GalleryActivity:Activity(){
                 if(galleryMeals.submitBatch(photos)){selectionMode=false;selected.clear();renderSelection()}
             }.show()
     }
+    private val photoNotes by lazy { getSharedPreferences("photo_manual_notes_v1",MODE_PRIVATE) }
+    private val noteWorker = Executors.newSingleThreadExecutor()
+
+    private fun editNote(key:String) {
+        if(busy || destroyed)return
+        if(GalleryExternalAccess.check(contentResolver,key)!=GalleryExternalAccess.Outcome.MATCH){
+            toast("无法核对照片，请刷新相册");return
+        }
+        val old=photoNotes.getString(key,null)
+        val field=EditText(this).apply {
+            hint="记一件照片里看不出来的事"
+            minLines=2
+            maxLines=5
+            importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions=android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            setText(old)
+        }
+        val dialog=AlertDialog.Builder(this).setTitle("本机描述").setMessage("仅保存在此手机。留空删除，不修改原图。")
+            .setView(field).setNegativeButton("取消",null).setPositiveButton("保存",null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val text=field.text.toString().trim()
+            if(text.length>500){field.error="最多 500 字";return@setOnClickListener}
+            if(photoNotes.getString(key,null)!=old || GalleryExternalAccess.check(contentResolver,key)!=GalleryExternalAccess.Outcome.MATCH){
+                toast("照片或描述已变化，请重新打开");dialog.dismiss();return@setOnClickListener
+            }
+            if(text.isEmpty()) photoNotes.edit().remove(key).apply() else photoNotes.edit().putString(key,text).apply()
+            dialog.dismiss();filter();toast(if(text.isEmpty())"描述已删除" else "已保存本机描述")
+        }
+    }
+
+    private fun findByNote(){
+        val input=EditText(this).apply{
+            hint="描述想找的照片"
+            setSingleLine()
+            importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions=android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        AlertDialog.Builder(this).setTitle("搜本机照片描述").setView(input)
+            .setMessage("仅在当前可见的未隐藏、未归档照片中搜索手写描述，不会上传。")
+            .setNegativeButton("取消",null).setPositiveButton("语义预览"){_,_->
+                val query=input.text.toString().trim()
+                if(query.length !in 1..256){toast("请输入 1–256 字");return@setPositiveButton}
+                val current=visible
+                val state=marks
+                val scope=current.filter{!it.video && GalleryActions.active(state[it.key]?:GalleryMark())}
+                val dialog=AlertDialog.Builder(this).setMessage("正在手机上查找…").setNegativeButton("取消",null).show()
+                val job=noteWorker.submit {
+                    val result=runCatching {
+                        val saved=photoNotes.all
+                        val docs=scope.mapNotNull { photo ->
+                            val text=saved[photo.key] as? String?:return@mapNotNull null
+                            if(Thread.currentThread().isInterrupted) throw InterruptedException()
+                            if(GalleryExternalAccess.check(contentResolver,photo.key)==GalleryExternalAccess.Outcome.MATCH)photo to text else null
+                        }
+                        val hits=if(docs.isEmpty())emptyList() else {
+                            val vocab=assets.open("semantic/vocab.txt").bufferedReader().use{it.readLines()}
+                            MeaningEncoder(assets.open("semantic/model.onnx").use{it.readBytes()},vocab).use { encoder ->
+                                MeaningIndex().rank(docs,query,{it.second},encoder::embed){}
+                            }
+                        }
+                        docs.size to hits
+                    }
+                    runOnUiThread{
+                        if(!destroyed && !isFinishing && dialog.isShowing){
+                            dialog.dismiss()
+                            if(current!==visible || state!==marks){toast("范围已变化，请重新搜索");return@runOnUiThread}
+                            result.onSuccess{(count,hits)->
+                                if(hits.isEmpty())toast(if(count==0)"当前范围暂无描述，请先长按单张照片添加" else "已搜 "+count+" 条描述，无足够相近结果")
+                                else AlertDialog.Builder(this).setTitle("语义预览 · 已搜 "+count+" 条描述")
+                                    .setItems(hits.map{it.first.date+" · "+it.second.take(60)}.toTypedArray()){_,i->
+                                        val (photo,note)=hits[i]
+                                        if(current===visible && state===marks && note==photoNotes.getString(photo.key,null) &&
+                                            GalleryExternalAccess.check(contentResolver,photo.key)==GalleryExternalAccess.Outcome.MATCH) preview(photo)
+                                        else toast("照片或描述已变化，请重新搜索")
+                                    }.show()
+                            }.onFailure{toast("本机语义搜索未完成")}
+                        }
+                    }
+                }
+                dialog.setOnDismissListener{job.cancel(true)}
+            }.show()
+    }
+
     private fun renderSelection(){
         actions.visibility=if(selectionMode)View.VISIBLE else View.GONE
         mealSelectionButton.isEnabled=selectionMode&&selected.isNotEmpty()
         mealSelectionButton.contentDescription="记餐，当前选中 "+selected.size+" 项"
         actions.getChildAt(0).isEnabled=selectionMode&&selected.isNotEmpty()
+        actions.getChildAt(4).visibility=if(selectionMode && selected.size==1 && visible.any{it.key in selected && !it.video}) View.VISIBLE else View.GONE
         actions.getChildAt(1).isEnabled=visible.isNotEmpty()
         actions.getChildAt(2).isEnabled=visible.isNotEmpty()||selectionMode
         selectionStatus.text=if(advancedRunning)"正在筛选，切回原始可取消" else if(!scope.active)"选择日期、全部或时间范围查看图片" else if(selectionMode)"已选 "+selected.size+" / "+visible.size+" 项" else if(visible.isEmpty())"当前分类没有媒体" else "当前显示 "+visible.size+" 项"
@@ -1458,6 +1547,7 @@ class GalleryActivity:Activity(){
     override fun onDestroy(){
         mediaHandler.removeCallbacks(refreshOnExternalChange)
         mediaHandler.removeCallbacks(searchDebounce)
+        noteWorker.shutdownNow()
         destroyed=true;revision++;filterRun++;cancelIndex=true;indexWorker.shutdownNow();thumbs.shutdownNow();previewWorker.shutdownNow();cache.evictAll()
         runCatching{contentResolver.unregisterContentObserver(mediaObserver)}
         filteredCalendar?.let{it.onDaySelected=null;(it.parent as? ViewGroup)?.removeView(it);it.destroy()}

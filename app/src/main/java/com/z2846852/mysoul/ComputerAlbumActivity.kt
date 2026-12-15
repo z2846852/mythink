@@ -265,6 +265,7 @@ class ComputerAlbumActivity : Activity() {
                 foldersBar.removeAllViews()
                 foldersBar.addView(strip)
                 val generation = epoch
+                if(!missing) strip.addView(chip("搜照片") { if(epoch == generation) searchComputer() })
                 rows.forEach { row ->
                     val label = if (rows.count { it.name == row.name } > 1)
                         row.name + " · " + row.id.take(6) else row.name
@@ -581,6 +582,48 @@ class ComputerAlbumActivity : Activity() {
         }
         indexPoll = task
         state.postDelayed(task, (poll + 1L).coerceAtMost(5L) * 1000L)
+    }
+
+    private fun searchComputer() {
+        val current = client ?: return
+        val credential = pair ?: return
+        val selected = folder ?: return
+        if (busy || indexPoll != null) { Toast.makeText(this, "目录还在加载，请稍后再试", Toast.LENGTH_SHORT).show(); return }
+        val generation = epoch
+        val field = EditText(this).apply {
+            hint = "描述照片内容"
+            setSingleLine()
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        AlertDialog.Builder(this).setTitle("语义预览 · " + selected.name)
+            .setMessage("仅把这次输入的查询发给已配对电脑，只查当前目录已建索引的描述。")
+            .setView(field).setNegativeButton("取消", null)
+            .setPositiveButton("语义预览") { _, _ ->
+                val q=field.text.toString().trim()
+                if (generation != epoch || folder != selected || busy) return@setPositiveButton
+                if (q.length !in 1..128) {
+                    Toast.makeText(this, "请输入 1–128 字", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                photos.clear(); ids.clear(); next = null; tiles.notifyDataSetChanged()
+                work("正在搜索当前目录…", {current.semantic(credential, selected, q)}, { (page, covered, available) ->
+                    photos.addAll(page.items)
+                    ids.addAll(page.items.map { it.id })
+                    tiles.notifyDataSetChanged()
+                    grid.setSelection(0)
+                    status(if(covered==0) "尚无已索引的描述，请在电脑上添加" else if(photos.isEmpty()) "无相近结果 · 描述覆盖 $covered / $available" else "描述覆盖 $covered / $available 张 · 相近 ${photos.size} 张", "全部照片") {
+                        photos.clear(); ids.clear(); tiles.notifyDataSetChanged()
+                        loadPage(null)
+                    }
+                }, { error ->
+                    when ((error as? AlbumHttpError)?.status) {
+                        403 -> revokeFolder()
+                        404, 503 -> status("电脑语义索引未就绪或版本不支持", "全部照片") { loadPage(null) }
+                        else -> showError(error)
+                    }
+                })
+            }.show()
     }
 
     private fun loadPage(cursor: String?, started: Long = android.os.SystemClock.elapsedRealtime(), poll: Int = 0) {

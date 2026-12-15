@@ -1,0 +1,5 @@
+BGE-small-zh-v1.5, MIT, https://huggingface.co/BAAI/bge-small-zh-v1.5
+Quantized ONNX and vocab: https://huggingface.co/Xenova/bge-small-zh-v1.5
+model.onnx 15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc
+vocab.txt 45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c
+Runtime: https://github.com/microsoft/onnxruntime/tree/v1.21.0
