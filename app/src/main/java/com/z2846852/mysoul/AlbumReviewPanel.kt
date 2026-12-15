@@ -74,6 +74,13 @@ internal class AlbumReviewPanel(
     private var selection: ReviewItem? = null
     private var pending: Future<*>? = null
     private var saving = false
+    private var batchMode = false
+    private var batchSaving = false
+    @Volatile private var stopBatch = false
+    private val selectedIds = linkedSetOf<String>()
+    private val batchRecheck = linkedSetOf<String>()
+    private var batchDialog: AlertDialog? = null
+    private var interruptedBatch = false
     private var blocked = false
     private var scopeLost = false
     private var active = false
@@ -83,7 +90,7 @@ internal class AlbumReviewPanel(
         setTypeface(typeface, Typeface.BOLD)
     }
     private val back = button("‹ 相册") { goBack() }
-    private val refresh = button("刷新") { if (!saving) reload() }
+    private val refresh = button("刷新") { refreshReview() }
     private val status = text("", colors.muted).apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
     private val history = button("查看记录 ›") { showGroup(ReviewBucket.DONE) }.apply {
         visibility = GONE
@@ -102,7 +109,11 @@ internal class AlbumReviewPanel(
     private val thumbnails = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
-    private val ticker = Runnable { if (active && !saving && pending == null) reload(true) }
+    private val ticker = Runnable {
+        if (active && !saving && pending == null) {
+            if (batchMode) checkBatchScope() else reload(true)
+        }
+    }
     private var errorDialog: AlertDialog? = null
     private var preview: AlbumPhotoViewer? = null
     private var photo: Bitmap? = null
@@ -118,15 +129,20 @@ internal class AlbumReviewPanel(
         addView(row().apply {
             cell(status)
             addView(history, LayoutParams(dp(82), dp(46)))
-            addView(button("文件互传", transfer), LayoutParams(dp(90), dp(46)))
+            addView(button("文件互传") { if (!saving && !batchMode) transfer() }, LayoutParams(dp(90), dp(46)))
         })
         addView(tabs)
         addView(scroll, LayoutParams(-1, 0, 1f))
         grid.adapter = ReviewTiles()
         grid.hint = { rows.getOrNull(it)?.number.orEmpty() }
-        grid.setOnItemClickListener { _, _, position, _ -> showPreview(position) }
+        grid.setOnItemClickListener { _, _, position, _ ->
+            if (batchMode) rows.getOrNull(position)?.let { selectForBatch(it.id) }
+            else showPreview(position)
+        }
         grid.setOnItemLongClickListener { _, _, position, _ ->
-            rows.getOrNull(position)?.let { open(it) }
+            rows.getOrNull(position)?.let {
+                if (batchMode) selectForBatch(it.id) else startBatchSelection(it.id)
+            }
             true
         }
         addView(grid.viewport, LayoutParams(-1, 0, 1f))
@@ -136,7 +152,7 @@ internal class AlbumReviewPanel(
 
     fun resumeReview() {
         if (active) {
-            if (!saving && pending == null) reload(true)
+            if (!saving && !batchMode && pending == null) reload(true)
             return
         }
         active = true
@@ -145,6 +161,9 @@ internal class AlbumReviewPanel(
 
     fun pauseReview() {
         active = false
+        interruptedBatch = interruptedBatch || batchSaving
+        stopBatch = true
+        resetBatch()
         invalidateRequests()
         if (saving) editor?.uncertain = true
         saving = false
@@ -208,6 +227,8 @@ internal class AlbumReviewPanel(
             return
         }
         if (e is AlbumHttpError && (e.status == 403 || e.status == 404)) {
+            stopBatch = true
+            resetBatch()
             invalidateRequests()
             clearPreviews()
             photo = null
@@ -247,6 +268,7 @@ internal class AlbumReviewPanel(
     fun goBack() {
         if (saving) return
         when {
+            batchMode -> exitBatch()
             selection != null && editor?.dirty == true -> discard("这张照片的修改尚未确认写回电脑。") { returnToPage() }
             selection != null -> returnToPage()
             group != null && index != null -> showGroup(null)
@@ -270,7 +292,7 @@ internal class AlbumReviewPanel(
     }
 
     private fun reload(quiet: Boolean = false) {
-        if (!active || saving) return
+        if (!active || saving || batchMode) return
         val target = selection
         if (target != null) {
             loadItem(target, quiet)
@@ -295,6 +317,10 @@ internal class AlbumReviewPanel(
                 if (quiet && grid.viewport.visibility == VISIBLE) remember(grid.firstVisiblePosition)
                 renderPage(data)
             } else updateHeader(data)
+            if (interruptedBatch) {
+                interruptedBatch = false
+                Toast.makeText(host, "批量复核已停止；离开时正在写回的一张请以电脑记录为准。", Toast.LENGTH_LONG).show()
+            }
         }, { failure(it) })
     }
 
@@ -323,6 +349,7 @@ internal class AlbumReviewPanel(
     private fun showGroup(target: ReviewBucket?) {
         if (!active || saving || selection != null) return
         val data = index ?: return
+        resetBatch()
         group = target
         anchorId = null
         anchorPosition = 0
@@ -368,6 +395,203 @@ internal class AlbumReviewPanel(
         val position = rows.indexOfFirst { it.id == anchorId }.takeIf { it >= 0 }
             ?: anchorPosition.coerceIn(rows.indices)
         grid.setSelection(position)
+        renderGridActions()
+    }
+
+    private fun resetBatch() {
+        batchDialog?.dismiss()
+        batchDialog = null
+        batchMode = false
+        batchSaving = false
+        refresh.isEnabled = true
+        selectedIds.clear()
+        batchRecheck.clear()
+    }
+
+    private fun refreshReview() {
+        if (saving) return
+        if (batchMode && selectedIds.isNotEmpty()) {
+            discard("刷新会清空当前勾选，重新读取电脑记录。") { exitBatch(refreshNow = true) }
+        } else {
+            if (batchMode) exitBatch(refreshNow = true) else reload()
+        }
+    }
+
+    private fun startBatchSelection(id: String? = null) {
+        if (!active || saving || blocked || batchMode || selection != null || rows.isEmpty()) return
+        remember(grid.firstVisiblePosition)
+        invalidateRequests()
+        batchMode = true
+        if (id != null) selectedIds.add(id)
+        refreshMarks()
+        schedule()
+    }
+
+    private fun checkBatchScope() {
+        // Keep checking permissions without rearranging the selected rows or
+        // adopting newer revisions without an explicit fresh review.
+        request({ client.reviewIndex(pair) }, {}, { issue ->
+            if (issue is AlbumHttpError && issue.status in listOf(401, 403, 404)) failure(issue)
+        })
+    }
+
+    private fun exitBatch(refreshNow: Boolean = false) {
+        if (saving) return
+        resetBatch()
+        refreshMarks()
+        reload(quiet = !refreshNow)
+    }
+
+    private fun selectForBatch(id: String) {
+        if (saving || !batchMode) return
+        if (!selectedIds.remove(id)) {
+            if (selectedIds.size >= ReviewBatch.LIMIT) {
+                Toast.makeText(host, "每批最多复核 " + ReviewBatch.LIMIT + " 张", Toast.LENGTH_SHORT).show()
+                return
+            }
+            selectedIds.add(id)
+        }
+        refreshMarks()
+    }
+
+    private fun refreshMarks() {
+        for (i in 0 until grid.childCount) {
+            val tile = grid.getChildAt(i) as? ReviewTile ?: continue
+            rows.getOrNull(grid.firstVisiblePosition + i)?.let { tile.mark(it) }
+        }
+        renderGridActions()
+    }
+
+    private fun renderGridActions() {
+        actions.removeAllViews()
+        refresh.isEnabled = !saving
+        if (rows.isEmpty()) return
+        if (!batchMode) {
+            actions.cell(button("多选") { startBatchSelection() })
+            return
+        }
+        actions.cell(text("已选 " + selectedIds.size + " 张", colors.green))
+        if (batchSaving) {
+            actions.cell(button(if (stopBatch) "停止中…" else "停止后续") {
+                stopBatch = true
+                renderGridActions()
+            }.apply { isEnabled = !stopBatch })
+        } else {
+            actions.cell(button("清空") {
+                selectedIds.clear()
+                refreshMarks()
+            }.apply { isEnabled = selectedIds.isNotEmpty() })
+            actions.cell(button("批量复核") { chooseBatch() }.apply {
+                isEnabled = selectedIds.isNotEmpty()
+                if (isEnabled) highlight(true)
+            }, 1.5f)
+            actions.cell(button("退出") { exitBatch() })
+        }
+    }
+
+    private fun chooseBatch() {
+        if (!active || !batchMode || saving || batchDialog?.isShowing == true) return
+        val data = index ?: return
+        if (selectedIds.any { it in batchRecheck }) {
+            Toast.makeText(host, "所选含电脑已改动或结果未核实的照片，请取消勾选它们，或刷新后重新核对。", Toast.LENGTH_LONG).show()
+            return
+        }
+        val picked = rows.filter { it.id in selectedIds }
+        if (picked.isEmpty() || picked.size != selectedIds.size) return
+        val run = generation
+        val scope = group
+        fun current() = active && batchMode && !saving && run == generation &&
+            group == scope && picked.map { it.id }.toSet() == selectedIds
+        val needsCategory = picked.any { it.human.group == null }
+        batchDialog = showReviewBatchForm(host, data.names, picked.size, needsCategory) { change ->
+            if (current() && !change.empty) {
+                batchDialog = showReviewBatchConfirmation(host, data.names, picked.size, change) {
+                    if (current()) writeBatch(data, picked, change)
+                }
+            }
+        }
+    }
+
+    private fun writeBatch(data: ReviewIndex, picked: List<ReviewItem>, change: ReviewBatchChange) {
+        invalidateRequests()
+        saving = true
+        batchSaving = true
+        stopBatch = false
+        status.text = "正在逐张复核 0 / " + picked.size
+        renderGridActions()
+        val run = generation
+        request({
+            ReviewBatch.run(picked, data.names, change,
+                read = { client.reviewDetail(pair, it, data.names) },
+                write = { id, payload -> client.confirmReview(pair, id, data.names, payload) },
+                active = { generation == run && !stopBatch },
+                progress = { count ->
+                    host.runOnUiThread {
+                        if (generation == run && active && batchSaving) {
+                            status.text = "已处理 $count / " + picked.size
+                        }
+                    }
+                })
+        }, { result ->
+            saving = false
+            batchSaving = false
+            refresh.isEnabled = true
+            val entries = result.entries
+            val ok = entries.filter { it.ok }
+            val notOk = entries.filterNot { it.ok }
+            val updated = ok.associate { it.item.id to it.item }
+            val saved = ok.count { it.status == ReviewBatchStatus.WRITTEN }
+            val readBack = ok.count { it.status == ReviewBatchStatus.READ_BACK }
+            val matched = ok.count { it.status == ReviewBatchStatus.ALREADY }
+            val unknown = notOk.count { it.status == ReviewBatchStatus.UNKNOWN }
+            val notWritten = notOk.size - unknown
+            val note = buildString {
+                append("已写回 $saved")
+                if (matched > 0) append("，原已一致 $matched")
+                if (readBack > 0) append("，回读一致 $readBack")
+                if (notWritten > 0) append("，未写 $notWritten")
+                if (unknown > 0) append("，结果待核对 $unknown")
+                append("。")
+            }
+            val denied = result.denied
+            if (denied != null) {
+                Toast.makeText(host, note + " 复核授权已失效，已停止。", Toast.LENGTH_LONG).show()
+                failure(denied)
+                return@request
+            }
+            val first = grid.firstVisiblePosition
+            remember(first)
+            selectedIds.removeAll(updated.keys)
+            batchRecheck.addAll(notOk.filter {
+                it.status == ReviewBatchStatus.CONFLICT || it.status == ReviewBatchStatus.UNKNOWN
+            }.map { it.item.id })
+            val next = data.copy(items = data.items.map { updated[it.id] ?: it })
+            index = next
+            batchMode = notOk.isNotEmpty()
+            if (!batchMode) resetBatch()
+            renderPage(next)
+            status.text = note
+            val details = notOk.take(8).joinToString("\n") {
+                val reason = when (it.status) {
+                    ReviewBatchStatus.CONFLICT -> "电脑上已改动"
+                    ReviewBatchStatus.UNKNOWN -> "写回结果未核实"
+                    ReviewBatchStatus.NOT_ATTEMPTED -> "未尝试"
+                    else -> "未写回"
+                }
+                it.item.number + " · " + reason
+            }
+            batchDialog = showSecureReviewDialog(AlertDialog.Builder(host)
+                .setTitle("批量复核结果")
+                .setMessage(note + if (details.isEmpty()) "" else
+                    "\n\n" + details + (if (notOk.size > 8) "\n…" else "") + "\n未完成的照片仍保持勾选。")
+                .setPositiveButton("知道了", null))
+        }, {
+            saving = false
+            batchSaving = false
+            status.text = "批量复核中断。请刷新核对电脑上的记录，不会自动重试。"
+            batchRecheck.addAll(selectedIds)
+            renderGridActions()
+        })
     }
 
     private inner class ReviewTile : FrameLayout(host) {
@@ -378,10 +602,34 @@ internal class AlbumReviewPanel(
             ellipsize = android.text.TextUtils.TruncateAt.END
             setPadding(dp(4), dp(2), dp(4), dp(2))
         }
+        private val check = text("", colors.text, 17f).apply {
+            gravity = Gravity.CENTER
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        fun mark(item: ReviewItem) {
+            val selected = item.id in selectedIds
+            isSelected = batchMode && selected
+            check.visibility = if (batchMode) VISIBLE else GONE
+            check.text = if (selected) "✓" else ""
+            check.background = GradientDrawable().apply {
+                setColor(if (selected) SoulColors.green else 0x99000000.toInt())
+                setStroke(dp(2), if (selected) SoulColors.green else SoulColors.text)
+                cornerRadius = dp(14).toFloat()
+            }
+            check.setTextColor(if (selected) colors.bg else colors.text)
+            contentDescription = item.number + " · " + item.badge +
+                (if (item.numbers.size > 1) " · 相同照片 " + item.numbers.size + " 张" else "") +
+                (if (!batchMode) "" else if (selected) " · 已勾选" else " · 未勾选") +
+                (if (batchMode && item.id in batchRecheck) " · 待核对" else "")
+        }
         init {
             setBackgroundColor(colors.panel)
             addView(image, FrameLayout.LayoutParams(-1, -1))
             addView(caption, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            addView(check, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(5)
+                marginEnd = dp(5)
+            })
         }
     }
 
@@ -395,15 +643,14 @@ internal class AlbumReviewPanel(
             tile.layoutParams = AbsListView.LayoutParams(-1, grid.columnWidth.coerceAtLeast(1))
             tile.caption.text = item.number + if (grid.numColumns <= 3) " · " + item.badge else ""
             tile.caption.setTextColor(if (item.done) colors.green else colors.amber)
-            tile.contentDescription = item.number + " · " + item.badge +
-                if (item.numbers.size > 1) " · 相同照片 " + item.numbers.size + " 张" else ""
+            tile.mark(item)
             thumbnail(item, tile.image)
             return tile
         }
     }
 
     private fun showPreview(position: Int) {
-        if (!active || saving || preview != null || position !in rows.indices) return
+        if (!active || saving || batchMode || preview != null || position !in rows.indices) return
         val run = generation
         val snapshot = rows
         preview = AlbumPhotoViewer(

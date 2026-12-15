@@ -137,9 +137,15 @@ filtered list from its first page. Changing folder resets all conditions.
   fitted size. Back reveals the last viewed tile. A failed read can be retried.
 - The source is still an authorized in-memory preview, not the PC original.
   Zoom does not fetch more detail. No automatic file transfer or edit.
-- In a classification, use **复核** from the viewer or long press a tile for
-  the editor. Only explicit confirmation writes a change. Tapping the image
-  there opens the same viewer without discarding your edits.
+- In a classification, open a photo and use **复核** for the existing editor.
+  Tapping the image there opens the same viewer without discarding your edits.
+  For a batch, tap **多选** or hold a tile, then tap photos to select up to
+  100 across the continuous grid. **批量复核** can set a category and add or
+  remove particular fine tags without touching other tags. Review the
+  selected changes and choose **确认写回** to save; cancel writes nothing.
+  Each write has its own revision check. A lost response triggers one
+  read-back, not a repeated write. Check partial results; changed records or
+  uncertain writes require a fresh review. The paired computer must be online.
 - Check with a filtered list of >120 synthetic pictures: cross both cursor
   boundaries in full screen, back out, and change density. Repeat with
   classified photos. Revoke the grant or background the app while loading;
