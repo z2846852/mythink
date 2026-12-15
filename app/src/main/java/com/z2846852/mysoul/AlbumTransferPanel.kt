@@ -41,6 +41,7 @@ internal class AlbumTransferPanel(
             type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }, PICK)
     }
+    private val sendReviews = button("发送手机复核标签") { prepareReviews() }
     private val choose = button("更改手机接收目录") {
         launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
@@ -57,7 +58,7 @@ internal class AlbumTransferPanel(
             val pad = (12 * resources.displayMetrics.density).toInt()
             setPadding(pad, pad, pad, pad)
             addView(button("‹ 返回电脑相册", back))
-            addView(target); addView(choose); addView(useDefault); addView(send)
+            addView(target); addView(choose); addView(useDefault); addView(send); addView(sendReviews)
             addView(refreshButton); addView(cancel); addView(status); addView(rows)
         })
     }
@@ -130,6 +131,7 @@ internal class AlbumTransferPanel(
         choose.isEnabled = ready; useDefault.isEnabled = ready; refreshButton.isEnabled = ready
         cancel.visibility = if (ready) View.GONE else View.VISIBLE
         send.isEnabled = ready && data?.upload == true
+        sendReviews.isEnabled = send.isEnabled
         rows.removeAllViews()
         val files = data?.files.orEmpty()
         rows.addView(TextView(activity).apply {
@@ -206,6 +208,32 @@ internal class AlbumTransferPanel(
         }
     }
     private class BatchUploadFailure(message: String) : IOException(message)
+    private fun prepareReviews() {
+        work("正在读取复核箱…", { activity.pendingReviewBatches() }) { batches ->
+            if (batches.isEmpty()) {
+                status.text = "暂无待发标签。请在手机相册长按多选 → 复核 → 仅存手机。"
+            } else {
+                status.text = "请选择要发的手机复核批次。"
+                activity.choosePhoneBatches(batches, ::checkReviews)
+            }
+        }
+    }
+
+    private fun checkReviews(chosen: List<PhoneMark>) {
+        val limit = data?.limit ?: return
+        work("正在核对所选的复核标签…", { task -> activity.preparePhoneOffer(task, chosen) }) { offer ->
+            status.text = "手机复核 · 可发 " + offer.rows.size + " 项"
+            val builder = android.app.AlertDialog.Builder(activity).setTitle("手机复核箱")
+                .setMessage(offer.message()).setNegativeButton("关闭", null)
+            if (offer.rows.isNotEmpty()) builder.setPositiveButton("仅发标签") { _, _ ->
+                work("正在发送标签…", { task -> activity.sendPhoneOffer(offer, task, limit) }) { name ->
+                    status.text = "电脑已收到 ${offer.rows.size} 项标签 · $name\n尚未导入。请在 Window → 管理共享相册 → 导入手机复核标签，选择此文件和本机原图目录。"
+                }
+            }
+            showSecureReviewDialog(builder)
+        }
+    }
+
     private fun upload(items: List<Uri>) {
         val limit = data?.limit ?: return
         work("准备发送…", { task ->

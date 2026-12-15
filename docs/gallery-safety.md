@@ -178,3 +178,29 @@ to require pinned Wi-Fi pairing plus the explicit Windows-side scope.
   accept or change a draft; confirm one, check progress and Windows result.
   Edit another on Windows before submitting on the phone; verify conflict
   protection. Revoke access, resume, and test the ordinary photo fallback.
+
+## Offline phone review and deliberate LAN export
+
+- Phone album: long-press and select photos, then **复核** → **仅存手机**.
+  This is distinct from ordinary free-text tags. The app uses the same
+  categories and fine-label editor as PC review; unselected labels survive.
+  **⋯ → 手机复核箱** filters unreviewed, pending or sent photos. **整理 →
+  撤下手机复核** removes only local review records, not pictures or PC copies.
+- Decisions are stored in a separate app-private no-backup database. Same-byte
+  copies share a decision; permission or MediaStore changes do not rebind it
+  to another photo. Hidden, archived, trashed or inaccessible rows stay out of
+  the transfer. A denied or failed transfer does not clear the pending state.
+- **电脑相册 → 文件互传 → 发送手机复核标签 → 选择待发批次 → 核对 → 仅发标签** uses the existing paired
+  LAN transfer. Batches start unchecked. Select the desired batches, review
+  the count and confirm. The file contains only lowercase SHA-256 of each accessible
+  image stream, its size, category and standard fine labels. No filenames,
+  camera metadata, local identifiers, notes, thumbnail bytes or original photo
+  files are sent. Review tags themselves may be sensitive: the JSON remains
+  in the selected computer's receive directory until removed by the user.
+- **已发** means the bytes of the packet were acknowledged, not that any label
+  was imported. On Window use **管理共享相册 → 导入手机复核标签**, pick the packet
+  and a local originals folder, check details, then confirm. An absent copy,
+  resized image or redacted metadata can prevent an exact match. Existing
+  decisions are not overwritten. Retry with the same packet or explicitly
+  save the phone review again to requeue it. One packet holds up to 5,000
+  decisions; each source image must be at most 256 MiB.

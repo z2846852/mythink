@@ -217,7 +217,8 @@ class GalleryActivity:Activity(){
     private var readingError=""
     private var revision=0
     @Volatile private var destroyed=false
-    private val filters=listOf("日常图库","待整理","已整理","归档","回收区（待同步）","收藏","隐藏","全部")
+    @Volatile private var phoneMarks: Map<String, PhoneMark> = emptyMap()
+    private val filters=listOf("日常图库","待整理","已整理","归档","回收区（待同步）","收藏","隐藏","全部","手机待复核","手机待发","手机已发")
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     private fun label(s:String)=TextView(this).apply{text=s;textSize=14f;setTextColor(SoulColors.text);setPadding(dp(6),dp(6),dp(6),dp(6))}
     private fun button(s:String,action:()->Unit)=Button(this).apply{
@@ -371,6 +372,9 @@ class GalleryActivity:Activity(){
         actions.addView(mealSelectionButton,LinearLayout.LayoutParams(0,dp(48),1f))
         actions.addView(button("描述"){selected.singleOrNull()?.let{editNote(it)}}.apply{
             setPadding(0,0,0,0);setSingleLine(true)
+        },LinearLayout.LayoutParams(0,dp(48),1f))
+        actions.addView(button("复核"){reviewSelected(selected.toList())}.apply{
+            setPadding(0,0,0,0);setSingleLine(true);setTextColor(SoulColors.green)
         },LinearLayout.LayoutParams(0,dp(48),1f))
         val viewport=FrameLayout(this)
         grid=object:ListView(this){
@@ -572,7 +576,8 @@ class GalleryActivity:Activity(){
                 if(image.tag!=cacheKey){image.tag=cacheKey;image.setImageDrawable(null)}
                 image.alpha=if(key in selected)0.45f else 1f
                 val time=if(item.time>0)Instant.ofEpochMilli(item.time).atZone(ZoneId.systemDefault()).toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) else "未知时间"
-                val marker=(if(key in selected)"✓ " else "")+(if(mark.favorite)"★ " else "")+(if(item.video)"▶ " else "")
+                val delivery = when(phoneMarks[key]?.pending) { true -> "待发 "; false -> "已发 "; else -> "" }
+                val marker=delivery+(if(key in selected)"✓ " else "")+(if(mark.favorite)"★ " else "")+(if(item.video)"▶ " else "")
                 val dateText=if(GalleryBrowseLayout.showOverlay(showDateOverlay,columns)){
                     if(day!=null||groupDates)time else if(columns<=3)item.date+" "+time else item.date.takeLast(5)
                 }else ""
@@ -638,6 +643,7 @@ class GalleryActivity:Activity(){
                 rangePick=true;rangeStart=null;updateCalendarVisibility();returnToTop()
                 toast("依次点选起始和结束日期")
             })},
+        "手机复核箱" to {reviewInbox()},
         "整理与历史" to {galleryMenu("整理与历史",
             "进入多选" to {
                 if(scope.active&&visible.isNotEmpty()){selectionMode=true;renderSelection()}else toast("请先选日期范围")
@@ -677,6 +683,15 @@ class GalleryActivity:Activity(){
         galleryMeals.refreshDay(mealDay(),false)
         val signature=permissions().joinToString(","){granted(it).toString()}
         if(::grid.isInitialized&&!busy&&!waitingLocation&&!advancedRunning&&(mediaDirty||signature!=lastPermissionState))refresh()
+        else if (calendarInitialized && !busy) worker.execute {
+            val next = runCatching { PhoneReviewDb(this).use { it.marks() } }.getOrNull()
+            runOnUiThread {
+                if (!destroyed && !busy && next != null && next != phoneMarks) {
+                    phoneMarks = next
+                    filter()
+                }
+            }
+        }
     }
     override fun onPause(){
         galleryForeground=false
@@ -734,13 +749,16 @@ class GalleryActivity:Activity(){
             val data=runCatching{
                 val items=scan()
                 val state=journal.marks()
+                val reviews = runCatching { PhoneReviewDb(this).use { it.marks() } }.getOrDefault(phoneMarks)
                 val meta=runCatching{GalleryMetadataIndex(applicationContext).use{it.load()}}.getOrDefault(emptyMap())
-                Triple(items to state,meta,prepareBrowse(items,state,input))
+                Triple(items to state,meta,prepareBrowse(items,state,input,reviews)) to reviews
             }
             runOnUiThread{
                 if(destroyed||serial!=revision)return@runOnUiThread
                 busy=false
-                val prepared=data.fold({(source,meta,prepared)->
+                val prepared=data.fold({(snapshot,reviews)->
+                    val (source,meta,prepared) = snapshot
+                    phoneMarks = reviews
                     all=source.first;marks=source.second
                     if(!indexing)indexedMeta=meta;matchedKeys=null;matchedScope=null
                     prepared
@@ -756,7 +774,7 @@ class GalleryActivity:Activity(){
         }
     }
     private fun browseInput()=BrowseInput(search.text.toString().trim(),stateFilter.selectedItemPosition,scope,columns,groupDates)
-    private fun prepareBrowse(items:List<Item>,state:Map<String,GalleryMark>,input:BrowseInput):PreparedBrowse{
+    private fun prepareBrowse(items:List<Item>,state:Map<String,GalleryMark>,input:BrowseInput,reviews:Map<String,PhoneMark> = phoneMarks):PreparedBrowse{
         val tokens=input.query.split(Regex("\\s+")).filter{it.isNotBlank()}
         val localNotes=if(tokens.isEmpty())emptyMap<String,Any?>() else photoNotes.all
         val matching=items.filter{item->
@@ -769,9 +787,11 @@ class GalleryActivity:Activity(){
                 4->mark.state==GalleryState.TRASH
                 5->mark.favorite&&GalleryActions.active(mark)
                 6->mark.hidden&&mark.state!=GalleryState.TRASH
+                8->GalleryActions.active(mark) && !item.video && item.key !in reviews
+                9,10->GalleryActions.active(mark) && reviews[item.key]?.pending == (input.mode == 9)
                 else->true
             }
-            pass&&tokens.all{t->item.name.contains(t,true)||item.album.contains(t,true)||item.date.contains(t,true)||mark.tags.any{it.contains(t,true)}||(localNotes[item.key] as? String)?.contains(t,true)==true}
+            pass&&tokens.all{t->item.name.contains(t,true)||item.album.contains(t,true)||item.date.contains(t,true)||mark.tags.any{it.contains(t,true)}||reviews[item.key]?.choice?.describe(PhoneReview.names)?.contains(t,true)==true||(localNotes[item.key] as? String)?.contains(t,true)==true}
         }
         val byDay=matching.groupBy{it.date}
         val days=GalleryTimeline.categorizedDays(matching,{it.date},{it.kind})
@@ -1333,6 +1353,7 @@ class GalleryActivity:Activity(){
         mealSelectionButton.isEnabled=selectionMode&&selected.isNotEmpty()
         mealSelectionButton.contentDescription="记餐，当前选中 "+selected.size+" 项"
         actions.getChildAt(0).isEnabled=selectionMode&&selected.isNotEmpty()
+        actions.getChildAt(5).isEnabled = selectionMode && selected.isNotEmpty()
         actions.getChildAt(4).visibility=if(selectionMode && selected.size==1 && visible.any{it.key in selected && !it.video}) View.VISIBLE else View.GONE
         actions.getChildAt(1).isEnabled=visible.isNotEmpty()
         actions.getChildAt(2).isEnabled=visible.isNotEmpty()||selectionMode
@@ -1387,7 +1408,8 @@ class GalleryActivity:Activity(){
         var detail=if(item.video)"原视频" else "正在读取原图…"
         fun updateInfo(){
             val mark=marks[item.key]?:GalleryMark()
-            info.text=item.album+" · "+item.date+(if(item.fallback)"（入库时间）" else "")+" · "+detail+"\n"+mark.state.name+(if(mark.favorite)" · 收藏" else "")+(if(mark.hidden)" · 隐藏" else "")+(if(mark.tags.isEmpty())"" else " · "+mark.tags.sorted().joinToString("、"))
+            info.text=item.album+" · "+item.date+(if(item.fallback)"（入库时间）" else "")+" · "+detail+"\n"+mark.state.name+(if(mark.favorite)" · 收藏" else "")+(if(mark.hidden)" · 隐藏" else "")+(if(mark.tags.isEmpty())"" else " · "+mark.tags.sorted().joinToString("、")) +
+                phoneMarks[item.key]?.let { "\n手机复核 · " + it.choice.describe(PhoneReview.names) + if (it.pending) " · 待发" else " · 已发" }.orEmpty()
         }
         val video=if(item.video)VideoView(this) else null
         toolbar.addView(button("整理"){
@@ -1454,13 +1476,113 @@ class GalleryActivity:Activity(){
         dialog.setOnDismissListener{load?.cancel(true);video?.stopPlayback()}
         dialog.show()
     }
+    private fun reviewInbox() {
+        val count = phoneMarks.values.filter { it.pending }.distinctBy { it.photo.id }.size
+        val options = arrayOf("待复核的手机照片", "手机待发 · $count 项", "已发到电脑", "打开电脑相册 → 文件互传")
+        showSecureReviewDialog(AlertDialog.Builder(this).setTitle("手机复核箱")
+            .setItems(options) { _, index ->
+                if (index == 3) startActivity(Intent(this, ComputerAlbumActivity::class.java))
+                else {
+                    stateFilter.setSelection(index + 8)
+                    filtersOpen = true
+                    filterPanel.visibility = View.VISIBLE
+                    filterToggleButton.setTextColor(SoulColors.blue)
+                    setScope(GalleryDateScope(all = true))
+                    filter()
+                }
+            }.setNegativeButton("关闭", null))
+    }
+
+    private fun reviewSelected(keys: List<String>, changed: () -> Unit = {}) {
+        if (busy || keys.isEmpty()) return
+        val wanted = keys.toHashSet()
+        val photos = visible.filter { it.key in wanted && !it.video && GalleryActions.active(marks[it.key] ?: GalleryMark()) }
+        if (photos.isEmpty()) { toast("请选日常图库里的照片，视频不参与复核"); return }
+        if (photos.size != wanted.size) {
+            showSecureReviewDialog(AlertDialog.Builder(this).setTitle("只复核 ${photos.size} 张照片？")
+                .setMessage("跳过视频、隐藏、归档或不可见的 ${wanted.size - photos.size} 项。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("继续") { _, _ -> reviewSelected(photos.map { it.key }, changed) })
+            return
+        }
+        busy = true
+        val stop = java.util.concurrent.atomic.AtomicBoolean()
+        val dialog = showSecureReviewDialog(AlertDialog.Builder(this).setTitle("手机复核 · ${photos.size} 张")
+            .setMessage("正在手机上核对原图，不会上传照片…")
+            .setNegativeButton("取消") { _, _ -> stop.set(true) }
+            .setOnCancelListener { stop.set(true) })
+        worker.execute {
+            val result = runCatching {
+                verifyMedia(keys)
+                val ids = LinkedHashMap<String, PhonePhoto>()
+                for ((index, photo) in photos.withIndex()) {
+                    if (index % 10 == 0) runOnUiThread {
+                        if (!destroyed && dialog.isShowing) dialog.setMessage("正在本机核对 ${index + 1} / ${photos.size}，不上传原图")
+                    }
+                    ids[photo.key] = reviewFingerprint(photo.observation) { check(!stop.get() && !destroyed) }
+                }
+                verifyMedia(keys)
+                val before = PhoneReviewDb(this).use { it.marks().values.associateBy { mark -> mark.photo.id } }
+                ids to before
+            }
+            runOnUiThread {
+                if (destroyed) return@runOnUiThread
+                dialog.dismiss()
+                busy = false
+                if (!stop.get()) result.onSuccess { (ids, before) ->
+                    phoneReviewForm(ids, before) { change ->
+                        editReviews(keys, changed) { it.save(ids, before, change) }
+                    }
+                }.onFailure { toast("无法核对原图。请检查权限、文件是否变动或超过 256 MiB，本批未保存") }
+                if (mediaDirty) scheduleExternalRefresh()
+            }
+        }
+    }
+
+    private fun editReviews(keys: List<String>, changed: () -> Unit, edit: (PhoneReviewDb) -> Unit) {
+        if (busy || destroyed) { toast("相册正在刷新，请重试"); return }
+        busy = true
+        worker.execute {
+            val result = runCatching {
+                verifyMedia(keys)
+                PhoneReviewDb(this).use { db -> edit(db); db.marks() }
+            }
+            runOnUiThread {
+                if (destroyed) return@runOnUiThread
+                busy = false
+                result.onSuccess { saved ->
+                    phoneMarks = saved
+                    selected.clear()
+                    selectionMode = false
+                    changed()
+                    val count = saved.values.filter { it.pending }.distinctBy { it.photo.id }.size
+                    toast("手机复核箱已更新 · 待发 $count 项")
+                    renderSelection()
+                    filter()
+                }.onFailure { toast("无法更新复核箱，请刷新相册后检查权限或复核记录") }
+                if (mediaDirty) scheduleExternalRefresh()
+            }
+        }
+    }
+
+    private fun withdrawReviews(keys: List<String>, changed: () -> Unit) {
+        val rows = keys.mapNotNull { phoneMarks[it] }.distinctBy { it.photo.id }
+        if (rows.isEmpty()) { toast("所选照片没有手机复核记录"); return }
+        showSecureReviewDialog(AlertDialog.Builder(this).setTitle("撤下 ${rows.size} 项手机复核？")
+            .setMessage("同内容副本的手机复核记录也会移除，不改原图、普通标签或已传到电脑的记录。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("仅从手机撤下") { _, _ -> editReviews(keys, changed) { it.withdraw(rows) } })
+    }
+
     private fun chooseAction(keys:List<String>,onChanged:()->Unit={}){
         if(busy||keys.isEmpty()){toast(if(busy)"请等待当前操作完成" else "请先选择媒体");return}
-        val names=arrayOf("设为待整理","标记已整理","归档（退出整理集合）","移入回收区（仅暂存意图）","收藏","取消收藏","隐藏","取消隐藏","添加标签","移除标签")
+        val names=arrayOf("设为待整理","标记已整理","归档（退出整理集合）","移入回收区（仅暂存意图）","收藏","取消收藏","隐藏","取消隐藏","添加标签","移除标签","手机复核","撤下手机复核")
         val commands=arrayOf("inbox","reviewed","archive","trash","favorite","favorite","hidden","hidden","tag_add","tag_remove")
         AlertDialog.Builder(this).setTitle("整理 "+keys.size+" 项 · 尚未同步").setItems(names){_,i->
             when(i){
                 3->AlertDialog.Builder(this).setTitle("移入本地回收区？").setMessage("仅记录可撤销的整理意图，不会删除系统相册文件。不会改动电脑相册。").setNegativeButton("取消",null).setPositiveButton("暂存"){_,_->apply(keys,commands[i],"",onChanged)}.show()
+                10 -> reviewSelected(keys,onChanged)
+                11 -> withdrawReviews(keys,onChanged)
                 8,9->{val input=EditText(this).apply{hint="标签";isSingleLine=true}
                     AlertDialog.Builder(this).setTitle(names[i]).setView(input).setNegativeButton("取消",null).setPositiveButton("确定"){_,_->apply(keys,commands[i],input.text.toString(),onChanged)}.show()}
                 else->apply(keys,commands[i],if(i==4||i==6)"true" else if(i==5||i==7)"false" else "",onChanged)
