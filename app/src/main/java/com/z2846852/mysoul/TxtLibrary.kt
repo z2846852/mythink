@@ -5,12 +5,21 @@ import java.io.IOException
 
 /** A snapshot and its chapters must use the same commit, even across a diary sync. */
 internal data class TxtChapter(val title: String, val path: String)
-internal data class TxtBook(val id: String, val title: String, val summary: String, val chapters: List<TxtChapter>)
+internal data class TxtBook(
+    val id: String, val title: String, val summary: String,
+    val chapters: List<TxtChapter>, val outline: TxtOutline = TxtOutline.Absent
+)
+internal sealed interface TxtOutline {
+    data object Absent : TxtOutline
+    data object Invalid : TxtOutline
+    data class File(val path: String) : TxtOutline
+}
 internal data class TxtShelf(val revision: String, val books: List<TxtBook>)
 
 internal interface TxtSource {
     fun loadShelf(): TxtShelf
     fun loadChapter(shelf: TxtShelf, chapter: TxtChapter): String
+    fun loadOutline(shelf: TxtShelf, book: TxtBook): String
 }
 
 internal class TxtMissing : IOException()
@@ -40,13 +49,20 @@ internal object TxtLibrary {
                 val paths = mutableSetOf<String>()
                 val entries = book.getJSONArray("chapters")
                 require(entries.length() <= 5000)
-                TxtBook(id, book.required("title", 120), book.required("summary", 4096),
-                    List(entries.length()) { j ->
-                        val entry = entries.getJSONObject(j)
-                        val path = entry.required("path", 200)
-                        require(path.startsWith("txt/$id/") && file.matches(path.substringAfter("txt/$id/")) && paths.add(path))
-                        TxtChapter(entry.required("title", 180), path)
-                    })
+                val chapters = List(entries.length()) { j ->
+                    val entry = entries.getJSONObject(j)
+                    val path = entry.required("path", 200)
+                    require(path.startsWith("txt/$id/") && file.matches(path.substringAfter("txt/$id/")) && paths.add(path))
+                    TxtChapter(entry.required("title", 180), path)
+                }
+                // A bad optional outline must not hide the book, summary, or chapters.
+                val canonical = "txt/$id/outline.txt"
+                val outline = when {
+                    book.isNull("outlinePath") -> TxtOutline.Absent
+                    book.opt("outlinePath") == canonical && canonical !in paths -> TxtOutline.File(canonical)
+                    else -> TxtOutline.Invalid
+                }
+                TxtBook(id, book.required("title", 120), book.required("summary", 4096), chapters, outline)
             })
         } catch (_: Exception) {
             // Never echo malformed JSON, file names or private text in diagnostics.
@@ -61,6 +77,16 @@ internal object TxtLibrary {
             !file.matches(chapter.path.substringAfter("txt/$id/")) ||
             shelf.books.none { it.id == id && chapter in it.chapters }) throw TxtMalformed()
         return chapter.path
+    }
+
+    fun outlinePathFor(shelf: TxtShelf, book: TxtBook): String {
+        if (!slug.matches(book.id) || book !in shelf.books) throw TxtMalformed()
+        val ref = book.outline
+        if (ref == TxtOutline.Absent) throw TxtMissing()
+        val path = "txt/${book.id}/outline.txt"
+        if (ref !is TxtOutline.File || ref.path != path || book.chapters.any { it.path == path })
+            throw TxtMalformed()
+        return path
     }
 
     fun text(raw: String): String {

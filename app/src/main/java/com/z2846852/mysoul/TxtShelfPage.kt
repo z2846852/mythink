@@ -31,7 +31,11 @@ internal class TxtShelfPage(
     private var book: TxtBook? = null
     private var reading = false
     private var shelfY = 0
-    private var bookY = 0
+    private enum class Tab(val label: String) { SUMMARY("简介"), OUTLINE("大纲") }
+    private enum class Loading(val label: String) { SHELF("书架"), CHAPTER("章节"), OUTLINE("大纲") }
+    private var tab = Tab.SUMMARY
+    private val detailY = IntArray(Tab.entries.size)
+    private var cachedOutline: Pair<TxtBook, String?>? = null
     private var lastChapter: Pair<TxtChapter, String>? = null
     private lateinit var scroll: ScrollView
     private lateinit var list: LinearLayout
@@ -75,7 +79,7 @@ internal class TxtShelfPage(
         return true
     }
 
-    private fun page(title: String, back: String? = null, end: View? = null, reader: Boolean = false) {
+    private fun page(title: String, back: String? = null, end: View? = null, reader: Boolean = false, belowTitle: View? = null) {
         close()
         reading = reader
         nav.visibility = if (reader) View.GONE else View.VISIBLE
@@ -91,6 +95,7 @@ internal class TxtShelfPage(
         }, size(0,-2,1f))
         if (end != null) head.addView(end, size(-2))
         body.addView(head)
+        belowTitle?.let { body.addView(it) }
         list = column()
         scroll = ScrollView(activity).apply {
             isFillViewport = true
@@ -103,36 +108,44 @@ internal class TxtShelfPage(
         if (y > 0) scroll.run { post { scrollTo(0,y) } }
     }
 
-    private fun <T> load(label: String, read: () -> T, retry: () -> Unit, success: (T) -> Unit) {
+    private fun <T> load(
+        kind: Loading, read: () -> T, retry: () -> Unit,
+        container: LinearLayout = list, success: (T) -> Unit
+    ) {
         val expected = version
-        list.addView(row().apply {
+        container.addView(row().apply {
             addView(ProgressBar(activity), size(dp(24),dp(24)))
-            addView(text(label,15,colors.muted), size(-2).apply { marginStart = dp(12) })
+            addView(text("正在读取${kind.label}…",15,colors.muted), size(-2).apply { marginStart = dp(12) })
         }, size(-1,dp(84)))
         request = worker.submit {
             val result = runCatching(read)
             activity.runOnUiThread {
                 if (version != expected || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                list.removeAllViews()
+                container.removeAllViews()
                 result.fold(success) { error ->
-                    val item = if (reading) "章节" else "书架"
                     val message = when (error) {
-                        is TxtMissing -> if (reading) "没有找到这章，返回书架刷新后再试。" else "My Diary 中还没有 txt/index.json。"
-                        is TxtMalformed -> "$item 格式不正确，请检查 My Diary 中的文件。"
+                        is TxtMissing -> when (kind) {
+                            Loading.CHAPTER -> "没有找到这章，返回书架刷新后再试。"
+                            Loading.SHELF -> "My Diary 中还没有 txt/index.json。"
+                            Loading.OUTLINE -> "暂无大纲"
+                        }
+                        is TxtMalformed -> "${kind.label}格式不正确，请检查 My Diary 中的文件。"
                         is GitHubClient.HttpError -> "无法访问 My Diary，请检查 PAT 权限或稍后再试。"
-                        else -> "$item 加载失败，请检查网络和 My Diary 访问权限。"
+                        else -> "${kind.label}加载失败，请检查网络和 My Diary 访问权限。"
                     }
-                    note(message)
-                    list.addView(action("重试", block = retry))
-                    if (!reading) list.addView(action("设置", block = settings))
-                    if (!reading && shelf != null) list.addView(action("返回上次书架") { library() })
+                    note(message, container)
+                    container.addView(action("重试", block = retry))
+                    if (kind == Loading.SHELF) {
+                        container.addView(action("设置", block = settings))
+                        if (shelf != null) container.addView(action("返回上次书架") { library() })
+                    }
                 }
             }
         }
     }
 
-    private fun note(value: String) {
-        list.addView(text(value,15,colors.muted).apply { setPadding(0,dp(20),0,dp(16)) })
+    private fun note(value: String, container: LinearLayout = list) {
+        container.addView(text(value,15,colors.muted).apply { setPadding(0,dp(20),0,dp(16)) })
     }
 
     fun open() {
@@ -143,9 +156,10 @@ internal class TxtShelfPage(
             list.addView(action("设置", block = settings))
             return
         }
-        load("正在读取书架…", source::loadShelf, ::open) {
+        load(Loading.SHELF, source::loadShelf, ::open) {
             shelf = it
             lastChapter = null
+            cachedOutline = null
             shelfY = 0
             library()
         }
@@ -185,7 +199,8 @@ internal class TxtShelfPage(
             setPadding(dp(14),dp(12),dp(12),dp(12))
             tap(item.title) {
                 shelfY = scroll.scrollY
-                bookY = 0
+                tab = Tab.SUMMARY
+                detailY.fill(0)
                 detail(item)
             }
         }
@@ -201,39 +216,103 @@ internal class TxtShelfPage(
         return card
     }
 
+    private fun startReading(chapter: TxtChapter) {
+        detailY[tab.ordinal] = scroll.scrollY
+        read(chapter)
+    }
+
     private fun detail(item: TxtBook) {
         book = item
-        page("书籍详情","返回书架")
-        list.addView(text(item.title,24,colors.text,true),size().apply { topMargin = dp(14) })
-        list.addView(text("简介",14,colors.purple,true),size().apply { topMargin = dp(16) })
-        list.addView(text(item.summary,16,colors.text).apply {
-            setLineSpacing(dp(5).toFloat(),1f)
-            setTextIsSelectable(true)
-            setPadding(0,dp(6),0,dp(24))
-        })
+        val controls = column()
+        val tabs = row()
+        Tab.entries.forEach { option ->
+            val selected = tab == option
+            val tabButton = action(option.label, color = if (selected) colors.purple else colors.muted) {
+                if (option != tab) {
+                    detailY[tab.ordinal] = scroll.scrollY
+                    tab = option
+                    detail(item)
+                }
+            }.apply {
+                isSelected = selected
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(if (selected) SoulColors.selected else SoulColors.panel)
+                    if (selected) setStroke(dp(1), SoulColors.purple)
+                }
+            }
+            tabs.addView(tabButton, size(0,-2,1f).apply { if (option != Tab.SUMMARY) marginStart = dp(8) })
+        }
+        controls.addView(tabs)
+        val first = item.chapters.firstOrNull()
+        if (first != null) {
+            val readButton = action("阅读", color = colors.bg) { startReading(first) }.apply {
+                background = GradientDrawable().apply { setColor(SoulColors.blue); cornerRadius = dp(10).toFloat() }
+            }
+            controls.addView(readButton,size().apply { topMargin = dp(10) })
+        }
+        page(item.title,"返回书架",belowTitle = controls)
+
+        val description = column()
+        list.addView(description)
         list.addView(text("目录 · ${item.chapters.size} 章",14,colors.purple,true))
-        if (item.chapters.isEmpty()) note("暂时没有可读章节。")
+        if (first == null) note("暂时没有可读章节。")
         item.chapters.forEach { chapter ->
             val entry = row().apply {
                 setPadding(0,dp(12),0,dp(12))
                 addView(text(chapter.title,17,colors.text),size(0,-2,1f))
                 addView(text("›",22,colors.muted),size(-2))
-                tap(chapter.title) {
-                    bookY = scroll.scrollY
-                    read(chapter)
-                }
+                tap(chapter.title) { startReading(chapter) }
             }
             list.addView(entry)
             list.addView(View(activity).apply { setBackgroundColor(colors.line) },size(-1,dp(1)))
         }
-        restore(bookY)
+
+        fun renderDescription(raw: String) {
+            description.addView(text(raw,16,colors.text).apply {
+                setLineSpacing(dp(5).toFloat(),1f)
+                setTextIsSelectable(true)
+                setPadding(0,dp(14),0,dp(24))
+            })
+            restore(detailY[tab.ordinal])
+        }
+
+        fun renderOutline(raw: String?) {
+            if (raw != null) renderDescription(raw)
+            else {
+                note("暂无大纲", description)
+                restore(detailY[Tab.OUTLINE.ordinal])
+            }
+        }
+
+        if (tab == Tab.SUMMARY) {
+            renderDescription(item.summary)
+        } else {
+            val snapshot = shelf ?: return
+            val remote = source ?: return
+            val cache = cachedOutline
+            when {
+                item.outline == TxtOutline.Absent -> renderOutline(null)
+                item.outline == TxtOutline.Invalid -> {
+                    note("大纲格式不正确，请检查 My Diary 中的文件。", description)
+                    restore(detailY[Tab.OUTLINE.ordinal])
+                }
+                cache != null && cache.first == item -> renderOutline(cache.second)
+                else -> load(Loading.OUTLINE, {
+                    try { remote.loadOutline(snapshot,item) } catch (_: TxtMissing) { null }
+                }, { detail(item) }, description) { raw ->
+                    cachedOutline = item to raw
+                    renderOutline(raw)
+                }
+            }
+        }
     }
 
     private fun read(chapter: TxtChapter) {
         val snapshot = shelf ?: return
         val remote = source ?: return
         val title = book?.title ?: return
-        page(title,"返回目录",reader = true)
+        page(title,"返回书籍详情",reader = true)
         fun render(raw: String) {
             lastChapter = chapter to raw
             val chapterText = if (raw.substringBefore('\n').trim() == chapter.title && '\n' in raw)
@@ -255,13 +334,13 @@ internal class TxtShelfPage(
                     text = DiaryPageAppearance.readingText(chapterText,textSize,font.indent,dp(font.paragraphExtra))
                 }
             }
-            page(title,"返回目录",action("Aa","阅读与字体设置") { appearance.settings(activity) { style() } },reader = true)
+            page(title,"返回书籍详情",action("Aa","阅读与字体设置") { appearance.settings(activity) { style() } },reader = true)
             list.addView(heading,size().apply { bottomMargin = dp(16) })
             list.addView(content)
             style()
         }
         val cached = lastChapter
         if (cached != null && cached.first == chapter) render(cached.second)
-        else load("正在读取章节…", { remote.loadChapter(snapshot,chapter) }, { read(chapter) }, ::render)
+        else load(Loading.CHAPTER, { remote.loadChapter(snapshot,chapter) }, { read(chapter) }, success = ::render)
     }
 }

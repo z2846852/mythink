@@ -225,8 +225,13 @@ internal class DiaryRemote(context:Context,private val token:String) : TxtSource
         val head=checkedSha(jsonRequest("GET","/git/ref/heads/"+enc(branch)).getJSONObject("object").getString("sha"))
         return TxtLibrary.parse(head,txtFile(TxtLibrary.INDEX,head))
     }
-    override fun loadChapter(shelf:TxtShelf,chapter:TxtChapter):String {
-        val path=TxtLibrary.pathFor(shelf,chapter)
+    override fun loadChapter(shelf:TxtShelf,chapter:TxtChapter):String =
+        readTxt(shelf,TxtLibrary.pathFor(shelf,chapter))
+
+    override fun loadOutline(shelf:TxtShelf,book:TxtBook):String =
+        readTxt(shelf,TxtLibrary.outlinePathFor(shelf,book))
+
+    private fun readTxt(shelf:TxtShelf,path:String):String {
         checkPrivate()
         return TxtLibrary.text(txtFile(path,shelf.revision))
     }

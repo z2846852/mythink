@@ -56,4 +56,39 @@ class TxtLibraryTest {
         assertThrows(TxtMalformed::class.java) { TxtLibrary.text("a\u0000b") }
         assertEquals("　甲\n\n乙\n三",TxtLibrary.text("\uFEFF　甲\r\n\r\n乙\r三"))
     }
+
+    @Test fun outlineIsExplicitAndOptionalAtTheSameBook() {
+        val shelf = TxtLibrary.parse(revision, index(
+            record("legacy"),
+            record("with-outline").put("outlinePath","txt/with-outline/outline.txt"),
+            record("null-outline").put("outlinePath", JSONObject.NULL)
+        ))
+        val (legacy, outlined, nullOutline) = shelf.books
+        assertThrows(TxtMissing::class.java) { TxtLibrary.outlinePathFor(shelf,legacy) }
+        assertThrows(TxtMissing::class.java) { TxtLibrary.outlinePathFor(shelf,nullOutline) }
+        assertEquals("txt/legacy/01.txt",TxtLibrary.pathFor(shelf,legacy.chapters.single()))
+        assertEquals("txt/with-outline/outline.txt",TxtLibrary.outlinePathFor(shelf,outlined))
+        assertThrows(TxtMalformed::class.java) {
+            TxtLibrary.outlinePathFor(shelf,outlined.copy(id = "legacy"))
+        }
+    }
+
+    @Test fun invalidOutlineCannotAuthorizeReadsOrHideOldChapters() {
+        for (bad in listOf("txt/other/outline.txt","../outline.txt", "txt/sample/./outline.txt",
+            "txt/sample/outline.txt?ref=master","txt/sample/01.txt","txt/sample/%6futline.txt",
+            "https://example.test/outline.txt","txt/sample/Outline.txt","", 12, JSONObject())) {
+            val shelf = TxtLibrary.parse(revision,index(record("sample").put("outlinePath",bad)))
+            val book = shelf.books.single()
+            assertEquals(TxtOutline.Invalid,book.outline)
+            assertEquals("txt/sample/01.txt",TxtLibrary.pathFor(shelf,book.chapters.single()))
+            assertThrows(TxtMalformed::class.java) { TxtLibrary.outlinePathFor(shelf,book) }
+        }
+        val existing = TxtLibrary.parse(revision,index(
+            record("old","txt/old/outline.txt").put("outlinePath","txt/old/outline.txt")
+        ))
+        val book = existing.books.single()
+        assertThrows(TxtMalformed::class.java) { TxtLibrary.outlinePathFor(existing,book) }
+        assertEquals("txt/old/outline.txt",TxtLibrary.pathFor(existing,book.chapters.single()))
+    }
+
 }
