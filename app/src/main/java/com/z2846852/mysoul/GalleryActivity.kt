@@ -23,7 +23,6 @@ import android.util.LruCache
 import android.util.Size
 import android.view.Gravity
 import android.view.MotionEvent
-import android.app.Dialog
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -1378,21 +1377,12 @@ class GalleryActivity:Activity(){
         AlertDialog.Builder(this).setTitle("当前范围整理进度").setMessage("共 "+items.size+" 项\n已整理 "+reviewed+" 项\n待整理 "+pending+" 项\n其他状态 "+(items.size-reviewed-pending)+" 项").setPositiveButton("关闭",null).show()
     }
     private fun preview(item:Item){
-        val dialog=Dialog(this,android.R.style.Theme_Material_NoActionBar)
-        val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(Color.BLACK)}
-        panel.setOnApplyWindowInsetsListener{v,insets->
-            if(Build.VERSION.SDK_INT>=30){
-                val bars=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(bars.left,bars.top,bars.right,bars.bottom)
-            }else{
-                @Suppress("DEPRECATION")
-                v.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
-            };insets
-        }
-        val toolbar=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;setBackgroundColor(SoulColors.bg)}
+        val dialog=GalleryViewerDialog(this)
+        val panel=dialog.panel
+        val toolbar=dialog.toolbar
         toolbar.addView(button("‹"){dialog.dismiss()}.apply{contentDescription="返回相册"},LinearLayout.LayoutParams(dp(48),dp(48)))
         toolbar.addView(label(item.name).apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,dp(48),1f))
-        val media=FrameLayout(this)
+        val media=dialog.media
         val info=label("").apply{textSize=12f;setTextColor(SoulColors.text);setBackgroundColor(SoulColors.bg)}
         var detail=if(item.video)"原视频" else "正在读取原图…"
         fun updateInfo(){
@@ -1417,8 +1407,6 @@ class GalleryActivity:Activity(){
                 else undo{if(dialog.isShowing)updateInfo()}
             }.show()
         }.apply{contentDescription="原件更多操作"},LinearLayout.LayoutParams(dp(48),dp(48)))
-        panel.addView(toolbar)
-        panel.addView(media,LinearLayout.LayoutParams(-1,0,1f))
         panel.addView(info,LinearLayout.LayoutParams(-1,-2))
         val nextRow=LinearLayout(this)
         listOf(-1 to "上一张",1 to "下一张").forEach{(direction,name)->
@@ -1463,9 +1451,8 @@ class GalleryActivity:Activity(){
                 }
             }
         }
-        dialog.setContentView(panel)
         dialog.setOnDismissListener{load?.cancel(true);video?.stopPlayback()}
-        dialog.show();dialog.window?.setLayout(-1,-1);panel.requestApplyInsets()
+        dialog.show()
     }
     private fun chooseAction(keys:List<String>,onChanged:()->Unit={}){
         if(busy||keys.isEmpty()){toast(if(busy)"请等待当前操作完成" else "请先选择媒体");return}

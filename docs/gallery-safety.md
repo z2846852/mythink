@@ -127,6 +127,24 @@ filtered list from its first page. Changing folder resets all conditions.
   an empty intersection, clear it, and revoke the selected directory on
   Windows. Check that old thumbnails and cursors cannot follow a switch.
 
+## Browsing paired previews
+
+- Both **浏览照片** and **按分类看** use a continuous grid. Pinch to choose
+  2–6 columns or drag the right edge to scrub the loaded results. Network
+  cursors still bound requests, not the number of photos you can swipe past.
+- Tap a tile to use the phone gallery's full-screen viewer. Pinch up to 8×
+  or double tap to zoom, pan while enlarged, and swipe horizontally at
+  fitted size. Back reveals the last viewed tile. A failed read can be retried.
+- The source is still an authorized in-memory preview, not the PC original.
+  Zoom does not fetch more detail. No automatic file transfer or edit.
+- In a classification, use **复核** from the viewer or long press a tile for
+  the editor. Only explicit confirmation writes a change. Tapping the image
+  there opens the same viewer without discarding your edits.
+- Check with a filtered list of >120 synthetic pictures: cross both cursor
+  boundaries in full screen, back out, and change density. Repeat with
+  classified photos. Revoke the grant or background the app while loading;
+  a late image must not replace the current session.
+
 ## Reviewing labels on a paired Windows album
 
 **电脑相册** can open grouped cards automatically for a single folder with a

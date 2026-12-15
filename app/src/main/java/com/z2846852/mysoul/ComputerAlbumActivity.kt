@@ -26,7 +26,6 @@ import android.view.WindowInsets
 import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
-import android.widget.GridView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -59,7 +58,8 @@ class ComputerAlbumActivity : Activity() {
     private var filters = AlbumFilters.NONE
     private var filterMenu: AlbumFilterDialog? = null
     private var facetTask: Future<*>? = null
-    private var preview: AlertDialog? = null
+    private var preview: AlbumPhotoViewer? = null
+    private var totalPhotos = 0
     // Revision changes on a new query, epoch changes when the folder/grant changes.
     @Volatile private var revision = 0
     private var folder: AlbumFolder? = null
@@ -77,7 +77,7 @@ class ComputerAlbumActivity : Activity() {
     private lateinit var action: Button
     private lateinit var forget: Button
     private lateinit var spinner: ProgressBar
-    private lateinit var grid: GridView
+    private lateinit var grid: AlbumPhotoGrid
     private lateinit var hostInput: EditText
     private var log = AlbumDiagnostics()
     private var manual: AlbumAddress? = null
@@ -222,33 +222,51 @@ class ComputerAlbumActivity : Activity() {
         action = chip("") {}
         info.addView(action, LinearLayout.LayoutParams(-2, dp(46)).apply { marginStart = dp(6) })
         root.addView(info)
-        grid = GridView(this).apply {
-            numColumns = 3
-            horizontalSpacing = dp(3)
-            verticalSpacing = dp(3)
+        grid = AlbumPhotoGrid(this).apply {
+            hint = { photos.getOrNull(it)?.date?.ifEmpty { null } ?: "电脑相册" }
+            nearEnd = ::offerNext
             adapter = tiles
-            setOnScrollListener(object : AbsListView.OnScrollListener {
-                override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
-                override fun onScroll(view: AbsListView?, first: Int, count: Int, total: Int) {
-                    if (total > 0) offerNext(first + count - 1)
-                }
-            })
-            setOnItemClickListener { _, tile, position, _ ->
-                val photo = photos.getOrNull(position) ?: return@setOnItemClickListener
-                val bitmap = cache.get(photo.id)
-                if (bitmap == null) bind(tile as ImageView, photo)
-                else preview = AlertDialog.Builder(this@ComputerAlbumActivity)
-                    .setTitle(photo.date.ifEmpty { "电脑相册" })
-                    .setView(ImageView(this@ComputerAlbumActivity).apply {
-                        adjustViewBounds = true
-                        scaleType = ImageView.ScaleType.FIT_CENTER
-                        setImageBitmap(bitmap)
-                    }).show()
-            }
+            setOnItemClickListener { _, _, position, _ -> openPhoto(position) }
         }
-        root.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(grid.viewport, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(shell)
         shell.requestApplyInsets()
+    }
+
+    private fun openPhoto(position: Int) {
+        val current = client ?: return
+        val credential = pair ?: return
+        val scope = folder
+        if (position !in photos.indices || preview != null) return
+        val generation = revision
+        preview = AlbumPhotoViewer(
+            this, control, position,
+            count = { photos.size },
+            at = { i -> photos.getOrNull(i)?.let { AlbumSlide(it.id, it.date.ifEmpty { "电脑预览" }) } },
+            // A tap requests the best preview granted by the PC, even if the grid
+            // tile hasn't loaded. Never send a remote id to the phone's MediaStore.
+            read = { decode(current.thumbnail(credential, it, scope), 2048) },
+            onDenied = { if (generation == revision) denied(it) },
+            onExit = { last ->
+                if (generation == revision) {
+                    preview = null
+                    grid.reveal(last)
+                }
+            },
+            hasMore = { next != null },
+            requestMore = {
+                if (generation == revision && !busy) next?.let {
+                    retryNeeded = false
+                    loadPage(it)
+                }
+            },
+            total = { maxOf(photos.size, totalPhotos) }
+        ).also { it.show() }
+    }
+
+    private fun denied(error: AlbumHttpError) {
+        if (error.status == 401) showError(error)
+        else revokeFolder()
     }
 
     override fun onStart() {
@@ -480,6 +498,7 @@ class ComputerAlbumActivity : Activity() {
         busy = false
         retryNeeded = false
         photos.clear()
+        totalPhotos = 0
         ids.clear()
         tiles.notifyDataSetChanged()
         grid.setSelection(0)
@@ -817,7 +836,14 @@ class ComputerAlbumActivity : Activity() {
             if (!page.indexing || poll % 5 == 0) trace.add(page.countLog(cursor == null))
             page
         }, { page ->
+            if (cursor != null && (page.indexing || page.indexError)) {
+                // The PC started a new index. Discard the old paging session,
+                // including an outstanding swipe, but retain the filter.
+                browse(selection)
+                return@work
+            }
             next = page.next
+            totalPhotos = page.total
             if (page.indexing) {
                 waitForIndex(page, started, poll)
             } else if (selection.active && !page.indexError && cursor == null && page.total == 0) {
@@ -827,16 +853,20 @@ class ComputerAlbumActivity : Activity() {
             } else {
                 val fresh = page.items.filter { ids.add(it.id) }
                 if (fresh.isEmpty() && next != null) {
+                    next = null
+                    preview?.appendFailed()
                     showError(AlbumHttpError(409))
                 } else {
                     photos.addAll(fresh)
                     status(if (selection.active) "符合 " + page.total + " 张 · 已加载 " + photos.size
                         else page.summary(photos.size))
                     tiles.notifyDataSetChanged()
+                    preview?.appended()
                 }
             }
         }, { failure ->
-            if (scope != null && failure is AlbumHttpError && failure.status == 403) revokeFolder()
+            preview?.appendFailed()
+            if (failure is AlbumHttpError && failure.status == 403) revokeFolder()
             else if (cursor != null && failure is AlbumHttpError && failure.status == 409) browse(selection)
             else if (selection.active && failure is AlbumHttpError && failure.status in listOf(400, 404)) {
                 retryNeeded = true
@@ -844,7 +874,13 @@ class ComputerAlbumActivity : Activity() {
             }
             else {
                 trace.add(label + " 失败：" + AlbumDiagnostics.reason(failure), true)
-                showError(failure)
+                if (cursor != null && (failure as? AlbumHttpError)?.status != 401) {
+                    retryNeeded = true
+                    status("暂时无法继续加载", "重试") {
+                        retryNeeded = false
+                        loadPage(cursor)
+                    }
+                } else showError(failure)
             }
         })
     }
@@ -853,7 +889,7 @@ class ComputerAlbumActivity : Activity() {
     // Merge both hints and wait until the layout pass is finished before changing status.
     private fun offerNext(position: Int) {
         val cursor = next ?: return
-        val threshold = photos.lastIndex - 12 // four rows remaining, including a partially visible row
+        val threshold = photos.lastIndex - 4 * grid.numColumns.coerceIn(2, 6)
         if (busy || retryNeeded || queuedCursor == cursor || position < threshold) return
         val generation = revision
         queuedCursor = cursor
@@ -874,7 +910,7 @@ class ComputerAlbumActivity : Activity() {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 setBackgroundColor(SoulColors.panel)
             }
-            view.layoutParams = AbsListView.LayoutParams(-1, grid.columnWidth.coerceAtLeast(dp(72)))
+            view.layoutParams = AbsListView.LayoutParams(-1, grid.columnWidth.coerceAtLeast(1))
             bind(view, photos[position])
             offerNext(position)
             return view
@@ -905,8 +941,7 @@ class ComputerAlbumActivity : Activity() {
                     if (view.tag == key) view.setImageBitmap(it)
                 }.onFailure {
                     log.add("缩略图：" + AlbumDiagnostics.reason(it), true)
-                    if (it is AlbumHttpError && it.status == 401) showError(it)
-                    else if (scope != null && it is AlbumHttpError && it.status == 403) revokeFolder()
+                    if (it is AlbumHttpError && it.status in listOf(401, 403)) denied(it)
                     else if (view.tag == key) {
                         view.contentDescription = "缩略图不可用，点击重试"
                         view.setImageResource(android.R.drawable.ic_menu_rotate)

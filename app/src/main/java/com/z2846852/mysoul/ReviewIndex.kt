@@ -33,7 +33,6 @@ internal data class ReviewIndex(
 
     companion object {
         const val LIMIT = 100
-        const val PAGE = 24
 
         /** Reject truncated, repeated, or mismatched pages instead of showing false totals.
          * Counts come from the records themselves, not the server's confirmed-only groups. */

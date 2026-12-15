@@ -6,6 +6,11 @@ import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.AbsListView
+import android.widget.BaseAdapter
+import android.widget.FrameLayout
+import android.util.LruCache
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -63,7 +68,6 @@ internal class AlbumReviewPanel(
     }
 
     private var group: ReviewBucket? = null
-    private var pageNumber = 0
     private var index: ReviewIndex? = null
     private var firstLoad = true
     private var editor: ReviewEdit? = null
@@ -90,10 +94,17 @@ internal class AlbumReviewPanel(
     private val body = column()
     private val scroll = ScrollView(host).apply { addView(body) }
     private val actions = row()
-    private var top = 0
+    private val tabs = row()
+    private val grid = AlbumPhotoGrid(host)
+    private var rows: List<ReviewItem> = emptyList()
+    private var anchorId: String? = null
+    private var anchorPosition = 0
+    private val thumbnails = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
     private val ticker = Runnable { if (active && !saving && pending == null) reload(true) }
     private var errorDialog: AlertDialog? = null
-    private var preview: AlertDialog? = null
+    private var preview: AlbumPhotoViewer? = null
     private var photo: Bitmap? = null
 
     init {
@@ -109,7 +120,17 @@ internal class AlbumReviewPanel(
             addView(history, LayoutParams(dp(82), dp(46)))
             addView(button("文件互传", transfer), LayoutParams(dp(90), dp(46)))
         })
+        addView(tabs)
         addView(scroll, LayoutParams(-1, 0, 1f))
+        grid.adapter = ReviewTiles()
+        grid.hint = { rows.getOrNull(it)?.number.orEmpty() }
+        grid.setOnItemClickListener { _, _, position, _ -> showPreview(position) }
+        grid.setOnItemLongClickListener { _, _, position, _ ->
+            rows.getOrNull(position)?.let { open(it) }
+            true
+        }
+        addView(grid.viewport, LayoutParams(-1, 0, 1f))
+        grid.viewport.visibility = GONE
         addView(actions)
     }
 
@@ -128,13 +149,27 @@ internal class AlbumReviewPanel(
         if (saving) editor?.uncertain = true
         saving = false
         errorDialog?.dismiss()
-        preview?.dismiss()
-        preview = null
+        clearPreviews()
         photo = null
         body.removeAllViews()
         actions.removeAllViews()
         status.text = ""
         history.visibility = GONE
+    }
+
+    private fun clearPreviews() {
+        preview?.dismiss()
+        preview = null
+        thumbnails.evictAll()
+        rows = emptyList()
+        grid.adapter = ReviewTiles() // drop recycled views too, not just the bitmap cache
+        showGrid(false)
+    }
+
+    private fun showGrid(show: Boolean) {
+        if (!show) tabs.removeAllViews()
+        grid.viewport.visibility = if (show) VISIBLE else GONE
+        scroll.visibility = if (show) GONE else VISIBLE
     }
 
     private fun invalidateRequests() {
@@ -174,7 +209,7 @@ internal class AlbumReviewPanel(
         }
         if (e is AlbumHttpError && (e.status == 403 || e.status == 404)) {
             invalidateRequests()
-            preview?.dismiss()
+            clearPreviews()
             photo = null
             body.removeAllViews()
             actions.removeAllViews()
@@ -245,6 +280,7 @@ internal class AlbumReviewPanel(
             invalidateRequests()
             actions.removeAllViews()
             body.removeAllViews()
+            showGrid(false)
             history.visibility = GONE
             status.text = "正在整理分类…"
             actions.cell(button("浏览照片") { leave(ReviewExit.BROWSE) })
@@ -255,8 +291,8 @@ internal class AlbumReviewPanel(
             scopeLost = false
             quickPolls = 0
             index = data
-            if (!quiet || previous != data || body.childCount == 0) {
-                if (quiet) top = scroll.scrollY
+            if (!quiet || previous != data || (body.childCount == 0 && grid.viewport.visibility != VISIBLE)) {
+                if (quiet && grid.viewport.visibility == VISIBLE) remember(grid.firstVisiblePosition)
                 renderPage(data)
             } else updateHeader(data)
         }, { failure(it) })
@@ -279,99 +315,149 @@ internal class AlbumReviewPanel(
         }
     }
 
-    private fun showGroup(target: ReviewBucket?, number: Int = 0) {
+    private fun remember(position: Int) {
+        anchorPosition = position.coerceAtLeast(0)
+        anchorId = rows.getOrNull(position)?.id
+    }
+
+    private fun showGroup(target: ReviewBucket?) {
         if (!active || saving || selection != null) return
         val data = index ?: return
         group = target
-        pageNumber = number
-        top = 0
+        anchorId = null
+        anchorPosition = 0
         renderPage(data)
         schedule()
     }
 
     private fun renderPage(data: ReviewIndex) {
         invalidateRequests()
+        preview?.dismiss()
+        preview = null
         body.removeAllViews()
         actions.removeAllViews()
+        tabs.removeAllViews()
         updateHeader(data)
         val current = group
+        rows = current?.let(data::rows).orEmpty()
+        (grid.adapter as BaseAdapter).notifyDataSetChanged()
+        showGrid(current != null && rows.isNotEmpty())
         if (current == null) {
             body.addView(ReviewOverview(host, data) { showGroup(it) })
             actions.cell(button("浏览照片") { leave(ReviewExit.BROWSE) })
-        } else {
-            if (current !in ReviewBucket.groups) body.addView(row().apply {
-                listOf(ReviewBucket.PENDING, ReviewBucket.DONE, ReviewBucket.ALL).forEach { target ->
-                    cell(button(target.title + " " + data.rows(target).size) { showGroup(target) }.apply {
-                        highlight(current == target)
-                    })
-                }
-            })
-            val rows = data.rows(current)
-            val lastPage = rows.lastIndex.coerceAtLeast(0) / ReviewIndex.PAGE
-            pageNumber = pageNumber.coerceIn(0, lastPage)
-            val items = rows.drop(pageNumber * ReviewIndex.PAGE).take(ReviewIndex.PAGE)
-            if (items.isEmpty()) {
-                val message = when {
-                    data.items.isEmpty() -> "当前共享范围内暂无可用照片。"
-                    current == ReviewBucket.PENDING && data.unavailable > 0 -> "可用部分已确认，另有 " + data.unavailable + " 张不可用。"
-                    current == ReviewBucket.PENDING -> "全部确认完成。"
-                    else -> "这一组暂无照片。"
-                }
-                body.addView(text(message, colors.green, 16f))
-            }
-            renderGrid(items)
-            if (lastPage > 0) {
-                actions.cell(button("上一页") { showGroup(current, pageNumber - 1) }
-                    .apply { isEnabled = pageNumber > 0; if (!isEnabled) alpha = .45f })
-                actions.cell(text((pageNumber + 1).toString() + " / " + (lastPage + 1)).apply { gravity = Gravity.CENTER })
-                actions.cell(button("下一页") { showGroup(current, pageNumber + 1) }
-                    .apply { isEnabled = pageNumber < lastPage; if (!isEnabled) alpha = .45f })
+            scroll.scrollTo(0, 0)
+            return
+        }
+        if (current !in ReviewBucket.groups) {
+            listOf(ReviewBucket.PENDING, ReviewBucket.DONE, ReviewBucket.ALL).forEach { target ->
+                tabs.cell(button(target.title + " " + data.rows(target).size) { showGroup(target) }.apply {
+                    highlight(current == target)
+                })
             }
         }
-        val run = generation
-        scroll.post { if (generation == run) scroll.scrollTo(0, top) }
+        if (rows.isEmpty()) {
+            val message = when {
+                data.items.isEmpty() -> "当前共享范围内暂无可用照片。"
+                current == ReviewBucket.PENDING && data.unavailable > 0 -> "可用部分已确认，另有 " + data.unavailable + " 张不可用。"
+                current == ReviewBucket.PENDING -> "全部确认完成。"
+                else -> "这一组暂无照片。"
+            }
+            body.addView(text(message, colors.green, 16f))
+            return
+        }
+        val position = rows.indexOfFirst { it.id == anchorId }.takeIf { it >= 0 }
+            ?: anchorPosition.coerceIn(rows.indices)
+        grid.setSelection(position)
     }
 
-    private fun renderGrid(items: List<ReviewItem>) {
-        items.chunked(3).forEach { group ->
-            body.addView(row().apply {
-                group.forEach { item ->
-                    val frame = column().apply {
-                        setBackgroundColor(colors.panel)
-                        setOnClickListener { open(item) }
-                    }
-                    val thumb = ImageView(host).apply {
-                        scaleType = ImageView.ScaleType.CENTER_CROP
-                        contentDescription = item.number + " 缩略图"
-                    }
-                    frame.addView(thumb, LayoutParams(-1, dp(110)))
-                    frame.addView(text(item.number + if (item.numbers.size > 1) " 等 " + item.numbers.size + " 张" else "", colors.muted, 12f))
-                    frame.addView(text(item.badge, if (item.done) colors.green else colors.amber, 12f))
-                    cell(frame)
-                    thumbnail(item, thumb)
-                }
-                repeat(3 - group.size) { cell(View(host)) }
-            })
+    private inner class ReviewTile : FrameLayout(host) {
+        val image = ImageView(host).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        val caption = text("", colors.text, 11f).apply {
+            setBackgroundColor(0xb0000000.toInt())
+            setSingleLine()
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(4), dp(2), dp(4), dp(2))
         }
+        init {
+            setBackgroundColor(colors.panel)
+            addView(image, FrameLayout.LayoutParams(-1, -1))
+            addView(caption, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        }
+    }
+
+    private inner class ReviewTiles : BaseAdapter() {
+        override fun getCount() = rows.size
+        override fun getItem(position: Int) = rows[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
+            val tile = recycled as? ReviewTile ?: ReviewTile()
+            val item = rows[position]
+            tile.layoutParams = AbsListView.LayoutParams(-1, grid.columnWidth.coerceAtLeast(1))
+            tile.caption.text = item.number + if (grid.numColumns <= 3) " · " + item.badge else ""
+            tile.caption.setTextColor(if (item.done) colors.green else colors.amber)
+            tile.contentDescription = item.number + " · " + item.badge +
+                if (item.numbers.size > 1) " · 相同照片 " + item.numbers.size + " 张" else ""
+            thumbnail(item, tile.image)
+            return tile
+        }
+    }
+
+    private fun showPreview(position: Int) {
+        if (!active || saving || preview != null || position !in rows.indices) return
+        val run = generation
+        val snapshot = rows
+        preview = AlbumPhotoViewer(
+            host, control, position, count = { snapshot.size },
+            at = { i -> snapshot.getOrNull(i)?.let { AlbumSlide(it.id, it.number + " · " + it.badge) } },
+            read = { decode(client.reviewThumb(pair, it), 2048) },
+            onDenied = { if (active && run == generation) failure(it) },
+            onExit = { last ->
+                if (active && run == generation) {
+                    preview = null
+                    if (selection == null) {
+                        remember(last)
+                        grid.reveal(last)
+                    }
+                }
+            },
+            review = { i ->
+                val item = snapshot[i]
+                if (active && run == generation && !saving && selection?.id != item.id) {
+                    if (editor?.dirty == true) discard("这张照片的修改尚未确认写回电脑。") { open(item) }
+                    else open(item)
+                }
+            }
+        ).also { it.show() }
     }
 
     private fun thumbnail(item: ReviewItem, target: ImageView) {
         val run = generation
+        val key = item.id
+        target.tag = key
+        val cached = thumbnails.get(key)
+        target.setImageBitmap(cached)
+        if (cached != null) return
         images.execute {
             if (generation != run) return@execute
-            val bitmap = runCatching { decode(client.reviewThumb(pair, item.id), 200) }
+            val bitmap = runCatching { thumbnails.get(key) ?: decode(client.reviewThumb(pair, key), 240) }
             host.runOnUiThread {
                 if (generation != run || !active) return@runOnUiThread
-                bitmap.fold({ target.setImageBitmap(it) }, {
+                bitmap.fold({
+                    thumbnails.put(key, it)
+                    if (target.tag == key) target.setImageBitmap(it)
+                }, {
                     if (it is AlbumHttpError && it.status in listOf(401, 403)) failure(it)
-                    else target.setImageResource(android.R.drawable.ic_menu_rotate)
+                    else if (target.tag == key) target.setImageResource(android.R.drawable.ic_menu_rotate)
                 })
             }
         }
     }
 
     private fun open(item: ReviewItem) {
-        if (selection == null) top = scroll.scrollY
+        preview?.dismiss()
+        preview = null
+        remember(rows.indexOfFirst { it.id == item.id })
+        showGrid(false)
         selection = item
         editor = null
         photo = null
@@ -396,6 +482,7 @@ internal class AlbumReviewPanel(
             fresh to image
         }, { (fresh, image) ->
             scopeLost = false
+            if (rows.isEmpty()) rows = group?.let(data::rows).orEmpty()
             if (image != null) photo = image
             val prior = editor
             val unchanged = prior?.item == fresh && prior.conflict == null && !prior.uncertain
@@ -426,17 +513,7 @@ internal class AlbumReviewPanel(
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(colors.panel)
             contentDescription = "查看大图 · " + original.number
-            setOnClickListener {
-                preview = AlertDialog.Builder(host).setView(ImageView(host).apply {
-                    setImageBitmap(image)
-                    adjustViewBounds = true
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    setOnClickListener { preview?.dismiss() }
-                }).create().apply {
-                    window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    show()
-                }
-            }
+            setOnClickListener { showPreview(rows.indexOfFirst { it.id == original.id }) }
         }
         body.addView(large, LayoutParams(-1, dp(240)))
         if (original.numbers.size > 1) {
@@ -535,9 +612,6 @@ internal class AlbumReviewPanel(
         val position = rows.indexOfFirst { it.id == item.id }
         val next = rows.getOrNull(position + 1)
         if (position >= 0 && next != null) {
-            val nextPage = (position + 1) / ReviewIndex.PAGE
-            if (nextPage != pageNumber) top = 0
-            pageNumber = nextPage
             open(next)
         } else returnToPage()
     }
@@ -581,8 +655,7 @@ internal class AlbumReviewPanel(
             val pos = before.indexOfFirst { it.id == result.id }
             if (after.isNotEmpty()) {
                 val next = pos.coerceAtLeast(0) % after.size
-                if (next / ReviewIndex.PAGE != pageNumber) top = 0
-                pageNumber = next / ReviewIndex.PAGE
+                rows = after
                 open(after[next])
                 return
             }
