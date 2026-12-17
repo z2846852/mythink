@@ -135,11 +135,29 @@ internal class IngestStore private constructor(context: Context) :
             "batch=? AND state='failed' AND reason IN ('READ_FAILED','SOURCE_GONE','MEDIA_PERMISSION')", arrayOf(id))
         update("batch", values { put("state", "queued"); put("reason", "") }, "id=?", arrayOf(id))
     }
-    fun next(batch: String): IngestMedia? = readableDatabase.rawQuery("""SELECT id,uri,name,source,image,
-        modified,bytes,sha,md5 FROM item WHERE batch=? AND state='pending' ORDER BY rowid LIMIT 1""", arrayOf(batch)).use { c ->
-        if (!c.moveToFirst()) null else IngestMedia(c.getString(0), c.getString(1), c.getString(2),
-            c.getString(3), c.getInt(4) != 0, c.getLong(5),
-            if (c.isNull(6)) null else IngestHash(c.getLong(6), c.getString(7), c.getString(8)))
+    fun next(batch: String): IngestMedia? = pendingPage(batch, 1).firstOrNull()
+    fun pendingPage(batch: String, limit: Int): List<IngestMedia> = readableDatabase.rawQuery("""SELECT id,uri,name,source,image,
+        modified,bytes,sha,md5 FROM item WHERE batch=? AND state='pending' ORDER BY rowid LIMIT ?""",
+        arrayOf(batch, limit.coerceIn(1, IngestPreflight.MAX_ITEMS).toString())).use { c ->
+        buildList {
+            while (c.moveToNext()) add(IngestMedia(c.getString(0), c.getString(1), c.getString(2),
+                c.getString(3), c.getInt(4) != 0, c.getLong(5),
+                if (c.isNull(6)) null else IngestHash(c.getLong(6), c.getString(7), c.getString(8))))
+        }
+    }
+    fun applyConfirmed(batch: String, confirmed: List<Pair<String, IngestReceipt>>) {
+        if (confirmed.isEmpty()) return
+        require(confirmed.all { it.second.done })
+        writableDatabase.transaction {
+            compileStatement(
+                "UPDATE item SET state=?,offset=? WHERE batch=? AND id=? AND state='pending'").use { q ->
+                for ((id, receipt) in confirmed) {
+                    q.bindString(1, receipt.status); q.bindLong(2, receipt.offset)
+                    q.bindString(3, batch); q.bindString(4, id)
+                    check(q.executeUpdateDelete() == 1)
+                }
+            }
+        }
     }
     fun digest(batch: String, id: String, h: IngestHash) = item(batch, id, values {
         put("bytes", h.count); put("sha", h.sha); put("md5", h.md5)

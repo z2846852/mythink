@@ -46,6 +46,7 @@ class AlbumIngestActivity : Activity() {
     private var inventoryGeneration = 0
     private lateinit var phoneCount: TextView
     private lateinit var state: TextView
+    private lateinit var preview: AlbumIngestPreview
     private lateinit var counts: TextView
     private lateinit var scope: TextView
     private lateinit var progress: ProgressBar
@@ -91,6 +92,8 @@ class AlbumIngestActivity : Activity() {
         originals = button("允许原样读取照片") { requestOriginal() }
         notifications = button("开启通知栏备份进度") { allowNotifications() }
         state = label("").apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        preview = AlbumIngestPreview(this, main, ::currentPreviewItem)
+        layout.addView(preview.view)
         counts = label("")
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { layout.addView(this) }
         trial = button("先试传照片（最多 5 张）") { chooseTrial() }
@@ -119,9 +122,10 @@ class AlbumIngestActivity : Activity() {
     }
 
     override fun onStart() { super.onStart(); visible = true; refreshInventory(); load() }
-    override fun onPostResume() { super.onPostResume(); continueAfterPermission() }
+    override fun onPostResume() { super.onPostResume(); preview.start(); continueAfterPermission() }
+    override fun onPause() { preview.stop(); super.onPause() }
     override fun onStop() { visible = false; main.removeCallbacks(refresh); super.onStop() }
-    override fun onDestroy() { worker.shutdown(); inventoryWorker.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() { preview.close(); worker.shutdown(); inventoryWorker.shutdownNow(); super.onDestroy() }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == ACCESS) refreshInventory()
@@ -166,7 +170,23 @@ class AlbumIngestActivity : Activity() {
         }
     }
 
+    private fun currentPreviewItem(): IngestPreviewItem? {
+        if (!visible || busy || isDestroyed) return null
+        val current = batch?.takeIf { it.live && it.peer == IngestRuntime.pair(this)?.id } ?: return null
+        val item = IngestRuntime.currentPreview(current.id) ?: return null
+        if (item.trial) {
+            val uri = Uri.parse(item.uri)
+            if (checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) return null
+        } else {
+            val grant = media.scope()
+            if (!grant.selected && !(if (item.image) grant.images else grant.videos)) return null
+        }
+        return item
+    }
+
     private fun render() {
+        preview.refresh()
         val b = batch
         val running = b?.live == true && IngestRuntime.scheduled(this, b.id)
         val executing = b?.let { IngestRuntime.executing(it.id) } == true
@@ -242,7 +262,7 @@ class AlbumIngestActivity : Activity() {
                 append("\n实际传输速度：").append("%.2f MiB/s".format(live.bytesPerSecond / (1024.0 * 1024)))
             if (b.size > 0 && b.state != "finished") {
                 val mb = 1024.0 * 1024
-                append("\n当前文件：").append("%.1f / %.1f MiB".format(b.offset / mb, b.size / mb))
+                append("\n已准备的待处理文件：").append("%.1f / %.1f MiB 已确认".format(b.offset / mb, b.size / mb))
             }
             if (b.state == "finished" && b.report.isNotEmpty()) append("\n电脑盘点文件：").append(b.report)
         }

@@ -15,7 +15,8 @@ internal data class IngestHash(val count: Long, val sha: String, val md5: String
 internal data class IngestFailure(val id: String, val source: String, val reason: String)
 internal data class IngestMedia(val id: String, val uri: String, val name: String, val source: String,
     val image: Boolean, val modified: Long, val hash: IngestHash? = null)
-internal data class IngestLimits(val chunk: Int, val file: Long)
+internal data class IngestLimits(val chunk: Int, val file: Long,
+    val preflightItems: Int = 0, val preflightBytes: Int = 0)
 internal data class IngestReceipt(val status: String, val offset: Long) {
     val done get() = status == "uploaded" || status == "duplicate"
 }
@@ -157,6 +158,8 @@ internal class IngestClient(private val connect: (String) -> HttpsURLConnection)
     }
     @Volatile private var active: HttpsURLConnection? = null
     @Volatile private var stopped = false
+    var preflightSupported = true
+        private set
     fun cancel() { stopped = true; active?.disconnect() }
 
     fun limits(): IngestLimits {
@@ -168,14 +171,32 @@ internal class IngestClient(private val connect: (String) -> HttpsURLConnection)
         if (!v.optBoolean("enabled")) throw IngestHttp(503, "INGEST_DISABLED")
         val chunk = v.optInt("max_chunk_bytes"); val file = v.optLong("max_file_bytes")
         if (chunk <= 0 || file <= 0L) throw IngestMalformed()
-        return IngestLimits(minOf(chunk, 2 * 1024 * 1024), minOf(file, IngestBytes.MAX_FILE))
+        return IngestLimits(minOf(chunk, 2 * 1024 * 1024), minOf(file, IngestBytes.MAX_FILE),
+            v.optInt("max_preflight_items").coerceIn(0, IngestPreflight.MAX_ITEMS),
+            v.optInt("max_preflight_bytes").coerceIn(0, IngestPreflight.MAX_BYTES))
     }
     fun batch(id: String) { post("/batch", base(id)) }
-    override fun item(batch: String, media: IngestMedia, hash: IngestHash) = receipt(post("/item",
-        base(batch, media.id).put("name", media.name).put("source_path", media.source)
-            .put("bytes", hash.count).put("sha256", hash.sha).put("md5", hash.md5).also {
-                if (media.modified > 0) it.put("modified_ms", media.modified)
-            }))
+    override fun item(batch: String, media: IngestMedia, hash: IngestHash) =
+        receipt(post("/item", IngestPreflight.member(IngestFingerprint(media, hash))
+            .put("batch_id", base(batch).getString("batch_id"))))
+
+    fun preflight(batch: String, rows: List<IngestFingerprint>, limits: IngestLimits): List<IngestPreflightOutcome> {
+        require(ID.matches(batch) && rows.size in 1..limits.preflightItems)
+        if (!preflightSupported || limits.preflightBytes <= 0) return rows.map { IngestPreflightOutcome.Deferred }
+        return IngestPreflight.groups(batch, rows, limits.preflightBytes).flatMap { group ->
+            val result = if (group.body == null || !preflightSupported) null else try {
+                call("/preflight", "POST", group.body)
+            } catch (e: IngestHttp) {
+                when {
+                    e.status == 404 || e.status == 405 -> { preflightSupported = false; null }
+                    e.status == 503 && e.code == "PREFLIGHT_SOURCE_CHANGED" -> null
+                    else -> throw e
+                }
+            }
+            if (result == null) group.rows.map { IngestPreflightOutcome.Deferred }
+            else IngestPreflight.outcomes(batch, group.rows, result)
+        }
+    }
     override fun chunk(batch: String, id: String, offset: Long, data: ByteArray): IngestReceipt {
         require(ID.matches(batch) && ID.matches(id) && offset >= 0 && data.size in 1..IngestBytes.MAX_CHUNK)
         return receipt(call("/chunk/$batch/$id?offset=$offset", "PUT", data, IngestBytes.sha(data)))
@@ -207,7 +228,7 @@ internal class IngestClient(private val connect: (String) -> HttpsURLConnection)
         active = conn
         try {
             if (stopped || Thread.currentThread().isInterrupted) throw InterruptedIOException()
-            conn.readTimeout = if (path == "/complete" || path == "/report" || path == "/item") 120_000 else 20_000
+            conn.readTimeout = if (path in setOf("/complete", "/report", "/item", "/preflight")) 120_000 else 20_000
             conn.requestMethod = method
             conn.setRequestProperty("Accept", "application/json")
             if (bytes != null) {

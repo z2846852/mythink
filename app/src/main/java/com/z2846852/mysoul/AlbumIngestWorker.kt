@@ -47,6 +47,9 @@ internal object IngestRuntime {
         return id == null || pending.extras.getString(BATCH) == id
     }
 
+    fun currentPreview(id: String): IngestPreviewItem? =
+        active.get()?.takeIf { it.id == id && !it.stopped }?.preview()
+
     fun executing(id: String): Boolean = active.get()?.let { it.id == id && !it.stopped } == true
     @Synchronized fun currentNotice(id: String): IngestNotice? =
         lastNotice?.takeIf { it.first == id }?.second?.let {
@@ -251,6 +254,10 @@ internal class IngestRunner(private val c: Context, val id: String) {
     @Volatile var stopped = false
         private set
     @Volatile private var remote: IngestClient? = null
+    @Volatile private var currentItem: IngestPreviewItem? = null
+    fun preview() = if (stopped) null else currentItem
+    private data class TransferWork(val media: IngestMedia, val known: IngestHash? = null,
+                                    val preflight: IngestPreflightOutcome = IngestPreflightOutcome.Deferred)
     private var lastNotice = 0L
     private val rate = AlbumTransferRate()
     @Volatile private var systemStopReason: String? = null
@@ -265,6 +272,7 @@ internal class IngestRunner(private val c: Context, val id: String) {
     }
     fun stop() {
         stopped = true
+        currentItem = null
         thread?.interrupt()
         remote?.let { Thread(it::cancel, "album-ingest-cancel").start() }
     }
@@ -293,6 +301,7 @@ internal class IngestRunner(private val c: Context, val id: String) {
     fun run() {
         var delay = 2000L; var waitSince: Long? = null
         val repeats = mutableMapOf<String, Int>()
+        val bulkRetry = AlbumPreflightRetry()
         while (!stopped) {
             try {
                 val b = store.snapshot(id)?.takeIf { it.live } ?: return
@@ -340,27 +349,65 @@ internal class IngestRunner(private val c: Context, val id: String) {
                 status("connecting")
                 api.batch(id)
                 status("running")
+                val pending = ArrayDeque<TransferWork>()
                 while (true) {
                     ensurePair(pair, b)
-                    val item = store.next(id) ?: break
-                    var known = item.hash
+                    if (pending.isEmpty()) {
+                        if (!trial && !bulkRetry.disabled && api.preflightSupported && limits.preflightItems > 1 && limits.preflightBytes > 0) {
+                            val page = store.pendingPage(id, limits.preflightItems)
+                            if (page.isEmpty()) break
+                            val prepared = prepareFingerprintPage(b, pair, limits, page)
+                            if (prepared.isEmpty()) continue
+                            ensurePair(pair, b)
+                            val outcomes = try {
+                                api.preflight(id, prepared, limits).also { bulkRetry.succeeded() }
+                            } catch (e: Exception) {
+                                if (!bulkRetry.isSafeToDefer(e)) throw e
+                                prepared.map { IngestPreflightOutcome.Deferred }
+                            }
+                            ensurePair(pair, b)
+                            val confirmed = ArrayList<Pair<String, IngestReceipt>>()
+                            for ((index, outcome) in outcomes.withIndex()) {
+                                val preparedItem = prepared[index]
+                                val accepted = (outcome as? IngestPreflightOutcome.Accepted)?.receipt
+                                if (accepted?.done == true) confirmed.add(preparedItem.media.id to accepted)
+                                else pending.addLast(TransferWork(preparedItem.media, preparedItem.hash, outcome))
+                            }
+                            // Checkpoint all durable results before uploading any potentially large new item.
+                            store.applyConfirmed(id, confirmed)
+                            if (confirmed.isNotEmpty()) {
+                                for ((itemId, _) in confirmed) repeats.remove(itemId)
+                                delay = 2000L; waitSince = null
+                            }
+                            notice()
+                            if (pending.isEmpty()) continue
+                        } else {
+                            val item = store.next(id) ?: break
+                            pending.addLast(TransferWork(item, item.hash))
+                        }
+                    }
+                    val work = pending.removeFirst()
+                    val item = work.media
+                    var known = work.known
                     rate.beginItem()
+                    currentItem = preview(item, trial)
                     try {
+                        when (val outcome = work.preflight) {
+                            is IngestPreflightOutcome.Rejected -> throw IngestHttp(outcome.httpStatus, outcome.error)
+                            else -> Unit
+                        }
                         val hash = known ?: hash(item, limits.file, trial).also { store.digest(id, item.id, it); known = it }
                         if (hash.count > limits.file) throw IngestSource("FILE_TOO_LARGE")
-                        val reply = IngestItemTransfer.send(id, item, hash, limits.chunk, api, { media.stream(item, trial) }, ::check) {
-                            rate.ack(it, SystemClock.elapsedRealtime())
-                            store.progress(id, item.id, it); notice()
-                        }
+                        val staged = (work.preflight as? IngestPreflightOutcome.Accepted)?.receipt
+                        val reply = sendPrepared(api, item, hash, limits, trial, staged)
                         store.settled(id, item.id, reply.status)
                     } catch (e: IngestSource) {
-                        check()
-                        if (e.code == "ORIGINAL_PERMISSION" || e.code == "PAIR_CHANGED" ||
-                            (e.code == "MEDIA_PERMISSION" && !trial && !media.scope().available)) throw e
-                        store.settled(id, item.id, "failed", e.code)
+                        settleSourceFailure(item, e, trial)
                     } catch (e: IngestHttp) {
                         val problem = itemError(e, item, known, limits, repeats, trial) ?: throw e
                         store.settled(id, item.id, "failed", problem)
+                    } finally {
+                        currentItem = null
                     }
                     repeats.remove(item.id)
                     delay = 2000L; waitSince = null
@@ -392,6 +439,49 @@ internal class IngestRunner(private val c: Context, val id: String) {
             } finally { remote = null }
         }
     }
+    private fun preview(item: IngestMedia, trial: Boolean) =
+        IngestPreviewItem(item.uri, item.name, item.source, item.image, trial)
+
+    private fun prepareFingerprintPage(batch: IngestBatch, pair: AlbumPair, limits: IngestLimits,
+                                       rows: List<IngestMedia>): List<IngestFingerprint> {
+        val started = SystemClock.elapsedRealtime()
+        val prepared = ArrayList<IngestFingerprint>()
+        var scannedBytes = 0L
+        for ((index, item) in rows.withIndex()) {
+            if (index > 0 && (scannedBytes >= 256L * 1024 * 1024 ||
+                    SystemClock.elapsedRealtime() - started >= 8_000L)) break
+            ensurePair(pair, batch)
+            currentItem = preview(item, false)
+            try {
+                val hash = item.hash ?: hash(item, limits.file, false).also {
+                    check(); store.digest(id, item.id, it); scannedBytes += it.count
+                }
+                if (hash.count > limits.file) throw IngestSource("FILE_TOO_LARGE")
+                prepared.add(IngestFingerprint(item, hash))
+            } catch (e: IngestSource) {
+                settleSourceFailure(item, e, false)
+            } finally { currentItem = null }
+            notice()
+        }
+        return prepared
+    }
+
+    private fun settleSourceFailure(item: IngestMedia, e: IngestSource, trial: Boolean) {
+        check()
+        if (e.code == "ORIGINAL_PERMISSION" || e.code == "PAIR_CHANGED" ||
+            (e.code == "MEDIA_PERMISSION" && !trial && !media.scope().available)) throw e
+        store.settled(id, item.id, "failed", e.code)
+    }
+
+    private fun sendPrepared(api: IngestClient, item: IngestMedia, hash: IngestHash, limits: IngestLimits,
+                             trial: Boolean, staged: IngestReceipt?): IngestReceipt =
+        IngestPreflightTransfer.send(id, item, hash, limits.chunk, api, staged,
+            { media.stream(item, trial) }, ::check, rate::beginItem) {
+            rate.ack(it, SystemClock.elapsedRealtime())
+            store.progress(id, item.id, it)
+            notice()
+        }
+
     private fun hash(item: IngestMedia, limit: Long, trial: Boolean): IngestHash = try {
         media.stream(item, trial).use { IngestBytes.hash(it, limit, ::check) }
     } catch (e: IngestSource) { throw e }
