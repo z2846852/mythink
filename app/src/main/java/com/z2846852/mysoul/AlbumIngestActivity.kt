@@ -30,7 +30,11 @@ class AlbumIngestActivity : Activity() {
     private var visible = false
     private var busy = false
     private var loaded = false
-    private var batch: IngestBatch? = null
+    private var fullBatch: IngestBatch? = null
+    private var trialBatch: IngestBatch? = null
+    private var showingTrial = false
+    private var requestedBatch: String? = null
+    private val batch get() = if (showingTrial) trialBatch else fullBatch
     private var pendingTrial: List<Uri>? = null
     private lateinit var state: TextView
     private lateinit var counts: TextView
@@ -44,10 +48,13 @@ class AlbumIngestActivity : Activity() {
     private lateinit var retry: Button
     private lateinit var replace: Button
     private lateinit var trial: Button
+    private lateinit var mode: Button
     private val refresh = Runnable { load() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        showingTrial = savedInstanceState?.getBoolean("showing_trial") ?: false
+        requestedBatch = if (savedInstanceState == null) intent.getStringExtra(INGEST_OPEN_BATCH) else null
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(SoulColors.bg) }
         val pad = (resources.displayMetrics.density * 16).toInt()
         layout.setPadding(pad, pad, pad, pad)
@@ -74,14 +81,27 @@ class AlbumIngestActivity : Activity() {
         counts = label("")
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { layout.addView(this) }
         trial = button("先试传照片（最多 5 张）") { chooseTrial() }
+        mode = button("看另一批进度") { showingTrial = !showingTrial; render() }
         primary = button("开始备份") { primary() }
         retry = button("重试可恢复的失败文件") { dispatch("retry") }
         failures = button("查看未同步文件") { showFailures() }
-        replace = button("放弃本机断点，重新盘点") { confirmNew() }
+        replace = button("放弃本机断点，重新盘点") { confirmReplace() }
         setContentView(ScrollView(this).apply { isFillViewport = true; addView(layout) })
         layout.requestApplyInsets()
         render()
     }
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("showing_trial", showingTrial)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        requestedBatch = intent.getStringExtra(INGEST_OPEN_BATCH)
+        load()
+    }
+
     override fun onStart() { super.onStart(); visible = true; load() }
     override fun onStop() { visible = false; main.removeCallbacks(refresh); super.onStop() }
     override fun onDestroy() { worker.shutdown(); super.onDestroy() }
@@ -92,36 +112,46 @@ class AlbumIngestActivity : Activity() {
 
     private fun render() {
         val b = batch
-        val running = b?.live == true && IngestRuntime.scheduled(this)
+        val running = b?.live == true && IngestRuntime.scheduled(this, b.id)
+        val anyScheduled = IngestRuntime.scheduled(this)
+        val anotherRunning = anyScheduled && !running
         val grant = media.scope()
         val paired = IngestRuntime.pair(this)
         notifications.visibility = if (IngestRuntime.noticeVisible(this)) View.GONE else View.VISIBLE
-        scope.text = "当前范围：" + grant.label
-        permission.visibility = if (grant.code == 3) View.GONE else View.VISIBLE
-        originals.visibility = if (!media.originals() && (grant.images || grant.selected)) View.VISIBLE else View.GONE
+        scope.text = if (showingTrial) "当前：试传 · 只复制手动选的照片，盘点 TXT 标为“手动试传”"
+            else "当前：全量备份 · " + grant.label
+        permission.visibility = if (showingTrial || grant.code == 3) View.GONE else View.VISIBLE
+        originals.visibility = if (!showingTrial && !media.originals() && (grant.images || grant.selected)) View.VISIBLE else View.GONE
+        mode.text = if (showingTrial) "查看全量备份进度" else "查看试传进度"
+        mode.visibility = if (showingTrial || trialBatch != null) View.VISIBLE else View.GONE
+        mode.isEnabled = !busy
         state.text = when {
             busy -> "正在保存操作…"
             !loaded -> "正在读取备份进度…"
             paired == null -> "请先在电脑相册页面完成配对"
+            anotherRunning -> if (showingTrial) "全量备份正在运行" else "试传正在运行"
             b?.live == true && !running -> "后台任务未运行，点继续可从断点恢复"
             b == null -> "尚未开始"
             else -> ingestState(b.state, b.reason)
         }
         primary.text = when {
-            running -> "暂停备份"
+            running -> if (showingTrial) "暂停试传" else "暂停备份"
+            showingTrial -> if (AlbumTrial.mayStart(b?.state)) "重新选择试传照片（最多 5 张）" else "继续试传"
             b == null || b.state == "finished" -> "开始新一轮备份"
             else -> "继续备份"
         }
         val peerChanged = b != null && paired != null && b.peer != paired.id
         if (peerChanged && !busy) state.text = "此批次属于另一台电脑，不会继续向当前电脑传送"
-        primary.isEnabled = loaded && !busy && (running || (paired != null && (!peerChanged || b?.state == "finished")))
-        trial.visibility = if (AlbumTrial.mayStart(b?.state)) View.VISIBLE else View.GONE
-        trial.isEnabled = loaded && !busy && paired != null && !running
+        primary.isEnabled = loaded && !busy && !anotherRunning &&
+            (running || (paired != null && (!peerChanged || b?.state == "finished")))
+        trial.visibility = if (!showingTrial && AlbumTrial.mayStart(trialBatch?.state)) View.VISIBLE else View.GONE
+        trial.isEnabled = loaded && !busy && paired != null && !anyScheduled
         retry.visibility = if (b?.state == "finished" && b.failed > 0 && !peerChanged) View.VISIBLE else View.GONE
-        retry.isEnabled = !busy
+        retry.isEnabled = !busy && !anyScheduled
         failures.visibility = if (b != null && b.failed > 0) View.VISIBLE else View.GONE
         failures.isEnabled = !busy
-        replace.visibility = if (b != null && !running && b.state != "finished" && paired != null) View.VISIBLE else View.GONE
+        replace.text = if (showingTrial) "仅放弃本次试传" else "放弃全量断点，重新盘点"
+        replace.visibility = if (b != null && !anyScheduled && b.state != "finished" && paired != null) View.VISIBLE else View.GONE
         replace.isEnabled = !busy
         progress.visibility = if (b?.scanned == true || running) View.VISIBLE else View.GONE
         progress.isIndeterminate = b?.scanned != true
@@ -142,11 +172,18 @@ class AlbumIngestActivity : Activity() {
     private fun load() {
         if (!visible || busy) return
         worker.execute {
-            val next = runCatching { store.snapshot() }
+            val next = runCatching { store.snapshot(false) to store.snapshot(true) }
             main.post {
                 if (!visible || isDestroyed) return@post
                 next.onSuccess {
-                    loaded = true; batch = it; render()
+                    loaded = true
+                    fullBatch = it.first; trialBatch = it.second
+                    requestedBatch?.let { id ->
+                        if (id == trialBatch?.id) showingTrial = true
+                        else if (id == fullBatch?.id) showingTrial = false
+                    }
+                    requestedBatch = null
+                    render()
                     pendingTrial?.let { rows -> pendingTrial = null; dispatch("trial", rows) }
                 }.onFailure {
                     loaded = false; render(); state.text = "无法读取手机的本地备份进度"
@@ -191,7 +228,8 @@ class AlbumIngestActivity : Activity() {
         }
     }
     private fun chooseTrial() {
-        if (!loaded || busy || !AlbumTrial.mayStart(batch?.state) || IngestRuntime.pair(this) == null) return
+        if (!loaded || busy || !AlbumTrial.mayStart(trialBatch?.state) ||
+            IngestRuntime.scheduled(this) || IngestRuntime.pair(this) == null) return
         val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
             .setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
@@ -217,18 +255,23 @@ class AlbumIngestActivity : Activity() {
     }
     private fun primary() {
         val b = batch
-        if (b?.live == true && IngestRuntime.scheduled(this)) dispatch("pause")
+        if (b?.live == true && IngestRuntime.scheduled(this, b.id)) dispatch("pause")
+        else if (showingTrial && AlbumTrial.mayStart(b?.state)) chooseTrial()
         else if (b == null || b.state == "finished") dispatch("new")
         else dispatch("resume")
     }
-    private fun confirmNew() {
-        AlertDialog.Builder(this).setTitle("重新盘点？")
-            .setMessage("只放弃手机上这批的继续位置。电脑已确认的文件和手机原件都会保留。")
-            .setNegativeButton("取消", null).setPositiveButton("重新盘点") { _, _ -> dispatch("new") }.show()
+    private fun confirmReplace() {
+        val isTrial = showingTrial
+        val action = if (isTrial) "仅放弃本次试传" else "重新盘点"
+        AlertDialog.Builder(this).setTitle("$action？")
+            .setMessage(if (isTrial) "只丢弃本次试传断点，不影响全量备份和任何原件。"
+                else "只放弃全量这一批的继续位置。电脑已确认的文件和手机原件都会保留。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton(action) { _, _ -> dispatch(if (isTrial) "discard_trial" else "new") }.show()
     }
     private fun dispatch(action: String, trialPhotos: List<Uri> = emptyList()) {
         if (busy || !loaded) return
-        val existing = batch
+        val existing = if (action == "trial" || action == "discard_trial") trialBatch else batch
         val pair = IngestRuntime.pair(this) ?: return
         val grant = media.scope()
         val trialScope = action == "trial" || (action != "new" && existing?.scope == AlbumTrial.SCOPE)
@@ -236,7 +279,8 @@ class AlbumIngestActivity : Activity() {
             Toast.makeText(this, "先完成上一批；试传不会覆盖它的断点。", Toast.LENGTH_LONG).show()
             return
         }
-        if (action != "pause" && !trialScope) {
+        if (action != "pause" && IngestRuntime.scheduled(this)) return
+        if (action !in setOf("pause","discard_trial") && !trialScope) {
             if (!grant.available) { requestMedia(); return }
             if ((grant.images || grant.selected) && !media.originals()) { requestOriginal(); return }
         }
@@ -247,9 +291,7 @@ class AlbumIngestActivity : Activity() {
                 when (action) {
                     "new" -> {
                         check(!IngestRuntime.scheduled(this))
-                        store.new(pair.id, grant.code.toString(), existing?.id).also {
-                            IngestTrialAccess(applicationContext).clear()
-                        }
+                        store.new(pair.id, grant.code.toString(), existing?.id)
                     }
                     "trial" -> {
                         check(!IngestRuntime.scheduled(this))
@@ -257,19 +299,28 @@ class AlbumIngestActivity : Activity() {
                             store.newTrial(pair.id, existing?.id, rows)
                         }
                     }
+                    "discard_trial" -> checkNotNull(existing).id.also {
+                        check(!IngestRuntime.scheduled(this))
+                        store.discardTrial(it)
+                        IngestTrialAccess(applicationContext).clear()
+                    }
                     "pause" -> checkNotNull(existing).id.also { store.state(it, "paused") }
                     "retry" -> checkNotNull(existing).id.also { store.retry(it) }
                     else -> checkNotNull(existing).id.also { store.state(it, "queued") }
                 }
             }
-            val snapshot = saved.getOrNull()?.let { id -> runCatching { store.snapshot()?.takeIf { it.id == id } }.getOrNull() }
+            val snapshot = saved.getOrNull()?.let { id -> runCatching { store.snapshot(id) }.getOrNull() }
             main.post {
                 busy = false
                 saved.onSuccess { id ->
-                    if (action == "pause") {
+                    if (action == "discard_trial") {
+                        trialBatch = null
+                        IngestRuntime.stop(this)
+                    } else if (action == "pause") {
                         val info = snapshot?.let(IngestNotice::batch) ?: IngestNotice(state = "paused")
                         IngestRuntime.notice(applicationContext, id, info)
                     } else if (visible && !isDestroyed) {
+                        if (action == "trial") { showingTrial = true; trialBatch = snapshot }
                         val info = snapshot?.let(IngestNotice::batch) ?: IngestNotice()
                         IngestRuntime.notice(applicationContext, id, info)
                         if (!IngestRuntime.start(this, id)) {

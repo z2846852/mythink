@@ -28,31 +28,45 @@ import java.util.concurrent.locks.ReentrantLock
 private const val JOB_ID = 0x5750
 internal const val INGEST_NOTICE_CHANNEL = "phone_album_ingest_v1"
 private const val BATCH = "batch"
+internal const val INGEST_OPEN_BATCH = "album_ingest_open_batch"
 private const val RETRY_BUDGET = 30L * 60_000
 
 internal object IngestRuntime {
     private val active = AtomicReference<IngestRunner?>()
     private val serial = ReentrantLock()
+    @Volatile private var launchingLegacy: String? = null
     private var lastNotice: Pair<String, IngestNotice>? = null
     fun pair(context: Context) = AlbumPair.decode(context.getSharedPreferences("computer_album_v1", Context.MODE_PRIVATE)
         .getString("pair", null))
-    fun scheduled(c: Context): Boolean = active.get()?.stopped == false ||
-        (Build.VERSION.SDK_INT >= 34 && c.getSystemService(JobScheduler::class.java).getPendingJob(JOB_ID) != null)
-
-    fun start(c: Context, id: String): Boolean = runCatching {
-        if (Build.VERSION.SDK_INT >= 34) {
-            val network = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
-            val job = JobInfo.Builder(JOB_ID, ComponentName(c, AlbumIngestJob::class.java))
-                .setUserInitiated(true).setRequiredNetwork(network).setBackoffCriteria(10_000,
-                    JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-                .setExtras(PersistableBundle().apply { putString(BATCH, id) }).build()
-            c.getSystemService(JobScheduler::class.java).schedule(job) == JobScheduler.RESULT_SUCCESS
-        } else {
-            c.startForegroundService(Intent(c, AlbumIngestService::class.java).putExtra(BATCH, id)); true
+    fun scheduled(c: Context, id: String? = null): Boolean {
+        if (active.get()?.let { !it.stopped && (id == null || it.id == id) } == true) return true
+        if (Build.VERSION.SDK_INT < 34) {
+            val launching = launchingLegacy ?: return false
+            return id == null || id == launching
         }
-    }.getOrDefault(false)
-    fun stop(c: Context) {
+        val pending = c.getSystemService(JobScheduler::class.java).getPendingJob(JOB_ID) ?: return false
+        return id == null || pending.extras.getString(BATCH) == id
+    }
+
+    @Synchronized fun start(c: Context, id: String): Boolean {
+        if (scheduled(c)) return false
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= 34) {
+                val network = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+                val job = JobInfo.Builder(JOB_ID, ComponentName(c, AlbumIngestJob::class.java))
+                    .setUserInitiated(true).setRequiredNetwork(network).setBackoffCriteria(10_000,
+                        JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+                    .setExtras(PersistableBundle().apply { putString(BATCH, id) }).build()
+                c.getSystemService(JobScheduler::class.java).schedule(job) == JobScheduler.RESULT_SUCCESS
+            } else {
+                launchingLegacy = id
+                c.startForegroundService(Intent(c, AlbumIngestService::class.java).putExtra(BATCH, id)); true
+            }
+        }.onFailure { launchingLegacy = null }.getOrDefault(false)
+    }
+    @Synchronized fun stop(c: Context) {
+        launchingLegacy = null
         active.get()?.stop()
         if (Build.VERSION.SDK_INT >= 34) c.getSystemService(JobScheduler::class.java).cancel(JOB_ID)
         else c.stopService(Intent(c, AlbumIngestService::class.java))
@@ -65,6 +79,7 @@ internal object IngestRuntime {
             serial.lockInterruptibly()
             try {
                 active.set(runner)
+                if (launchingLegacy == runner.id) launchingLegacy = null
                 if (!runner.stopped) runner.run()
             } finally { active.compareAndSet(runner, null); serial.unlock() }
         } catch (_: InterruptedException) { thread.interrupt() }
@@ -79,13 +94,13 @@ internal object IngestRuntime {
         .getNotificationChannel(INGEST_NOTICE_CHANNEL) != null
 
     @Synchronized fun initialNotice(c: Context, id: String): Notification =
-        notification(c, lastNotice?.takeIf { it.first == id }?.second ?: IngestNotice())
+        notification(c, id, lastNotice?.takeIf { it.first == id }?.second ?: IngestNotice())
 
-    private fun notification(c: Context, info: IngestNotice): Notification {
+    private fun notification(c: Context, id: String, info: IngestNotice): Notification {
         c.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(INGEST_NOTICE_CHANNEL, "手机相册备份到电脑", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(c, 0, Intent(c, AlbumIngestActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            .putExtra(INGEST_OPEN_BATCH, id).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val text = info.content()
         val builder = Notification.Builder(c, INGEST_NOTICE_CHANNEL).setContentTitle(text.title)
@@ -105,7 +120,7 @@ internal object IngestRuntime {
     @Synchronized fun notice(c: Context, id: String, info: IngestNotice, stillRunning: () -> Boolean = { true }) {
         if (!stillRunning()) return
         lastNotice = id to info
-        val n = notification(c, info)
+        val n = notification(c, id, info)
         if (noticeVisible(c)) runCatching { c.getSystemService(NotificationManager::class.java).notify(JOB_ID, n) }
     }
     @Synchronized fun interrupted(c: Context, id: String, reason: String) {
@@ -205,7 +220,7 @@ internal class IngestRunner(private val c: Context, val id: String) {
     }
     private fun notice(force: Boolean = false) {
         if (!shouldNotify(force)) return
-        val snapshot = store.snapshot()?.takeIf { it.id == id } ?: return
+        val snapshot = store.snapshot(id) ?: return
         IngestRuntime.notice(c, id, IngestNotice.batch(snapshot)) { !stopped }
     }
     private fun scanNotice(photos: Int, videos: Int, force: Boolean = false) {
@@ -218,7 +233,7 @@ internal class IngestRunner(private val c: Context, val id: String) {
         val repeats = mutableMapOf<String, Int>()
         while (!stopped) {
             try {
-                val b = store.snapshot()?.takeIf { it.id == id && it.live } ?: return
+                val b = store.snapshot(id)?.takeIf { it.live } ?: return
                 // Restore confirmed counts immediately on OS restart, before connecting to Windows.
                 if (b.scanned) IngestRuntime.notice(c, id, IngestNotice.batch(b)) { !stopped }
                 val pair = pair(b)
@@ -276,7 +291,7 @@ internal class IngestRunner(private val c: Context, val id: String) {
                     delay = 2000L; waitSince = null
                     notice()
                 }
-                val end = store.snapshot()?.takeIf { it.id == id && it.live } ?: return
+                val end = store.snapshot(id)?.takeIf { it.live } ?: return
                 val report = api.report(id, end.total, store.failures(id), end.failed)
                 check()
                 store.state(id, "finished", report = report)

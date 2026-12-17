@@ -57,12 +57,17 @@ internal class IngestStore private constructor(context: Context) :
     private fun replaceBatch(peer: String, scope: String, expectedBatch: String?, trial: List<IngestMedia>): String {
         val id = UUID.randomUUID().toString().replace("-", "")
         writableDatabase.transaction {
-            val prior = rawQuery("SELECT id,state FROM batch LIMIT 1", null).use { c ->
+            // Two independent lanes share the schema, not a checkpoint. Only replace the current lane.
+            val lane = if (trial.isNotEmpty()) "scope=?" else "scope<>?"
+            val prior = rawQuery("SELECT id,state FROM batch WHERE $lane LIMIT 1", arrayOf(AlbumTrial.SCOPE)).use { c ->
                 if (c.moveToFirst()) c.getString(0) to c.getString(1) else null
             }
             check(prior?.first == expectedBatch)
             if (trial.isNotEmpty()) check(AlbumTrial.mayStart(prior?.second))
-            delete("item", null, null); delete("batch", null, null)
+            prior?.first?.let { previous ->
+                delete("item", "batch=?", arrayOf(previous))
+                delete("batch", "id=?", arrayOf(previous))
+            }
             insertOrThrow("batch", null, values {
                 put("id", id); put("peer", peer); put("scope", scope); put("state", "queued")
                 if (trial.isNotEmpty()) put("scanned", 1)
@@ -75,7 +80,16 @@ internal class IngestStore private constructor(context: Context) :
         }
         return id
     }
-    fun snapshot(): IngestBatch? = readableDatabase.rawQuery("""SELECT b.id,b.peer,b.scope,b.scanned,b.state,
+    fun discardTrial(id: String) = writableDatabase.transaction {
+        check(delete("batch", "id=? AND scope=?", arrayOf(id, AlbumTrial.SCOPE)) == 1)
+        delete("item", "batch=?", arrayOf(id))
+    }
+
+    fun snapshot(trial: Boolean): IngestBatch? =
+        snapshotWhere(if (trial) "b.scope=?" else "b.scope<>?", AlbumTrial.SCOPE)
+    fun snapshot(id: String): IngestBatch? = snapshotWhere("b.id=?", id)
+
+    private fun snapshotWhere(match: String, value: String): IngestBatch? = readableDatabase.rawQuery("""SELECT b.id,b.peer,b.scope,b.scanned,b.state,
         b.reason,b.report,count(i.id),count(CASE WHEN i.state='uploaded' THEN 1 END),
         count(CASE WHEN i.state='duplicate' THEN 1 END),count(CASE WHEN i.state='failed' THEN 1 END),
         coalesce(sum(CASE WHEN i.state='pending' THEN i.offset ELSE 0 END),0),
@@ -84,7 +98,7 @@ internal class IngestStore private constructor(context: Context) :
         count(CASE WHEN i.image=1 AND i.state='uploaded' THEN 1 END),
         count(CASE WHEN i.image=1 AND i.state='duplicate' THEN 1 END),
         count(CASE WHEN i.image=1 AND i.state='failed' THEN 1 END)
-        FROM batch b LEFT JOIN item i ON i.batch=b.id GROUP BY b.id LIMIT 1""", null).use { c ->
+        FROM batch b LEFT JOIN item i ON i.batch=b.id WHERE $match GROUP BY b.id LIMIT 1""", arrayOf(value)).use { c ->
         if (!c.moveToFirst()) null else IngestBatch(c.getString(0), c.getString(1), c.getString(2), c.getInt(3) != 0,
             c.getString(4), c.getString(5), c.getString(6), c.getInt(7), c.getInt(8), c.getInt(9), c.getInt(10),
             c.getLong(11), c.getLong(12),

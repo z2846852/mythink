@@ -107,4 +107,11 @@ class AlbumConnectPlanTest {
         assertThrows(IllegalArgumentException::class.java) { AlbumTrial.item(uri, "", "video/mp4", 0) }
         assertThrows(IllegalArgumentException::class.java) { AlbumTrial.item("file:///local.png", "", "image/png", 0) }
     }
+    @Test fun realAlbumPathIsKeptSeparateFromPickerTrialPath() {
+        assertEquals("DCIM/Camera/Trip/fixture.png",
+            IngestBytes.source("DCIM/Camera/Trip/", "fixture.png"))
+        assertEquals("手动试传/fixture.png",
+            AlbumTrial.item("content://test.synthetic/5", "fixture.png", "image/png", 0).source)
+    }
+
 }
