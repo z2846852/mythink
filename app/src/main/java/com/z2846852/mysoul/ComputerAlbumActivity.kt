@@ -134,24 +134,10 @@ class ComputerAlbumActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(SoulColors.text)
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        bar.addView(chip("扫码") { scanAddress() }.apply { contentDescription = "扫码填写电脑地址" },
-            LinearLayout.LayoutParams(dp(50), dp(46)))
-        forget = chip("⋯") {
-            if (browseActions.visibility == View.VISIBLE) {
-                val toggle = if (connectTools.visibility == View.VISIBLE) "收起连接与诊断" else "连接与诊断"
-                AlertDialog.Builder(this).setItems(arrayOf(toggle, "解除配对")) { _, choice ->
-                    if (choice == 0) connectTools.visibility =
-                        if (connectTools.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-                    else confirmForget()
-                }.show()
-            } else confirmForget()
-        }
+        bar.addView(chip("扫码连接") { scanAddress() }.apply { contentDescription = "扫描电脑相册二维码" },
+            LinearLayout.LayoutParams(dp(80), dp(46)))
+        forget = chip("⋯") { connectionMenu() }
         bar.addView(forget, LinearLayout.LayoutParams(dp(44), dp(46)).apply { marginStart = dp(4) })
-        bar.addView(chip("刷新") {
-            if (filters.active) browse(filters) else startSearch()
-        }, LinearLayout.LayoutParams(dp(54), dp(46)).apply {
-            marginStart = dp(4)
-        })
         root.addView(bar)
         // Keep resume/status reachable even when the paired Windows computer is offline.
         root.addView(chip("备份手机相册到电脑") {
@@ -190,7 +176,7 @@ class ComputerAlbumActivity : Activity() {
         root.addView(browseActions)
         activeFilters = LinearLayout(this).apply { visibility = View.GONE }
         root.addView(activeFilters)
-        val tools = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val tools = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE }
         connectTools = tools
         hostInput = EditText(this).apply {
             hint = "可粘贴电脑地址"
@@ -206,9 +192,7 @@ class ComputerAlbumActivity : Activity() {
         fun tool(label: String, tap: () -> Unit) = tools.addView(
             chip(label, tap), LinearLayout.LayoutParams(-2, dp(44)).apply { marginStart = dp(3) }
         )
-        tool("直连") { fromInput(false) }
-        tool("一键诊断") { fromInput(true) }
-        tool("日志") { showReport() }
+        tool("连接") { fromInput(false) }
         root.addView(tools)
         val info = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -275,7 +259,7 @@ class ComputerAlbumActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if (!scanning && review == null && transfer == null) startSearch()
+        if (!scanning && !busy && review == null && transfer == null) connectionEntry(reconnect = true)
     }
 
     override fun onResume() {
@@ -446,14 +430,14 @@ class ComputerAlbumActivity : Activity() {
             if (address != null) {
                 hostInput.error = null
                 hostInput.setText(address.toString())
-                startSearch(address)
+                startSearch(address, pairNow = true)
                 return
             }
             Toast.makeText(this, "不是电脑相册的局域网地址，原地址未变。", Toast.LENGTH_LONG).show()
         } else if (data?.getBooleanExtra(Intents.Scan.MISSING_CAMERA_PERMISSION, false) == true) {
             Toast.makeText(this, "未授权相机，仍可粘贴地址或自动发现电脑。", Toast.LENGTH_LONG).show()
         }
-        startSearch()
+        connectionEntry(reconnect = true)
     }
 
     override fun onStop() {
@@ -474,7 +458,7 @@ class ComputerAlbumActivity : Activity() {
         foldersBar.visibility = View.GONE
         foldersBar.removeAllViews()
         browseActions.visibility = View.GONE
-        connectTools.visibility = View.VISIBLE
+        connectTools.visibility = View.GONE
         folder = null
         state.keepScreenOn = false
         client = null
@@ -513,21 +497,53 @@ class ComputerAlbumActivity : Activity() {
         filterButton.text = "筛选"
     }
 
-    private fun confirmForget() {
-        val label = if (pair == null) "忘记地址" else "解除配对"
+    private fun connectionEntry(reconnect: Boolean = false) {
+        val address = lastAddress()
+        val paired = savedPair()
+        if (reconnect && paired != null && address != null) {
+            startSearch()
+            return
+        }
+        status(if (address == null) "电脑打开 Windows 相册，手机连同一 Wi-Fi。"
+            else "已记住这台电脑。连上同一 Wi-Fi 后即可连接。", "一键连接") { startSearch(pairNow = true) }
+    }
+
+    private fun connectionMenu() {
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        if (client != null && pair != null && browseActions.visibility == View.VISIBLE) {
+            actions += "刷新电脑相册" to { if (filters.active) browse(filters) else startSearch() }
+        }
+        actions += "手动输入地址" to {
+            connectTools.visibility = View.VISIBLE
+            hostInput.requestFocus()
+            hostInput.selectAll()
+        }
+        actions += "一键诊断" to { startSearch(lastAddress(), diagnose = true) }
+        actions += "查看连接日志" to { showReport() }
+        if (savedPair() != null) actions += "解除配对" to { confirmForget(false) }
+        if (lastAddress() != null) actions += "忘记电脑地址" to { confirmForget(true) }
+        AlertDialog.Builder(this).setItems(actions.map { it.first }.toTypedArray()) { _, which ->
+            actions[which].second.invoke()
+        }.show()
+    }
+
+    private fun confirmForget(forgetAddress: Boolean) {
+        val label = if (forgetAddress) "忘记电脑地址" else "解除配对"
         AlertDialog.Builder(this).setTitle(label + "？")
-            .setMessage(if (pair == null) "清除手机上记住的电脑地址。"
-                else "清除手机上的电脑地址和连接凭据。下次连接需要在电脑上重新允许。")
+            .setMessage(if (forgetAddress) "清除地址和当前配对。下次可扫码或在局域网重新发现。"
+                else "只清除这台电脑的连接凭据，保留上次地址。下次仍需在电脑核对并允许。")
             .setNegativeButton("取消", null)
             .setPositiveButton(label) { _, _ ->
                 IngestRuntime.stop(this)
-                preferences.edit().remove("folder").remove("pair").remove("review").remove("albumView").remove("endpoint").apply()
+                reset()
+                val editor = preferences.edit().remove("folder").remove("pair").remove("review").remove("albumView")
+                if (forgetAddress) editor.remove("endpoint")
+                editor.apply()
                 hostInput.error = null
-                hostInput.text.clear()
-                startSearch()
+                hostInput.setText(lastAddress()?.toString().orEmpty())
+                connectionEntry()
             }.show()
     }
-
     private fun status(message: String, button: String? = null, tap: () -> Unit = {}) {
         spinner.visibility = if (busy) View.VISIBLE else View.GONE
         state.text = message
@@ -539,13 +555,10 @@ class ComputerAlbumActivity : Activity() {
 
     private fun lastAddress() = AlbumAddress.parse(preferences.getString("endpoint", "").orEmpty())
 
+    private fun savedPair() = AlbumPair.decode(preferences.getString("pair", null))
+
     private fun updateForget() {
-        forget.contentDescription = when {
-            pair == null -> "忘记地址"
-            browseActions.visibility == View.VISIBLE -> "连接与诊断、解除配对"
-            else -> "解除配对"
-        }
-        forget.visibility = if (pair != null || lastAddress() != null) View.VISIBLE else View.GONE
+        forget.contentDescription = "连接选项"
     }
 
     private fun remember(address: AlbumAddress) {
@@ -577,7 +590,7 @@ class ComputerAlbumActivity : Activity() {
             return
         }
         // A discovery-only candidate is not a user-selected address, even during diagnostics.
-        startSearch(address ?: lastAddress(), diagnose)
+        startSearch(address, diagnose, pairNow = !diagnose)
     }
 
     private fun showReport() {
@@ -607,51 +620,35 @@ class ComputerAlbumActivity : Activity() {
         refresh()
     }
 
-    private fun startSearch(address: AlbumAddress? = null, diagnose: Boolean = false) {
+    private fun startSearch(address: AlbumAddress? = null, diagnose: Boolean = false, pairNow: Boolean = false) {
         reset()
         log = AlbumDiagnostics()
         val trace = log
-        trace.add("My Think · " + if (diagnose) "一键诊断" else if (address == null) "自动发现" else "手动直连")
-        val generation = epoch
+        trace.add("My Think · " + if (diagnose) "一键诊断" else if (address == null) "一键连接" else "已指定地址")
         manual = address
-        val saved = AlbumPair.decode(preferences.getString("pair", null))
+        val saved = savedPair()
+        val last = lastAddress()
         pair = saved
-        // Avoid overwriting an address being edited when discovery completes.
         state.isFocusableInTouchMode = true
         state.requestFocus()
         val message = when {
             diagnose -> "正在诊断局域网连接…"
-            address != null -> "正在直连 " + address + "…"
-            else -> "正在查找电脑…请在同一网络打开 Windows 相册。"
+            address != null -> "正在连接电脑 " + address + "…"
+            else -> "正在连接电脑…"
         }
         work(message, {
             val discovery = AlbumDiscovery(applicationContext, trace)
-            val last = lastAddress()
-            if (address == null && !diagnose && last != null) {
-                trace.add("先验证上次局域网地址")
-                try {
-                    discovery.find(saved, last, false)
-                } catch (failure: Exception) {
-                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                    trace.add("旧地址不可用，重新查找电脑：" + AlbumDiagnostics.reason(failure))
-                    try {
-                        discovery.find(saved, null, false)
-                    } catch (_: AlbumNotFound) {
-                        throw failure
-                    }
-                }
-            } else discovery.find(saved, address, diagnose) { local ->
-                // Record only a valid on-link address, even if TCP, TLS or pairing fails.
-                runOnUiThread { if (generation == epoch) remember(local) }
-            }
+            AlbumConnectPlan.open(address, last, diagnose, {
+                trace.add("上次地址未连通，继续在同一 Wi-Fi 查找：" + AlbumDiagnostics.reason(it))
+            }) { target, diagnostic -> discovery.find(saved, target, diagnostic) }
         }, { found ->
             client = found
-            if (saved != null) {
-                remember(found.endpoint)
-                connected(found, saved, browse = diagnose)
-            } else {
-                trace.add("配对：等待手动点击「开始配对」，未发送配对请求")
-                status("已找到 " + found.endpoint + "，首次配对需在电脑上确认。", "开始配对") { requestPair(found) }
+            // Never replace the remembered shortcut until the HTTPS identity endpoint has responded.
+            remember(found.endpoint)
+            when {
+                saved != null -> connected(found, saved, browse = true)
+                pairNow && !diagnose -> requestPair(found)
+                else -> status("已找到电脑，首次配对需在电脑上核对。", "开始配对") { requestPair(found) }
             }
         }, ::showError)
         if (diagnose) showReport()
@@ -662,7 +659,7 @@ class ComputerAlbumActivity : Activity() {
         val code = found.code(nonce)
         val trace = log
         state.keepScreenOn = true
-        work("核对码  " + code + "\n请在 45 秒内核对、选目录并允许。", {
+        work("核对码  " + code + "\n请在 Windows 相册上核对、选目录并允许（45 秒内）。", {
             trace.step("POST /v1/pair 申请配对") { found.pair(nonce) }
         }, { token ->
             state.keepScreenOn = false
@@ -670,7 +667,7 @@ class ComputerAlbumActivity : Activity() {
             pair = token
             trace.add("已配对：手机已收到并保存电脑授权")
             if (!hostInput.hasFocus()) hostInput.setText(found.endpoint.toString())
-            connected(found, token)
+            connected(found, token, browse = true)
         }, ::showError)
     }
 
@@ -684,8 +681,8 @@ class ComputerAlbumActivity : Activity() {
         if (expired) {
             reset()
             preferences.edit().remove("folder").remove("pair").remove("review").remove("albumView").apply()
-            status(message, "重新连接") { startSearch(manual) }
-        } else status(message, "重试") { startSearch(manual) }
+            status(message, "一键连接") { startSearch(manual, pairNow = true) }
+        } else status(message, "一键连接") { startSearch(manual, pairNow = true) }
     }
 
     private fun waitForIndex(page: AlbumPage, started: Long, poll: Int) {

@@ -45,15 +45,32 @@ internal class IngestStore private constructor(context: Context) :
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
     fun new(peer: String, scope: String, expectedBatch: String?): String {
+        require(scope != AlbumTrial.SCOPE)
+        return replaceBatch(peer, scope, expectedBatch, emptyList())
+    }
+
+    fun newTrial(peer: String, expectedBatch: String?, photos: List<IngestMedia>): String {
+        require(photos.size in 1..AlbumTrial.MAX_PHOTOS && photos.all { it.image && it.name.isNotEmpty() })
+        return replaceBatch(peer, AlbumTrial.SCOPE, expectedBatch, photos)
+    }
+
+    private fun replaceBatch(peer: String, scope: String, expectedBatch: String?, trial: List<IngestMedia>): String {
         val id = UUID.randomUUID().toString().replace("-", "")
         writableDatabase.transaction {
-            val present = rawQuery("SELECT id FROM batch LIMIT 1", null).use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
+            val prior = rawQuery("SELECT id,state FROM batch LIMIT 1", null).use { c ->
+                if (c.moveToFirst()) c.getString(0) to c.getString(1) else null
             }
-            check(present == expectedBatch)
+            check(prior?.first == expectedBatch)
+            if (trial.isNotEmpty()) check(AlbumTrial.mayStart(prior?.second))
             delete("item", null, null); delete("batch", null, null)
             insertOrThrow("batch", null, values {
                 put("id", id); put("peer", peer); put("scope", scope); put("state", "queued")
+                if (trial.isNotEmpty()) put("scanned", 1)
+            })
+            for (row in trial) insertOrThrow("item", null, values {
+                put("id", row.id); put("batch", id); put("uri", row.uri); put("name", row.name)
+                put("source", row.source); put("image", 1); put("modified", row.modified)
+                put("state", "pending"); put("reason", "")
             })
         }
         return id
@@ -138,6 +155,7 @@ internal class IngestMediaSource(private val context: Context) {
         companion object {
             fun label(code: String) = when (code) {
                 "3" -> "全部已授权照片和视频"; "1" -> "仅照片"; "2" -> "仅视频"
+                AlbumTrial.SCOPE -> "仅手动试传照片（不超过 5 张）"
                 "4" -> "仅已选照片和视频"; "5" -> "全部照片、仅已选视频"; "6" -> "全部视频、仅已选照片"
                 else -> "未授权照片或视频"
             }
@@ -186,11 +204,12 @@ internal class IngestMediaSource(private val context: Context) {
             }
         } ?: throw IngestSource("SCAN_FAILED")
     }
-    fun stream(row: IngestMedia): InputStream = try {
-        if (!scope().available) throw IngestSource("MEDIA_PERMISSION")
-        if (row.image && !originals()) throw IngestSource("ORIGINAL_PERMISSION")
+    fun stream(row: IngestMedia, trial: Boolean): InputStream = try {
+        if (!trial && !scope().available) throw IngestSource("MEDIA_PERMISSION")
+        if (!trial && row.image && !originals()) throw IngestSource("ORIGINAL_PERMISSION")
         val uri = Uri.parse(row.uri)
-        context.contentResolver.openInputStream(if (Build.VERSION.SDK_INT >= 29 && row.image)
+        if (trial && (!row.image || uri.scheme != "content")) throw IngestSource("MEDIA_PERMISSION")
+        context.contentResolver.openInputStream(if (!trial && Build.VERSION.SDK_INT >= 29 && row.image)
             MediaStore.setRequireOriginal(uri) else uri) ?: throw IngestSource("SOURCE_GONE")
     } catch (e: IngestSource) { throw e }
     catch (_: SecurityException) { throw IngestSource("MEDIA_PERMISSION") }

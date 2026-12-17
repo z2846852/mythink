@@ -222,6 +222,8 @@ internal class IngestRunner(private val c: Context, val id: String) {
                 // Restore confirmed counts immediately on OS restart, before connecting to Windows.
                 if (b.scanned) IngestRuntime.notice(c, id, IngestNotice.batch(b)) { !stopped }
                 val pair = pair(b)
+                val trial = b.scope == AlbumTrial.SCOPE
+                if (trial) check(b.scanned && b.total in 1..AlbumTrial.MAX_PHOTOS && b.videos.found == 0)
                 if (!b.scanned) {
                     status("scanning")
                     var images = 0
@@ -240,12 +242,8 @@ internal class IngestRunner(private val c: Context, val id: String) {
                 val prefs = c.getSharedPreferences("computer_album_v1", Context.MODE_PRIVATE)
                 val target = AlbumAddress.parse(prefs.getString("endpoint", "").orEmpty())
                 val discovery = AlbumDiscovery(c, AlbumDiagnostics(), strictWifi = true)
-                val client = if (target == null) discovery.find(pair, null, false) else try {
-                    discovery.find(pair, target, false)
-                } catch (e: Exception) {
-                    check()
-                    if (trustFailure(e)) throw e
-                    try { discovery.find(pair, null, false) } catch (_: AlbumNotFound) { throw e }
+                val client = AlbumConnectPlan.open(null, target, false) { address, diagnose ->
+                    discovery.find(pair, address, diagnose)
                 }
                 ensurePair(pair, b)
                 prefs.edit().putString("endpoint", client.endpoint.toString()).apply()
@@ -259,19 +257,19 @@ internal class IngestRunner(private val c: Context, val id: String) {
                     val item = store.next(id) ?: break
                     var known = item.hash
                     try {
-                        val hash = known ?: hash(item, limits.file).also { store.digest(id, item.id, it); known = it }
+                        val hash = known ?: hash(item, limits.file, trial).also { store.digest(id, item.id, it); known = it }
                         if (hash.count > limits.file) throw IngestSource("FILE_TOO_LARGE")
-                        val reply = IngestItemTransfer.send(id, item, hash, limits.chunk, api, { media.stream(item) }, ::check) {
+                        val reply = IngestItemTransfer.send(id, item, hash, limits.chunk, api, { media.stream(item, trial) }, ::check) {
                             store.progress(id, item.id, it); notice()
                         }
                         store.settled(id, item.id, reply.status)
                     } catch (e: IngestSource) {
                         check()
                         if (e.code == "ORIGINAL_PERMISSION" || e.code == "PAIR_CHANGED" ||
-                            (e.code == "MEDIA_PERMISSION" && !media.scope().available)) throw e
+                            (e.code == "MEDIA_PERMISSION" && !trial && !media.scope().available)) throw e
                         store.settled(id, item.id, "failed", e.code)
                     } catch (e: IngestHttp) {
-                        val problem = itemError(e, item, known, limits, repeats) ?: throw e
+                        val problem = itemError(e, item, known, limits, repeats, trial) ?: throw e
                         store.settled(id, item.id, "failed", problem)
                     }
                     repeats.remove(item.id)
@@ -304,20 +302,20 @@ internal class IngestRunner(private val c: Context, val id: String) {
             } finally { remote = null }
         }
     }
-    private fun hash(item: IngestMedia, limit: Long): IngestHash = try {
-        media.stream(item).use { IngestBytes.hash(it, limit, ::check) }
+    private fun hash(item: IngestMedia, limit: Long, trial: Boolean): IngestHash = try {
+        media.stream(item, trial).use { IngestBytes.hash(it, limit, ::check) }
     } catch (e: IngestSource) { throw e }
     catch (e: InterruptedIOException) { throw e }
     catch (_: IOException) { throw IngestSource("READ_FAILED") }
 
     private fun itemError(e: IngestHttp, item: IngestMedia, saved: IngestHash?, limits: IngestLimits,
-                          repeats: MutableMap<String, Int>): String? {
+                          repeats: MutableMap<String, Int>, trial: Boolean): String? {
         check()
         fun bump() = (repeats[item.id] ?: 0).plus(1).also { repeats[item.id] = it }
         return when {
             e.code == "FILE_DIGEST_MISMATCH" -> {
-                val now = try { hash(item, limits.file) } catch (local: IngestSource) {
-                    if (local.code in listOf("MEDIA_PERMISSION", "ORIGINAL_PERMISSION")) throw local
+                val now = try { hash(item, limits.file, trial) } catch (local: IngestSource) {
+                    if (!trial && local.code in listOf("MEDIA_PERMISSION", "ORIGINAL_PERMISSION")) throw local
                     return local.code
                 }
                 if (saved != null && now != saved) "SOURCE_CHANGED" else if (bump() >= 2) e.code else null

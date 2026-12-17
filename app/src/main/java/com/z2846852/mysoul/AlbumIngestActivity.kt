@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
@@ -21,7 +22,7 @@ import android.widget.Toast
 import java.util.concurrent.Executors
 
 class AlbumIngestActivity : Activity() {
-    private companion object { const val ACCESS = 4870; const val ORIGINAL = 4871; const val NOTICES = 4872 }
+    private companion object { const val ACCESS = 4870; const val ORIGINAL = 4871; const val NOTICES = 4872; const val TRIAL = 4873 }
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { IngestStore.open(this) }
@@ -30,6 +31,7 @@ class AlbumIngestActivity : Activity() {
     private var busy = false
     private var loaded = false
     private var batch: IngestBatch? = null
+    private var pendingTrial: List<Uri>? = null
     private lateinit var state: TextView
     private lateinit var counts: TextView
     private lateinit var scope: TextView
@@ -41,6 +43,7 @@ class AlbumIngestActivity : Activity() {
     private lateinit var failures: Button
     private lateinit var retry: Button
     private lateinit var replace: Button
+    private lateinit var trial: Button
     private val refresh = Runnable { load() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -70,6 +73,7 @@ class AlbumIngestActivity : Activity() {
         state = label("").apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         counts = label("")
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { layout.addView(this) }
+        trial = button("先试传照片（最多 5 张）") { chooseTrial() }
         primary = button("开始备份") { primary() }
         retry = button("重试可恢复的失败文件") { dispatch("retry") }
         failures = button("查看未同步文件") { showFailures() }
@@ -111,6 +115,8 @@ class AlbumIngestActivity : Activity() {
         val peerChanged = b != null && paired != null && b.peer != paired.id
         if (peerChanged && !busy) state.text = "此批次属于另一台电脑，不会继续向当前电脑传送"
         primary.isEnabled = loaded && !busy && (running || (paired != null && (!peerChanged || b?.state == "finished")))
+        trial.visibility = if (AlbumTrial.mayStart(b?.state)) View.VISIBLE else View.GONE
+        trial.isEnabled = loaded && !busy && paired != null && !running
         retry.visibility = if (b?.state == "finished" && b.failed > 0 && !peerChanged) View.VISIBLE else View.GONE
         retry.isEnabled = !busy
         failures.visibility = if (b != null && b.failed > 0) View.VISIBLE else View.GONE
@@ -139,7 +145,10 @@ class AlbumIngestActivity : Activity() {
             val next = runCatching { store.snapshot() }
             main.post {
                 if (!visible || isDestroyed) return@post
-                next.onSuccess { loaded = true; batch = it; render() }.onFailure {
+                next.onSuccess {
+                    loaded = true; batch = it; render()
+                    pendingTrial?.let { rows -> pendingTrial = null; dispatch("trial", rows) }
+                }.onFailure {
                     loaded = false; render(); state.text = "无法读取手机的本地备份进度"
                 }
                 main.removeCallbacks(refresh)
@@ -181,6 +190,31 @@ class AlbumIngestActivity : Activity() {
             Toast.makeText(this, "可在系统设置中允许 My Think 的相册备份通知。", Toast.LENGTH_LONG).show()
         }
     }
+    private fun chooseTrial() {
+        if (!loaded || busy || !AlbumTrial.mayStart(batch?.state) || IngestRuntime.pair(this) == null) return
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        runCatching { startActivityForResult(pick, TRIAL) }.onFailure {
+            Toast.makeText(this, "无法打开系统照片选择器。", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != TRIAL || resultCode != RESULT_OK || data == null || busy) return
+        val clip = data.clipData
+        val size = clip?.itemCount ?: if (data.data != null) 1 else 0
+        if (size !in 1..AlbumTrial.MAX_PHOTOS) {
+            Toast.makeText(this, "试传只选 1–5 张照片，没有上传。", Toast.LENGTH_LONG).show()
+            return
+        }
+        val rows = if (clip == null) listOfNotNull(data.data) else
+            List(size) { clip.getItemAt(it).uri }.filterNotNull()
+        if (rows.size != size || !AlbumTrial.acceptsSelection(rows)) return
+        if (loaded) dispatch("trial", rows)
+        else { pendingTrial = rows; load() }
+    }
     private fun primary() {
         val b = batch
         if (b?.live == true && IngestRuntime.scheduled(this)) dispatch("pause")
@@ -192,12 +226,17 @@ class AlbumIngestActivity : Activity() {
             .setMessage("只放弃手机上这批的继续位置。电脑已确认的文件和手机原件都会保留。")
             .setNegativeButton("取消", null).setPositiveButton("重新盘点") { _, _ -> dispatch("new") }.show()
     }
-    private fun dispatch(action: String) {
+    private fun dispatch(action: String, trialPhotos: List<Uri> = emptyList()) {
         if (busy || !loaded) return
         val existing = batch
         val pair = IngestRuntime.pair(this) ?: return
         val grant = media.scope()
-        if (action != "pause") {
+        val trialScope = action == "trial" || (action != "new" && existing?.scope == AlbumTrial.SCOPE)
+        if (action == "trial" && !AlbumTrial.mayStart(existing?.state)) {
+            Toast.makeText(this, "先完成上一批；试传不会覆盖它的断点。", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (action != "pause" && !trialScope) {
             if (!grant.available) { requestMedia(); return }
             if ((grant.images || grant.selected) && !media.originals()) { requestOriginal(); return }
         }
@@ -208,7 +247,15 @@ class AlbumIngestActivity : Activity() {
                 when (action) {
                     "new" -> {
                         check(!IngestRuntime.scheduled(this))
-                        store.new(pair.id, grant.code.toString(), existing?.id)
+                        store.new(pair.id, grant.code.toString(), existing?.id).also {
+                            IngestTrialAccess(applicationContext).clear()
+                        }
+                    }
+                    "trial" -> {
+                        check(!IngestRuntime.scheduled(this))
+                        IngestTrialAccess(applicationContext).prepare(trialPhotos) { rows ->
+                            store.newTrial(pair.id, existing?.id, rows)
+                        }
                     }
                     "pause" -> checkNotNull(existing).id.also { store.state(it, "paused") }
                     "retry" -> checkNotNull(existing).id.also { store.retry(it) }
@@ -230,7 +277,11 @@ class AlbumIngestActivity : Activity() {
                             worker.execute { runCatching { store.state(id, "blocked", "SCHEDULE_FAILED") } }
                         }
                     }
-                }.onFailure { if (visible) Toast.makeText(this, "未保存操作，请检查手机存储空间。", Toast.LENGTH_LONG).show() }
+                }.onFailure {
+                    if (visible) Toast.makeText(this, if (action == "trial")
+                        "试传未启动。请选择可读的本机照片，且先完成上一批。"
+                        else "未保存操作，请检查手机存储空间。", Toast.LENGTH_LONG).show()
+                }
                 load()
             }
         }
