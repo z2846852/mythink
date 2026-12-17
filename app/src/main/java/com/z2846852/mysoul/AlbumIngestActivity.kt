@@ -25,6 +25,7 @@ class AlbumIngestActivity : Activity() {
     private val media by lazy { IngestMediaSource(this) }
     private var visible = false
     private var busy = false
+    private var loaded = false
     private var batch: IngestBatch? = null
     private lateinit var state: TextView
     private lateinit var counts: TextView
@@ -90,6 +91,7 @@ class AlbumIngestActivity : Activity() {
         originals.visibility = if (!media.originals() && (grant.images || grant.selected)) View.VISIBLE else View.GONE
         state.text = when {
             busy -> "正在保存操作…"
+            !loaded -> "正在读取备份进度…"
             paired == null -> "请先在电脑相册页面完成配对"
             b?.live == true && !running -> "后台任务未运行，点继续可从断点恢复"
             b == null -> "尚未开始"
@@ -102,7 +104,7 @@ class AlbumIngestActivity : Activity() {
         }
         val peerChanged = b != null && paired != null && b.peer != paired.id
         if (peerChanged && !busy) state.text = "此批次属于另一台电脑，不会继续向当前电脑传送"
-        primary.isEnabled = !busy && (running || (paired != null && (!peerChanged || b?.state == "finished")))
+        primary.isEnabled = loaded && !busy && (running || (paired != null && (!peerChanged || b?.state == "finished")))
         retry.visibility = if (b?.state == "finished" && b.failed > 0 && !peerChanged) View.VISIBLE else View.GONE
         retry.isEnabled = !busy
         failures.visibility = if (b != null && b.failed > 0) View.VISIBLE else View.GONE
@@ -122,7 +124,7 @@ class AlbumIngestActivity : Activity() {
                 val mb = 1024.0 * 1024
                 append("\n当前文件：").append("%.1f / %.1f MiB".format(b.offset / mb, b.size / mb))
             }
-            if (b.report.isNotEmpty()) append("\n电脑盘点文件：").append(b.report)
+            if (b.state == "finished" && b.report.isNotEmpty()) append("\n电脑盘点文件：").append(b.report)
         }
     }
     private fun load() {
@@ -131,7 +133,9 @@ class AlbumIngestActivity : Activity() {
             val next = runCatching { store.snapshot() }
             main.post {
                 if (!visible || isDestroyed) return@post
-                next.onSuccess { batch = it; render() }.onFailure { state.text = "无法读取手机的本地备份进度" }
+                next.onSuccess { loaded = true; batch = it; render() }.onFailure {
+                    loaded = false; render(); state.text = "无法读取手机的本地备份进度"
+                }
                 main.removeCallbacks(refresh)
                 main.postDelayed(refresh, 1500)
             }
@@ -166,7 +170,7 @@ class AlbumIngestActivity : Activity() {
             .setNegativeButton("取消", null).setPositiveButton("重新盘点") { _, _ -> dispatch("new") }.show()
     }
     private fun dispatch(action: String) {
-        if (busy) return
+        if (busy || !loaded) return
         val existing = batch
         val pair = IngestRuntime.pair(this) ?: return
         val grant = media.scope()
@@ -179,7 +183,10 @@ class AlbumIngestActivity : Activity() {
         worker.execute {
             val saved = runCatching {
                 when (action) {
-                    "new" -> store.new(pair.id, grant.code.toString())
+                    "new" -> {
+                        check(!IngestRuntime.scheduled(this))
+                        store.new(pair.id, grant.code.toString(), existing?.id)
+                    }
                     "pause" -> checkNotNull(existing).id.also { store.state(it, "paused") }
                     "retry" -> checkNotNull(existing).id.also { store.retry(it) }
                     else -> checkNotNull(existing).id.also { store.state(it, "queued") }

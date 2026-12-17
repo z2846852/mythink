@@ -43,9 +43,13 @@ internal class IngestStore private constructor(context: Context) :
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
-    fun new(peer: String, scope: String): String {
+    fun new(peer: String, scope: String, expectedBatch: String?): String {
         val id = UUID.randomUUID().toString().replace("-", "")
         writableDatabase.transaction {
+            val present = rawQuery("SELECT id FROM batch LIMIT 1", null).use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+            check(present == expectedBatch)
             delete("item", null, null); delete("batch", null, null)
             insertOrThrow("batch", null, values {
                 put("id", id); put("peer", peer); put("scope", scope); put("state", "queued")
