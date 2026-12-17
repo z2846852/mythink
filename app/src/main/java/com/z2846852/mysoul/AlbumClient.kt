@@ -175,7 +175,9 @@ internal class AlbumClient private constructor(
     }.socketFactory
 
     internal fun transferConnection(path: String, pair: AlbumPair): javax.net.ssl.HttpsURLConnection {
-        require(path.startsWith("/v1/transfer") && pair.id == serverId && pair.pin == expectedPin)
+        require(path == "/v1/transfer" || path.startsWith("/v1/transfer/") ||
+            path == "/v1/album-ingest" || path.startsWith("/v1/album-ingest/"))
+        require(pair.id == serverId && pair.pin == expectedPin)
         return connect(URL("https://$endpoint$path")).apply {
             sslSocketFactory = socketFactory
             hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->

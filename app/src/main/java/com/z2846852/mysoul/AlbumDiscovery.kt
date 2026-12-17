@@ -27,6 +27,7 @@ import javax.net.ssl.HttpsURLConnection
 internal class AlbumDiscovery(
     context: Context,
     private val log: AlbumDiagnostics,
+    private val strictWifi: Boolean = false,
     private val systemOpen: (URL) -> HttpsURLConnection = { it.openConnection(Proxy.NO_PROXY) as HttpsURLConnection }
 ) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -114,7 +115,7 @@ internal class AlbumDiscovery(
         } catch (e: Exception) {
             // Only anonymous /info is retried. Never replay pairing, an authenticated
             // request or a host suggested by mDNS/UDP, even if its ID looks familiar.
-            if (id != null || !AlbumDiagnostics.bindingDenied(e)) throw e
+            if (strictWifi || id != null || !AlbumDiagnostics.bindingDenied(e)) throw e
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
         }
         log.add("绑定 Wi-Fi 被系统拒绝；仅向同一地址重试 TCP / HTTPS，使用系统默认路由（保留 VPN）")
@@ -250,6 +251,7 @@ internal class AlbumDiscovery(
     private class DiscoveryListener(
         private val manager: NsdManager,
         private val log: AlbumDiagnostics,
+    private val strictWifi: Boolean = false,
         private val emit: (AlbumHost?) -> Unit
     ) : NsdManager.DiscoveryListener {
         val closed = AtomicBoolean(false)

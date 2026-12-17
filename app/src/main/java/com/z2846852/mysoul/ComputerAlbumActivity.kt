@@ -153,6 +153,10 @@ class ComputerAlbumActivity : Activity() {
             marginStart = dp(4)
         })
         root.addView(bar)
+        // Keep resume/status reachable even when the paired Windows computer is offline.
+        root.addView(chip("备份手机相册到电脑") {
+            startActivity(Intent(this, AlbumIngestActivity::class.java))
+        }, LinearLayout.LayoutParams(-1, dp(44)).apply { bottomMargin = dp(4) })
         foldersBar = android.widget.HorizontalScrollView(this).apply { visibility = View.GONE }
         root.addView(foldersBar, LinearLayout.LayoutParams(-1, dp(48)))
         browseActions = LinearLayout(this).apply { visibility = View.GONE }
@@ -516,6 +520,7 @@ class ComputerAlbumActivity : Activity() {
                 else "清除手机上的电脑地址和连接凭据。下次连接需要在电脑上重新允许。")
             .setNegativeButton("取消", null)
             .setPositiveButton(label) { _, _ ->
+                IngestRuntime.stop(this)
                 preferences.edit().remove("folder").remove("pair").remove("review").remove("albumView").remove("endpoint").apply()
                 hostInput.error = null
                 hostInput.text.clear()
