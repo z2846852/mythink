@@ -23,103 +23,212 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.security.cert.CertificateException
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.locks.ReentrantLock
 
 private const val JOB_ID = 0x5750
+private const val STALE_NOTICE_ID = 0x5754
 internal const val INGEST_NOTICE_CHANNEL = "phone_album_ingest_v1"
 private const val BATCH = "batch"
+private const val TICKET = "album_launch_v2"
 internal const val INGEST_OPEN_BATCH = "album_ingest_open_batch"
 private const val RETRY_BUDGET = 30L * 60_000
 
 internal object IngestRuntime {
     private val active = AtomicReference<IngestRunner?>()
-    private val serial = ReentrantLock()
-    @Volatile private var launchingService: String? = null
+    private val serial = AlbumCheckpointSerial()
+    private data class LongLaunch(val id: String, val ticket: String, val at: Long, var bridgeAttempted: Boolean = false)
+    private data class ShortLaunch(val id: String, val ticket: String, val lane: AlbumRunnerLane)
+    private var launchingService: ShortLaunch? = null
+    private var requestedLong: LongLaunch? = null
     private var lastNotice: Pair<String, IngestNotice>? = null
     private var lastNoticeAt = 0L
+
     fun pair(context: Context) = AlbumPair.decode(context.getSharedPreferences("computer_album_v1", Context.MODE_PRIVATE)
         .getString("pair", null))
-    fun scheduled(c: Context, id: String? = null): Boolean {
+
+    private fun scheduler(c: Context) = c.getSystemService(JobScheduler::class.java)
+    private fun pendingLong(c: Context): JobInfo? = if (Build.VERSION.SDK_INT >= 34)
+        scheduler(c).getPendingJob(AlbumBackupLaunchPolicy.LONG_JOB_ID) else null
+
+    @Synchronized fun longPending(c: Context, id: String) = pendingLong(c)?.extras?.getString(BATCH) == id
+
+    @Synchronized fun scheduled(c: Context, id: String? = null): Boolean {
         if (active.get()?.let { id == null || it.id == id } == true) return true
-        launchingService?.let { if (id == null || id == it) return true }
-        if (Build.VERSION.SDK_INT < 34) return false
-        val pending = c.getSystemService(JobScheduler::class.java).getPendingJob(JOB_ID) ?: return false
+        launchingService?.let { if (id == null || id == it.id) return true }
+        val pending = pendingLong(c) ?: return false
         return id == null || pending.extras.getString(BATCH) == id
     }
 
     fun currentPreview(id: String): IngestPreviewItem? =
         active.get()?.takeIf { it.id == id && !it.stopped }?.preview()
 
-    fun executing(id: String): Boolean = active.get()?.let { it.id == id && !it.stopped } == true
+    fun executing(id: String): Boolean = active.get()?.let { it.id == id && it.ownsCheckpoint && !it.stopped } == true
+    fun lane(id: String): AlbumRunnerLane? = active.get()?.takeIf { it.id == id && !it.stopped }?.lane
     @Synchronized fun currentNotice(id: String): IngestNotice? =
         lastNotice?.takeIf { it.first == id }?.second?.let {
             if (SystemClock.elapsedRealtime() - lastNoticeAt > 3_000) it.copy(bytesPerSecond = 0) else it
         }
 
-    @Synchronized fun start(c: Context, id: String): Boolean {
+    /** The activity calls this after the user's visible Start/Continue has a durable batch. */
+    @Synchronized fun start(c: Context, id: String, trial: Boolean): Boolean {
         if (scheduled(c)) return false
-        // Start actual work from the user's tap, rather than merely enqueueing a UIDT.
-        launchingService = id
-        try {
-            c.startForegroundService(Intent(c, AlbumIngestService::class.java).putExtra(BATCH, id))
+        if (Build.VERSION.SDK_INT >= 34) retireLegacy(c)
+        val ticket = java.util.UUID.randomUUID().toString()
+        if (AlbumBackupLaunchPolicy.initialLane(Build.VERSION.SDK_INT, trial) == AlbumRunnerLane.UIDT) {
+            val launched = runCatching {
+                val network = NetworkRequest.Builder().clearCapabilities()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+                // A scanned album does not yet have lengths for all media; don't give Android
+                // a bogus estimate of the full transfer from only the current checkpoint.
+                val builder = JobInfo.Builder(AlbumBackupLaunchPolicy.LONG_JOB_ID,
+                    ComponentName(c, AlbumIngestJob::class.java))
+                    .setUserInitiated(true).setRequiredNetwork(network)
+                    .setExtras(PersistableBundle().apply {
+                        putString(BATCH, id)
+                        putString(TICKET, ticket)
+                    })
+                scheduler(c).schedule(builder.build()) == JobScheduler.RESULT_SUCCESS
+            }.getOrDefault(false)
+            if (launched) {
+                requestedLong = LongLaunch(id, ticket, SystemClock.elapsedRealtime())
+                return true
+            }
+            // Only an already verified local route may start the small foreground fallback.
+            return wifiEvidence(c) == AlbumWifiEvidence.READY &&
+                launchService(c, ShortLaunch(id, ticket, AlbumRunnerLane.TEMPORARY))
+        }
+        return launchService(c, ShortLaunch(id, ticket, AlbumRunnerLane.FOREGROUND))
+    }
+
+    @Synchronized fun queueMessage(c: Context, id: String, foreground: Boolean): String {
+        val pending = pendingLong(c)?.takeIf { it.extras.getString(BATCH) == id }
+        if (pending == null) return "已请求启动备份，尚未开始上传"
+        val wifi = wifiEvidence(c)
+        val reason = if (Build.VERSION.SDK_INT >= 34) runCatching {
+            when (scheduler(c).getPendingJobReason(AlbumBackupLaunchPolicy.LONG_JOB_ID)) {
+                JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CONNECTIVITY -> AlbumQueueReason.CONNECTIVITY
+                JobScheduler.PENDING_JOB_REASON_UNDEFINED -> AlbumQueueReason.UNDEFINED
+                JobScheduler.PENDING_JOB_REASON_EXECUTING -> AlbumQueueReason.EXECUTING
+                else -> AlbumQueueReason.SYSTEM
+            }
+        }.getOrDefault(AlbumQueueReason.UNDEFINED) else AlbumQueueReason.UNDEFINED
+        val launch = requestedLong?.takeIf { it.id == id && it.ticket == pending.extras.getString(TICKET) }
+        if (launch != null && launchingService == null && active.get() == null &&
+            AlbumBackupLaunchPolicy.bridgeAllowed(SystemClock.elapsedRealtime() - launch.at,
+                wifi, reason, foreground, launch.bridgeAttempted, executing(id))) {
+            launch.bridgeAttempted = true
+            launchService(c, ShortLaunch(id, java.util.UUID.randomUUID().toString(), AlbumRunnerLane.TEMPORARY))
+        }
+        return AlbumBackupLaunchPolicy.waitingText(wifi, reason, launch?.bridgeAttempted == true)
+    }
+
+    private fun wifiEvidence(c: Context): AlbumWifiEvidence {
+        if (pair(c) == null) return AlbumWifiEvidence.NO_ENDPOINT
+        val prefs = c.getSharedPreferences("computer_album_v1", Context.MODE_PRIVATE)
+        val address = AlbumAddress.parse(prefs.getString("endpoint", "").orEmpty())
+        return AlbumDiscovery(c, AlbumDiagnostics(), strictWifi = true).backupWifiEvidence(address)
+    }
+
+    private fun launchService(c: Context, request: ShortLaunch): Boolean {
+        launchingService = request
+        return try {
+            c.startForegroundService(Intent(c, AlbumIngestService::class.java)
+                .putExtra(BATCH, request.id).putExtra(TICKET, request.ticket))
             Handler(c.mainLooper).postDelayed({
-                if (launchPending(id) && !executing(id)) {
-                    failLaunch(c, id, "SERVICE_NOT_STARTED")
-                    c.stopService(Intent(c, AlbumIngestService::class.java))
-                }
+                // Invalidate a late command, but don't stop an as-yet unpromoted foreground
+                // service. Android treats that as a failure to call startForeground().
+                failLaunch(c, request.id, request.ticket, "SERVICE_NOT_STARTED")
             }, 15_000)
-            return true
+            true
         } catch (e: Exception) {
             launchingService = null
             android.util.Log.w("AlbumIngest", "Foreground launch rejected: " + e.javaClass.simpleName)
+            false
         }
-        // Secondary Android 14+ path when the system refuses foreground service startup.
-        if (Build.VERSION.SDK_INT >= 34) return runCatching {
-            val network = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
-            val job = JobInfo.Builder(JOB_ID, ComponentName(c, AlbumIngestJob::class.java))
-                .setUserInitiated(true).setRequiredNetwork(network)
-                .setExtras(PersistableBundle().apply { putString(BATCH, id) }).build()
-            c.getSystemService(JobScheduler::class.java).schedule(job) == JobScheduler.RESULT_SUCCESS
-        }.onFailure { android.util.Log.w("AlbumIngest", "Job launch rejected: " + it.javaClass.simpleName) }.getOrDefault(false)
-        return false
     }
-    fun launchPending(id: String): Boolean = launchingService == id
-    @Synchronized fun clearLaunch(id: String) {
-        if (launchingService == id) launchingService = null
+
+    @Synchronized fun failLaunch(c: Context, id: String, ticket: String, reason: String): Boolean {
+        if (launchingService?.let { it.id == id && it.ticket == ticket } != true) return false
+        launchingService = null
+        if (!longPending(c, id)) {
+            val info = currentNotice(id) ?: IngestNotice()
+            notice(c, id, info.copy(state = "blocked", reason = reason))
+            Thread({
+                if (!scheduled(c, id)) runCatching { IngestStore.open(c).state(id, "blocked", reason) }
+            }, "album-ingest-launch-error").start()
+        }
+        return true
     }
-    @Synchronized fun failLaunch(c: Context, id: String, reason: String) {
-        if (!launchPending(id)) return
-        clearLaunch(id)
-        val info = currentNotice(id) ?: IngestNotice()
-        notice(c, id, info.copy(state = "blocked", reason = reason))
-        Thread({
-            if (!scheduled(c, id)) runCatching { IngestStore.open(c).state(id, "blocked", reason) }
-        }, "album-ingest-launch-error").start()
+
+    @Synchronized fun claimJob(c: Context, params: JobParameters): IngestRunner? {
+        val id = params.extras.getString(BATCH) ?: return null
+        val ticket = params.extras.getString(TICKET)
+        val pending = pendingLong(c)?.takeIf { it.extras.getString(BATCH) == id } ?: return null
+        if (!AlbumBackupLaunchPolicy.acceptsJob(params.jobId, ticket, pending.extras.getString(TICKET))) return null
+        val held = active.get()
+        if (!AlbumBackupLaunchPolicy.canClaim(id, AlbumRunnerLane.UIDT, held?.id, held?.lane)) return null
+        // Stop the temporary owner before the new thread waits on the same serialized checkpoint lock.
+        held?.stop()
+        if (launchingService?.id == id) launchingService = null
+        requestedLong = null
+        return IngestRunner(c.applicationContext, id, AlbumRunnerLane.UIDT).also(active::set)
+    }
+
+    @Synchronized fun eligibleService(id: String?, ticket: String?): Boolean {
+        val request = launchingService?.takeIf { it.id == id && it.ticket == ticket } ?: return false
+        val held = active.get()
+        return AlbumBackupLaunchPolicy.canClaim(request.id, request.lane, held?.id, held?.lane)
+    }
+
+    @Synchronized fun claimService(c: Context, id: String, ticket: String): IngestRunner? {
+        val request = launchingService?.takeIf { it.id == id && it.ticket == ticket } ?: return null
+        val held = active.get()
+        if (!AlbumBackupLaunchPolicy.canClaim(id, request.lane, held?.id, held?.lane)) return null
+        launchingService = null
+        return IngestRunner(c.applicationContext, id, request.lane).also(active::set)
+    }
+
+    fun releaseUnstarted(runner: IngestRunner) { runner.stop(); active.compareAndSet(runner, null) }
+
+    private fun retireLegacy(c: Context) {
+        scheduler(c).cancel(JOB_ID)
+        scheduler(c).cancel(0x5751)
     }
 
     @Synchronized fun stop(c: Context) {
         launchingService = null
-        active.get()?.stop()
-        if (Build.VERSION.SDK_INT >= 34) c.getSystemService(JobScheduler::class.java).cancel(JOB_ID)
-        c.stopService(Intent(c, AlbumIngestService::class.java))
+        requestedLong = null
+        val running = active.get()
+        running?.stop()
+        if (Build.VERSION.SDK_INT >= 34) {
+            retireLegacy(c)
+            scheduler(c).cancel(AlbumBackupLaunchPolicy.LONG_JOB_ID)
+        }
+        // A requested service must first acknowledge foreground startup even if the user
+        // paused, or UIDT took ownership before its onStartCommand was delivered.
+        if (running != null && running.lane != AlbumRunnerLane.UIDT)
+            c.stopService(Intent(c, AlbumIngestService::class.java))
         clearNotice(c)
     }
+
     fun run(runner: IngestRunner) {
         val thread = Thread.currentThread()
         runner.thread = thread
         try {
-            serial.lockInterruptibly()
-            try {
-                active.set(runner)
-                clearLaunch(runner.id)
-                if (!runner.stopped) runner.run()
-            } finally {
-                runner.persistSystemStop()
-                active.compareAndSet(runner, null); serial.unlock()
+            serial.own {
+                try {
+                    if (!runner.stopped) {
+                        runner.ownsCheckpoint = true
+                        runner.run()
+                    }
+                } finally {
+                    runner.ownsCheckpoint = false
+                    runner.persistSystemStop()
+                    runner.cancelUnneededLong()
+                }
             }
         } catch (_: InterruptedException) { thread.interrupt() }
-        finally { runner.thread = null }
+        finally { active.compareAndSet(runner, null); runner.thread = null }
     }
     fun noticeVisible(c: Context): Boolean {
         val manager = c.getSystemService(NotificationManager::class.java)
@@ -174,30 +283,38 @@ internal object IngestRuntime {
 @android.annotation.TargetApi(34)
 internal class AlbumIngestJob : JobService() {
     private var job: IngestRunner? = null
+    private var ticket: String? = null
+
     override fun onStartJob(params: JobParameters): Boolean {
-        val id = params.extras.getString(BATCH) ?: return false
-        job?.stop()
-        setNotification(params, JOB_ID, IngestRuntime.initialNotice(this, id), JOB_END_NOTIFICATION_POLICY_DETACH)
-        val runner = IngestRunner(applicationContext, id)
+        val runner = IngestRuntime.claimJob(this, params) ?: return false
+        if (runCatching {
+                setNotification(params, JOB_ID, IngestRuntime.initialNotice(this, runner.id), JOB_END_NOTIFICATION_POLICY_DETACH)
+            }.isFailure) {
+            IngestRuntime.releaseUnstarted(runner)
+            return false
+        }
+        ticket = params.extras.getString(TICKET)
         job = runner
         Thread({
             try { IngestRuntime.run(runner) }
             finally { Handler(mainLooper).post {
-                if (job === runner) { job = null; jobFinished(params, false) }
+                if (job === runner) { job = null; ticket = null; jobFinished(params, false) }
             } }
         }, "album-ingest-job").start()
         return true
     }
     override fun onStopJob(params: JobParameters): Boolean {
+        if (params.jobId != AlbumBackupLaunchPolicy.LONG_JOB_ID || ticket == null ||
+            params.extras.getString(TICKET) != ticket) return false
         val previous = job
-        previous?.stop(); job = null
+        previous?.stop(); job = null; ticket = null
         val retry = params.stopReason != JobParameters.STOP_REASON_USER &&
             params.stopReason != JobParameters.STOP_REASON_CANCELLED_BY_APP
         if (retry && previous != null) IngestRuntime.interrupted(this, previous.id,
             if (params.stopReason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY) "WIFI_REQUIRED" else "SYSTEM_WAIT")
         return retry
     }
-    override fun onDestroy() { job?.stop(); job = null; super.onDestroy() }
+    override fun onDestroy() { job?.stop(); job = null; ticket = null; super.onDestroy() }
 }
 
 internal class AlbumIngestService : Service() {
@@ -205,23 +322,36 @@ internal class AlbumIngestService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val id = intent?.getStringExtra(BATCH)
-        if (id == null) { stopSelf(startId); return START_NOT_STICKY }
-        try {
-            startForeground(JOB_ID, IngestRuntime.initialNotice(this, id))
-        } catch (e: Exception) {
-            android.util.Log.w("AlbumIngest", "Foreground promotion rejected: " + e.javaClass.simpleName)
-            IngestRuntime.failLaunch(applicationContext, id, "SERVICE_NOT_STARTED")
+        val ticket = intent?.getStringExtra(TICKET)
+        val mode = AlbumBackupLaunchPolicy.serviceStart(IngestRuntime.eligibleService(id, ticket),
+            job?.stopped == false)
+        // An existing foreground service has already acknowledged the contract. Don't
+        // demote it or publish a fresh notice for a duplicate command.
+        if (mode == AlbumServiceStart.KEEP_EXISTING) return START_NOT_STICKY
+        val noticeId = if (mode == AlbumServiceStart.START) JOB_ID else STALE_NOTICE_ID
+        // A late, rejected start must still acknowledge Android, then remove only its
+        // temporary notification; a UIDT job may already own the real progress notice.
+        if (runCatching { startForeground(noticeId, IngestRuntime.initialNotice(this, id.orEmpty())) }.isFailure) {
+            if (id != null && ticket != null)
+                IngestRuntime.failLaunch(applicationContext, id, ticket, "SERVICE_NOT_STARTED")
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (!IngestRuntime.launchPending(id)) {
-            if (job?.id != id || job?.stopped != false) stopSelf(startId)
+        val runner = if (mode == AlbumServiceStart.START && id != null && ticket != null)
+            IngestRuntime.claimService(this, id, ticket) else null
+        if (runner == null) {
+            if (noticeId == STALE_NOTICE_ID) stopForeground(STOP_FOREGROUND_REMOVE)
+            if (job?.stopped != false) stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (job?.id == id && job?.stopped == false) return START_NOT_STICKY
         job?.stop()
-        val runner = IngestRunner(applicationContext, id)
         job = runner
+        if (runner.lane == AlbumRunnerLane.TEMPORARY) Handler(mainLooper).postDelayed({
+            if (job === runner && !runner.stopped) {
+                runner.stopForTimeout("TEMP_BACKUP_LIMIT")
+                stopSelf(startId)
+            }
+        }, AlbumBackupLaunchPolicy.BRIDGE_LIMIT_MS)
         Thread({
             val lock = runCatching {
                 getSystemService(android.os.PowerManager::class.java)
@@ -242,15 +372,16 @@ internal class AlbumIngestService : Service() {
         stopSelf(startId)
     }
     override fun onDestroy() {
-        job?.let { IngestRuntime.clearLaunch(it.id); it.stop() }
+        job?.stop()
         job = null; stopForeground(STOP_FOREGROUND_DETACH); super.onDestroy()
     }
 }
 
-internal class IngestRunner(private val c: Context, val id: String) {
+internal class IngestRunner(private val c: Context, val id: String, val lane: AlbumRunnerLane) {
     private val store = IngestStore.open(c)
     private val media = IngestMediaSource(c)
     @Volatile var thread: Thread? = null
+    @Volatile var ownsCheckpoint = false
     @Volatile var stopped = false
         private set
     @Volatile private var remote: IngestClient? = null
@@ -261,13 +392,23 @@ internal class IngestRunner(private val c: Context, val id: String) {
     private var lastNotice = 0L
     private val rate = AlbumTransferRate()
     @Volatile private var systemStopReason: String? = null
-    fun stopForTimeout() { systemStopReason = "SERVICE_TIME_LIMIT"; stop() }
+    fun stopForTimeout(reason: String = "SERVICE_TIME_LIMIT") { systemStopReason = reason; stop() }
     fun persistSystemStop() {
         val reason = systemStopReason ?: return
         runCatching {
-            if (store.snapshot(id)?.live == true) store.state(id, "blocked", reason)
+            val stillQueued = lane == AlbumRunnerLane.TEMPORARY && IngestRuntime.longPending(c, id)
+            if (store.snapshot(id)?.live == true)
+                store.state(id, if (stillQueued) "waiting" else "blocked", reason)
             val b = store.snapshot(id) ?: return
             IngestRuntime.notice(c, id, IngestNotice.batch(b))
+        }
+    }
+    fun cancelUnneededLong() {
+        if (lane != AlbumRunnerLane.TEMPORARY || stopped || Build.VERSION.SDK_INT < 34) return
+        runCatching {
+            val state = store.snapshot(id)?.state
+            if ((state == "finished" || state == "blocked") && IngestRuntime.longPending(c, id))
+                c.getSystemService(JobScheduler::class.java).cancel(AlbumBackupLaunchPolicy.LONG_JOB_ID)
         }
     }
     fun stop() {
@@ -531,8 +672,9 @@ internal class IngestRunner(private val c: Context, val id: String) {
                 e.code.ifEmpty { "WINDOWS_UNAVAILABLE" } to true
             else -> "PROTOCOL_MISMATCH" to false
         }
-        e is AlbumNoWifi || e is AlbumOffLink || e is AlbumRouteChanged || AlbumDiagnostics.bindingDenied(e) ->
-            "WIFI_REQUIRED" to true
+        e is AlbumNoWifi -> "WIFI_REQUIRED" to true
+        e is AlbumOffLink -> "PC_OFF_WIFI" to true
+        e is AlbumRouteChanged || AlbumDiagnostics.bindingDenied(e) -> "WIFI_ROUTE_DENIED" to true
         e is SecurityException -> "MEDIA_PERMISSION" to false
         e is IOException -> "WINDOWS_UNAVAILABLE" to true
         else -> "LOCAL_ERROR" to false
@@ -559,7 +701,9 @@ internal fun ingestError(code: String) = when (code) {
     "AUTH_FAILED" -> "电脑没有接受当前配对，请检查 Windows 端授权"
     "PIN_ERROR" -> "Windows 证书没有通过核对，未发送照片"
     "PAIR_CHANGED" -> "当前配对不是本批次的目标电脑"
-    "WIFI_REQUIRED" -> "请接入与电脑相同的 Wi-Fi，并检查 VPN 的局域网权限"
+    "WIFI_REQUIRED" -> "未检测到可用的物理 Wi-Fi，请连上与电脑相同的 Wi-Fi"
+    "PC_OFF_WIFI" -> "电脑地址不在当前 Wi-Fi 局域网，可回电脑相册重新连接"
+    "WIFI_ROUTE_DENIED" -> "系统拒绝局域网直连，请检查当前 Wi-Fi 或 VPN 的局域网权限"
     "MEDIA_PERMISSION" -> "照片或视频授权失效"
     "ORIGINAL_PERMISSION" -> "需要允许读取照片原始元数据，才能原样复制"
     "PHONE_NO_SPACE" -> "手机存储空间不足，无法保存进度"
@@ -568,6 +712,7 @@ internal fun ingestError(code: String) = when (code) {
     "SCHEDULE_FAILED" -> "安卓拒绝启动备份服务和后台任务，请在本页继续"
     "SERVICE_NOT_STARTED" -> "安卓未能启动前台备份服务，请在本页继续"
     "SERVICE_TIME_LIMIT" -> "安卓后台传输已达系统时限，回本页继续"
+    "TEMP_BACKUP_LIMIT" -> "临时传输已到 10 分钟，已保存断点；长时备份未接管时可继续"
     "INDEX_FAILED" -> "电脑盘点失败，正在重试"
     "SCAN_FAILED" -> "安卓未返回相册清单"
     "PROTOCOL_MISMATCH" -> "手机与电脑的同步协议不一致"

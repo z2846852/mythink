@@ -29,6 +29,7 @@ class AlbumIngestActivity : Activity() {
     private val store by lazy { IngestStore.open(this) }
     private val media by lazy { IngestMediaSource(this) }
     private var visible = false
+    private var foreground = false
     private var busy = false
     private var loaded = false
     private var fullBatch: IngestBatch? = null
@@ -122,8 +123,13 @@ class AlbumIngestActivity : Activity() {
     }
 
     override fun onStart() { super.onStart(); visible = true; refreshInventory(); load() }
-    override fun onPostResume() { super.onPostResume(); preview.start(); continueAfterPermission() }
-    override fun onPause() { preview.stop(); super.onPause() }
+    override fun onPostResume() {
+        super.onPostResume()
+        foreground = true
+        preview.start()
+        continueAfterPermission()
+    }
+    override fun onPause() { foreground = false; preview.stop(); super.onPause() }
     override fun onStop() { visible = false; main.removeCallbacks(refresh); super.onStop() }
     override fun onDestroy() { preview.close(); worker.shutdown(); inventoryWorker.shutdownNow(); super.onDestroy() }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
@@ -219,8 +225,15 @@ class AlbumIngestActivity : Activity() {
             b?.live == true && !running -> live?.takeIf { it.state == "blocked" }?.let { ingestState(it.state, it.reason) }
                 ?: "后台任务未运行，点继续可从断点恢复"
             b == null -> "尚未开始"
-            running && !executing -> "已请求启动后台任务，尚未开始上传…"
-            else -> if (running) live?.let { ingestState(it.state, it.reason) } ?: ingestState(b.state, b.reason)
+            running && !executing -> IngestRuntime.queueMessage(this, b.id, foreground)
+            else -> if (running) {
+                val detail = live?.let { ingestState(it.state, it.reason) } ?: ingestState(b.state, b.reason)
+                when (IngestRuntime.lane(b.id)) {
+                    AlbumRunnerLane.UIDT -> detail + " · Android 长时备份"
+                    AlbumRunnerLane.TEMPORARY -> detail + " · 临时传输，最多 10 分钟"
+                    else -> detail
+                }
+            }
                 else ingestState(b.state, b.reason)
         }
         primary.text = when {
@@ -429,7 +442,7 @@ class AlbumIngestActivity : Activity() {
                         val info = snapshot?.let(IngestNotice::batch) ?: IngestNotice()
                         IngestRuntime.notice(applicationContext, id, info)
                         // The command is durable before start; if Android rejects the request, retain the exact checkpoint.
-                        if (!IngestRuntime.start(applicationContext, id)) {
+                        if (!foreground || !IngestRuntime.start(this, id, trialScope)) {
                             IngestRuntime.notice(applicationContext, id, info.copy(state = "blocked", reason = "SCHEDULE_FAILED"))
                             Thread { runCatching { store.state(id, "blocked", "SCHEDULE_FAILED") } }.start()
                         }
