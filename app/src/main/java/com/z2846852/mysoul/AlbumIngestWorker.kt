@@ -26,13 +26,14 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 
 private const val JOB_ID = 0x5750
-private const val CHANNEL = "phone_album_ingest_v1"
+internal const val INGEST_NOTICE_CHANNEL = "phone_album_ingest_v1"
 private const val BATCH = "batch"
 private const val RETRY_BUDGET = 30L * 60_000
 
 internal object IngestRuntime {
     private val active = AtomicReference<IngestRunner?>()
     private val serial = ReentrantLock()
+    private var lastNotice: Pair<String, IngestNotice>? = null
     fun pair(context: Context) = AlbumPair.decode(context.getSharedPreferences("computer_album_v1", Context.MODE_PRIVATE)
         .getString("pair", null))
     fun scheduled(c: Context): Boolean = active.get()?.stopped == false ||
@@ -55,6 +56,7 @@ internal object IngestRuntime {
         active.get()?.stop()
         if (Build.VERSION.SDK_INT >= 34) c.getSystemService(JobScheduler::class.java).cancel(JOB_ID)
         else c.stopService(Intent(c, AlbumIngestService::class.java))
+        clearNotice(c)
     }
     fun run(runner: IngestRunner) {
         val thread = Thread.currentThread()
@@ -68,19 +70,53 @@ internal object IngestRuntime {
         } catch (_: InterruptedException) { thread.interrupt() }
         finally { runner.thread = null }
     }
-    fun notification(c: Context, text: String): Notification {
+    fun noticeVisible(c: Context): Boolean {
+        val manager = c.getSystemService(NotificationManager::class.java)
+        return manager.areNotificationsEnabled() &&
+            manager.getNotificationChannel(INGEST_NOTICE_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+    fun channelCreated(c: Context) = c.getSystemService(NotificationManager::class.java)
+        .getNotificationChannel(INGEST_NOTICE_CHANNEL) != null
+
+    @Synchronized fun initialNotice(c: Context, id: String): Notification =
+        notification(c, lastNotice?.takeIf { it.first == id }?.second ?: IngestNotice())
+
+    private fun notification(c: Context, info: IngestNotice): Notification {
         c.getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "手机相册备份到电脑", NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel(INGEST_NOTICE_CHANNEL, "手机相册备份到电脑", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(c, 0, Intent(c, AlbumIngestActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(c, CHANNEL).setContentTitle("手机相册 → Windows").setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_upload).setOnlyAlertOnce(true).setOngoing(true)
-            .setContentIntent(open).setVisibility(Notification.VISIBILITY_PRIVATE).build()
+        val text = info.content()
+        val builder = Notification.Builder(c, INGEST_NOTICE_CHANNEL).setContentTitle(text.title)
+            .setContentText(text.collapsed).setStyle(Notification.BigTextStyle().bigText(text.expanded))
+            .setCategory(Notification.CATEGORY_PROGRESS).setShowWhen(false)
+            .setSmallIcon(android.R.drawable.stat_sys_upload).setOnlyAlertOnce(true).setOngoing(info.ongoing)
+            .setContentIntent(open).setVisibility(Notification.VISIBILITY_PRIVATE)
+        if (info.ongoing) {
+            if (!info.scanned) builder.setProgress(0, 0, true)
+            else {
+                val shown = if (info.photos.found > 0) info.photos else info.videos
+                if (shown.found > 0) builder.setProgress(shown.found, shown.synced, false)
+            }
+        }
+        return builder.build()
     }
-    fun notice(c: Context, text: String) {
-        c.getSystemService(NotificationManager::class.java).notify(JOB_ID, notification(c, text))
+    @Synchronized fun notice(c: Context, id: String, info: IngestNotice, stillRunning: () -> Boolean = { true }) {
+        if (!stillRunning()) return
+        lastNotice = id to info
+        val n = notification(c, info)
+        if (noticeVisible(c)) runCatching { c.getSystemService(NotificationManager::class.java).notify(JOB_ID, n) }
     }
+    @Synchronized fun interrupted(c: Context, id: String, reason: String) {
+        val previous = lastNotice?.takeIf { it.first == id }?.second ?: IngestNotice()
+        if (previous.ongoing) notice(c, id, previous.copy(state = "waiting", reason = reason))
+    }
+    @Synchronized private fun clearNotice(c: Context) {
+        lastNotice = null
+        c.getSystemService(NotificationManager::class.java).cancel(JOB_ID)
+    }
+
 }
 
 @android.annotation.TargetApi(34)
@@ -89,7 +125,7 @@ internal class AlbumIngestJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         val id = params.extras.getString(BATCH) ?: return false
         job?.stop()
-        setNotification(params, JOB_ID, IngestRuntime.notification(this, "正在准备备份…"), JOB_END_NOTIFICATION_POLICY_REMOVE)
+        setNotification(params, JOB_ID, IngestRuntime.initialNotice(this, id), JOB_END_NOTIFICATION_POLICY_DETACH)
         val runner = IngestRunner(applicationContext, id)
         job = runner
         Thread({
@@ -101,9 +137,13 @@ internal class AlbumIngestJob : JobService() {
         return true
     }
     override fun onStopJob(params: JobParameters): Boolean {
-        job?.stop(); job = null
-        return params.stopReason != JobParameters.STOP_REASON_USER &&
+        val previous = job
+        previous?.stop(); job = null
+        val retry = params.stopReason != JobParameters.STOP_REASON_USER &&
             params.stopReason != JobParameters.STOP_REASON_CANCELLED_BY_APP
+        if (retry && previous != null) IngestRuntime.interrupted(this, previous.id,
+            if (params.stopReason == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY) "WIFI_REQUIRED" else "SYSTEM_WAIT")
+        return retry
     }
     override fun onDestroy() { job?.stop(); job = null; super.onDestroy() }
 }
@@ -114,7 +154,7 @@ internal class AlbumIngestService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val id = intent?.getStringExtra(BATCH)
         if (id == null) { stopSelf(startId); return START_NOT_STICKY }
-        startForeground(JOB_ID, IngestRuntime.notification(this, "正在准备备份…"))
+        startForeground(JOB_ID, IngestRuntime.initialNotice(this, id))
         if (job?.id == id && job?.stopped == false) return START_NOT_STICKY
         job?.stop()
         val runner = IngestRunner(applicationContext, id)
@@ -135,7 +175,7 @@ internal class AlbumIngestService : Service() {
         return START_NOT_STICKY
     }
     override fun onDestroy() {
-        job?.stop(); job = null; stopForeground(STOP_FOREGROUND_REMOVE); super.onDestroy()
+        job?.stop(); job = null; stopForeground(STOP_FOREGROUND_DETACH); super.onDestroy()
     }
 }
 
@@ -156,15 +196,22 @@ internal class IngestRunner(private val c: Context, val id: String) {
     private fun status(state: String, code: String = "") {
         check(); store.state(id, state, code); notice(true)
     }
-    private fun notice(force: Boolean = false) {
-        if (stopped) return
+    private fun shouldNotify(force: Boolean = false): Boolean {
+        if (stopped) return false
         val now = SystemClock.elapsedRealtime()
-        if (!force && now - lastNotice < 2000) return
+        if (!force && now - lastNotice < 1000L) return false
         lastNotice = now
-        val s = store.snapshot()?.takeIf { it.id == id } ?: return
-        val text = if (s.state == "running") "已确认 " + (s.sent + s.duplicate) + "/" + s.total + "，失败 " + s.failed
-            else ingestState(s.state, s.reason)
-        runCatching { IngestRuntime.notice(c, text) }
+        return true
+    }
+    private fun notice(force: Boolean = false) {
+        if (!shouldNotify(force)) return
+        val snapshot = store.snapshot()?.takeIf { it.id == id } ?: return
+        IngestRuntime.notice(c, id, IngestNotice.batch(snapshot)) { !stopped }
+    }
+    private fun scanNotice(photos: Int, videos: Int, force: Boolean = false) {
+        if (!shouldNotify(force)) return
+        IngestRuntime.notice(c, id, IngestNotice(photos = IngestNoticeCounts(photos),
+            videos = IngestNoticeCounts(videos), state = "scanning")) { !stopped }
     }
     fun run() {
         var delay = 2000L; var waitSince: Long? = null
@@ -172,10 +219,22 @@ internal class IngestRunner(private val c: Context, val id: String) {
         while (!stopped) {
             try {
                 val b = store.snapshot()?.takeIf { it.id == id && it.live } ?: return
+                // Restore confirmed counts immediately on OS restart, before connecting to Windows.
+                if (b.scanned) IngestRuntime.notice(c, id, IngestNotice.batch(b)) { !stopped }
                 val pair = pair(b)
                 if (!b.scanned) {
                     status("scanning")
-                    store.scan(id) { insert -> media.scan(::check, insert) }
+                    var images = 0
+                    var videos = 0
+                    store.scan(id) { insert ->
+                        media.scan(::check) { row ->
+                            insert(row)
+                            if (row.image) images++ else videos++
+                            scanNotice(images, videos)
+                        }
+                    }
+                    // Only after the durable snapshot commits can a known denominator be shown.
+                    notice(true)
                 }
                 check()
                 val prefs = c.getSharedPreferences("computer_album_v1", Context.MODE_PRIVATE)
@@ -233,7 +292,9 @@ internal class IngestRunner(private val c: Context, val id: String) {
                 if (!retry || now - start >= RETRY_BUDGET) {
                     runCatching { status("blocked", why) }.onFailure {
                         // If the database disk itself is full, there is no place to persist this error.
-                        if (!stopped) runCatching { IngestRuntime.notice(c, ingestError(why)) }
+                        if (!stopped) runCatching {
+                            IngestRuntime.notice(c, id, IngestNotice(state = "blocked", reason = why)) { !stopped }
+                        }
                     }
                     return
                 }
@@ -324,6 +385,7 @@ internal fun ingestError(code: String) = when (code) {
     "ORIGINAL_PERMISSION" -> "需要允许读取照片原始元数据，才能原样复制"
     "PHONE_NO_SPACE" -> "手机存储空间不足，无法保存进度"
     "NO_SPACE" -> "Windows 剩余空间不足"
+    "SYSTEM_WAIT" -> "安卓暂缓了后台任务，会在条件允许时继续"
     "SCHEDULE_FAILED" -> "安卓未启动备份，请在本页再点继续"
     "SCAN_FAILED" -> "安卓未返回相册清单"
     "PROTOCOL_MISMATCH" -> "手机与电脑的同步协议不一致"
