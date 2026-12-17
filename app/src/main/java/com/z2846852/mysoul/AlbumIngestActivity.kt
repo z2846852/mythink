@@ -3,6 +3,9 @@ package com.z2846852.mysoul
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -18,7 +21,7 @@ import android.widget.Toast
 import java.util.concurrent.Executors
 
 class AlbumIngestActivity : Activity() {
-    private companion object { const val ACCESS = 4870; const val ORIGINAL = 4871 }
+    private companion object { const val ACCESS = 4870; const val ORIGINAL = 4871; const val NOTICES = 4872 }
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { IngestStore.open(this) }
@@ -34,6 +37,7 @@ class AlbumIngestActivity : Activity() {
     private lateinit var primary: Button
     private lateinit var permission: Button
     private lateinit var originals: Button
+    private lateinit var notifications: Button
     private lateinit var failures: Button
     private lateinit var retry: Button
     private lateinit var replace: Button
@@ -62,6 +66,7 @@ class AlbumIngestActivity : Activity() {
         scope = label("")
         permission = button("授权或更改照片和视频范围") { requestMedia() }
         originals = button("允许原样读取照片") { requestOriginal() }
+        notifications = button("开启通知栏备份进度") { allowNotifications() }
         state = label("").apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         counts = label("")
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { layout.addView(this) }
@@ -86,6 +91,7 @@ class AlbumIngestActivity : Activity() {
         val running = b?.live == true && IngestRuntime.scheduled(this)
         val grant = media.scope()
         val paired = IngestRuntime.pair(this)
+        notifications.visibility = if (IngestRuntime.noticeVisible(this)) View.GONE else View.VISIBLE
         scope.text = "当前范围：" + grant.label
         permission.visibility = if (grant.code == 3) View.GONE else View.VISIBLE
         originals.visibility = if (!media.originals() && (grant.images || grant.selected)) View.VISIBLE else View.GONE
@@ -158,6 +164,23 @@ class AlbumIngestActivity : Activity() {
             .setPositiveButton("继续") { _, _ -> requestPermissions(arrayOf(Manifest.permission.ACCESS_MEDIA_LOCATION), ORIGINAL) }
             .show()
     }
+    private fun allowNotifications() {
+        val tips = getSharedPreferences("album_notice_ui", MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            (!tips.getBoolean("asked", false) || shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))) {
+            tips.edit().putBoolean("asked", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTICES)
+            return
+        }
+        val channel = IngestRuntime.channelCreated(this)
+        val intent = Intent(if (channel) Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS else Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        if (channel) intent.putExtra(Settings.EXTRA_CHANNEL_ID, INGEST_NOTICE_CHANNEL)
+        runCatching { startActivity(intent) }.onFailure {
+            Toast.makeText(this, "可在系统设置中允许 My Think 的相册备份通知。", Toast.LENGTH_LONG).show()
+        }
+    }
     private fun primary() {
         val b = batch
         if (b?.live == true && IngestRuntime.scheduled(this)) dispatch("pause")
@@ -192,11 +215,20 @@ class AlbumIngestActivity : Activity() {
                     else -> checkNotNull(existing).id.also { store.state(it, "queued") }
                 }
             }
+            val snapshot = saved.getOrNull()?.let { id -> runCatching { store.snapshot()?.takeIf { it.id == id } }.getOrNull() }
             main.post {
                 busy = false
                 saved.onSuccess { id ->
-                    if (action != "pause" && visible && !isDestroyed && !IngestRuntime.start(this, id)) {
-                        worker.execute { runCatching { store.state(id, "blocked", "SCHEDULE_FAILED") } }
+                    if (action == "pause") {
+                        val info = snapshot?.let(IngestNotice::batch) ?: IngestNotice(state = "paused")
+                        IngestRuntime.notice(applicationContext, id, info)
+                    } else if (visible && !isDestroyed) {
+                        val info = snapshot?.let(IngestNotice::batch) ?: IngestNotice()
+                        IngestRuntime.notice(applicationContext, id, info)
+                        if (!IngestRuntime.start(this, id)) {
+                            IngestRuntime.notice(applicationContext, id, info.copy(state = "blocked", reason = "SCHEDULE_FAILED"))
+                            worker.execute { runCatching { store.state(id, "blocked", "SCHEDULE_FAILED") } }
+                        }
                     }
                 }.onFailure { if (visible) Toast.makeText(this, "未保存操作，请检查手机存储空间。", Toast.LENGTH_LONG).show() }
                 load()

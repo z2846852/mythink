@@ -17,7 +17,8 @@ import java.util.UUID
 
 internal data class IngestBatch(val id: String, val peer: String, val scope: String, val scanned: Boolean,
     val state: String, val reason: String, val report: String, val total: Int, val sent: Int,
-    val duplicate: Int, val failed: Int, val offset: Long, val size: Long) {
+    val duplicate: Int, val failed: Int, val offset: Long, val size: Long,
+    val photos: IngestNoticeCounts, val videos: IngestNoticeCounts) {
     val live get() = state in listOf("queued", "scanning", "running", "waiting")
 }
 
@@ -61,11 +62,18 @@ internal class IngestStore private constructor(context: Context) :
         b.reason,b.report,count(i.id),count(CASE WHEN i.state='uploaded' THEN 1 END),
         count(CASE WHEN i.state='duplicate' THEN 1 END),count(CASE WHEN i.state='failed' THEN 1 END),
         coalesce(sum(CASE WHEN i.state='pending' THEN i.offset ELSE 0 END),0),
-        coalesce(sum(CASE WHEN i.state='pending' THEN i.bytes ELSE 0 END),0)
+        coalesce(sum(CASE WHEN i.state='pending' THEN i.bytes ELSE 0 END),0),
+        count(CASE WHEN i.image=1 THEN 1 END),
+        count(CASE WHEN i.image=1 AND i.state='uploaded' THEN 1 END),
+        count(CASE WHEN i.image=1 AND i.state='duplicate' THEN 1 END),
+        count(CASE WHEN i.image=1 AND i.state='failed' THEN 1 END)
         FROM batch b LEFT JOIN item i ON i.batch=b.id GROUP BY b.id LIMIT 1""", null).use { c ->
         if (!c.moveToFirst()) null else IngestBatch(c.getString(0), c.getString(1), c.getString(2), c.getInt(3) != 0,
             c.getString(4), c.getString(5), c.getString(6), c.getInt(7), c.getInt(8), c.getInt(9), c.getInt(10),
-            c.getLong(11), c.getLong(12))
+            c.getLong(11), c.getLong(12),
+            IngestNoticeCounts(c.getInt(13), c.getInt(14), c.getInt(15), c.getInt(16)),
+            IngestNoticeCounts(c.getInt(7) - c.getInt(13), c.getInt(8) - c.getInt(14),
+                c.getInt(9) - c.getInt(15), c.getInt(10) - c.getInt(16)))
     }
     fun scan(id: String, collect: ((IngestMedia) -> Unit) -> String) {
         writableDatabase.transaction {
