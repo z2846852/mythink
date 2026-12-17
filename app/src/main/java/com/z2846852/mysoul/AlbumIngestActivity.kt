@@ -1,0 +1,219 @@
+package com.z2846852.mysoul
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.WindowInsets
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.util.concurrent.Executors
+
+class AlbumIngestActivity : Activity() {
+    private companion object { const val ACCESS = 4870; const val ORIGINAL = 4871 }
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private val store by lazy { IngestStore.open(this) }
+    private val media by lazy { IngestMediaSource(this) }
+    private var visible = false
+    private var busy = false
+    private var loaded = false
+    private var batch: IngestBatch? = null
+    private lateinit var state: TextView
+    private lateinit var counts: TextView
+    private lateinit var scope: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var primary: Button
+    private lateinit var permission: Button
+    private lateinit var originals: Button
+    private lateinit var failures: Button
+    private lateinit var retry: Button
+    private lateinit var replace: Button
+    private val refresh = Runnable { load() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(SoulColors.bg) }
+        val pad = (resources.displayMetrics.density * 16).toInt()
+        layout.setPadding(pad, pad, pad, pad)
+        if (Build.VERSION.SDK_INT >= 30) layout.setOnApplyWindowInsetsListener { v, insets ->
+            val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            v.setPadding(b.left + pad, b.top + pad, b.right + pad, b.bottom + pad)
+            insets
+        }
+        fun label(value: String, size: Float = 15f) = TextView(this).apply {
+            text = value; textSize = size; setTextColor(SoulColors.text)
+            setPadding(0, pad / 3, 0, pad / 3); layout.addView(this)
+        }
+        fun button(value: String, run: () -> Unit) = Button(this).apply {
+            text = value; setAllCaps(false); setOnClickListener { run() }; layout.addView(this)
+        }
+        button("‹ 返回电脑相册") { finish() }
+        label("手机相册备份", 23f)
+        label("只在同一局域网复制到已配对的 Windows，不删除手机原件、不搬动电脑已有文件。隐私相册、未授权与纯云端内容不在范围内。")
+        scope = label("")
+        permission = button("授权或更改照片和视频范围") { requestMedia() }
+        originals = button("允许原样读取照片") { requestOriginal() }
+        state = label("").apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        counts = label("")
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { layout.addView(this) }
+        primary = button("开始备份") { primary() }
+        retry = button("重试可恢复的失败文件") { dispatch("retry") }
+        failures = button("查看未同步文件") { showFailures() }
+        replace = button("放弃本机断点，重新盘点") { confirmNew() }
+        setContentView(ScrollView(this).apply { isFillViewport = true; addView(layout) })
+        layout.requestApplyInsets()
+        render()
+    }
+    override fun onStart() { super.onStart(); visible = true; load() }
+    override fun onStop() { visible = false; main.removeCallbacks(refresh); super.onStop() }
+    override fun onDestroy() { worker.shutdown(); super.onDestroy() }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        render()
+    }
+
+    private fun render() {
+        val b = batch
+        val running = b?.live == true && IngestRuntime.scheduled(this)
+        val grant = media.scope()
+        val paired = IngestRuntime.pair(this)
+        scope.text = "当前范围：" + grant.label
+        permission.visibility = if (grant.code == 3) View.GONE else View.VISIBLE
+        originals.visibility = if (!media.originals() && (grant.images || grant.selected)) View.VISIBLE else View.GONE
+        state.text = when {
+            busy -> "正在保存操作…"
+            !loaded -> "正在读取备份进度…"
+            paired == null -> "请先在电脑相册页面完成配对"
+            b?.live == true && !running -> "后台任务未运行，点继续可从断点恢复"
+            b == null -> "尚未开始"
+            else -> ingestState(b.state, b.reason)
+        }
+        primary.text = when {
+            running -> "暂停备份"
+            b == null || b.state == "finished" -> "开始新一轮备份"
+            else -> "继续备份"
+        }
+        val peerChanged = b != null && paired != null && b.peer != paired.id
+        if (peerChanged && !busy) state.text = "此批次属于另一台电脑，不会继续向当前电脑传送"
+        primary.isEnabled = loaded && !busy && (running || (paired != null && (!peerChanged || b?.state == "finished")))
+        retry.visibility = if (b?.state == "finished" && b.failed > 0 && !peerChanged) View.VISIBLE else View.GONE
+        retry.isEnabled = !busy
+        failures.visibility = if (b != null && b.failed > 0) View.VISIBLE else View.GONE
+        failures.isEnabled = !busy
+        replace.visibility = if (b != null && !running && b.state != "finished" && paired != null) View.VISIBLE else View.GONE
+        replace.isEnabled = !busy
+        progress.visibility = if (b?.scanned == true || running) View.VISIBLE else View.GONE
+        progress.isIndeterminate = b?.scanned != true
+        if (b?.scanned == true) {
+            progress.max = b.total.coerceAtLeast(1); progress.progress = b.sent + b.duplicate + b.failed
+        }
+        counts.text = if (b?.scanned != true) "" else buildString {
+            append("本批范围：").append(IngestMediaSource.Scope.label(b.scope))
+            append("\n共 ").append(b.total).append(" 项 · 新备份 ").append(b.sent).append(" · 已有相同内容 ")
+                .append(b.duplicate).append(" · 失败 ").append(b.failed)
+            if (b.size > 0 && b.state != "finished") {
+                val mb = 1024.0 * 1024
+                append("\n当前文件：").append("%.1f / %.1f MiB".format(b.offset / mb, b.size / mb))
+            }
+            if (b.state == "finished" && b.report.isNotEmpty()) append("\n电脑盘点文件：").append(b.report)
+        }
+    }
+    private fun load() {
+        if (!visible || busy) return
+        worker.execute {
+            val next = runCatching { store.snapshot() }
+            main.post {
+                if (!visible || isDestroyed) return@post
+                next.onSuccess { loaded = true; batch = it; render() }.onFailure {
+                    loaded = false; render(); state.text = "无法读取手机的本地备份进度"
+                }
+                main.removeCallbacks(refresh)
+                main.postDelayed(refresh, 1500)
+            }
+        }
+    }
+    private fun requestMedia() {
+        val list = when {
+            Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        requestPermissions(list, ACCESS)
+    }
+    private fun requestOriginal() {
+        if (Build.VERSION.SDK_INT < 29 || media.originals()) return
+        AlertDialog.Builder(this).setTitle("原样备份照片")
+            .setMessage("安卓把读取照片原始字节和位置元数据放在同一权限里。允许后才能与电脑文件做精确去重；不会提取或上传位置信息到云端。")
+            .setNegativeButton("稍后", null)
+            .setPositiveButton("继续") { _, _ -> requestPermissions(arrayOf(Manifest.permission.ACCESS_MEDIA_LOCATION), ORIGINAL) }
+            .show()
+    }
+    private fun primary() {
+        val b = batch
+        if (b?.live == true && IngestRuntime.scheduled(this)) dispatch("pause")
+        else if (b == null || b.state == "finished") dispatch("new")
+        else dispatch("resume")
+    }
+    private fun confirmNew() {
+        AlertDialog.Builder(this).setTitle("重新盘点？")
+            .setMessage("只放弃手机上这批的继续位置。电脑已确认的文件和手机原件都会保留。")
+            .setNegativeButton("取消", null).setPositiveButton("重新盘点") { _, _ -> dispatch("new") }.show()
+    }
+    private fun dispatch(action: String) {
+        if (busy || !loaded) return
+        val existing = batch
+        val pair = IngestRuntime.pair(this) ?: return
+        val grant = media.scope()
+        if (action != "pause") {
+            if (!grant.available) { requestMedia(); return }
+            if ((grant.images || grant.selected) && !media.originals()) { requestOriginal(); return }
+        }
+        busy = true; render()
+        if (action == "pause") IngestRuntime.stop(this)
+        worker.execute {
+            val saved = runCatching {
+                when (action) {
+                    "new" -> {
+                        check(!IngestRuntime.scheduled(this))
+                        store.new(pair.id, grant.code.toString(), existing?.id)
+                    }
+                    "pause" -> checkNotNull(existing).id.also { store.state(it, "paused") }
+                    "retry" -> checkNotNull(existing).id.also { store.retry(it) }
+                    else -> checkNotNull(existing).id.also { store.state(it, "queued") }
+                }
+            }
+            main.post {
+                busy = false
+                saved.onSuccess { id ->
+                    if (action != "pause" && visible && !isDestroyed && !IngestRuntime.start(this, id)) {
+                        worker.execute { runCatching { store.state(id, "blocked", "SCHEDULE_FAILED") } }
+                    }
+                }.onFailure { if (visible) Toast.makeText(this, "未保存操作，请检查手机存储空间。", Toast.LENGTH_LONG).show() }
+                load()
+            }
+        }
+    }
+    private fun showFailures() {
+        val b = batch ?: return
+        worker.execute {
+            val rows = runCatching { store.failures(b.id).take(50) }.getOrDefault(emptyList())
+            main.post {
+                if (!visible || isDestroyed) return@post
+                val text = rows.joinToString("\n\n") { it.source + "\n" + ingestError(it.reason) } +
+                    if (b.failed > rows.size) "\n\n仅显示前 50 条。完成后可在 Windows 查看盘点 TXT。" else ""
+                AlertDialog.Builder(this).setTitle("未同步文件 · " + b.failed).setMessage(text)
+                    .setPositiveButton("关闭", null).show()
+            }
+        }
+    }
+}

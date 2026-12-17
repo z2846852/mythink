@@ -1,0 +1,192 @@
+package com.z2846852.mysoul
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.io.InputStream
+import java.util.UUID
+
+internal data class IngestBatch(val id: String, val peer: String, val scope: String, val scanned: Boolean,
+    val state: String, val reason: String, val report: String, val total: Int, val sent: Int,
+    val duplicate: Int, val failed: Int, val offset: Long, val size: Long) {
+    val live get() = state in listOf("queued", "scanning", "running", "waiting")
+}
+
+internal class IngestStore private constructor(context: Context) :
+    SQLiteOpenHelper(context, "phone_album_ingest_v1.db", null, 1) {
+    companion object {
+        @Volatile private var instance: IngestStore? = null
+        fun open(context: Context) = instance ?: synchronized(this) {
+            instance ?: IngestStore(context.applicationContext).also {
+                it.setWriteAheadLoggingEnabled(true); instance = it
+            }
+        }
+    }
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE batch (id TEXT PRIMARY KEY, peer TEXT NOT NULL, scope TEXT NOT NULL,
+            scanned INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+            report TEXT NOT NULL DEFAULT '')""")
+        db.execSQL("""CREATE TABLE item (id TEXT PRIMARY KEY, batch TEXT NOT NULL, uri TEXT NOT NULL,
+            name TEXT NOT NULL, source TEXT NOT NULL, image INTEGER NOT NULL, modified INTEGER NOT NULL,
+            state TEXT NOT NULL, reason TEXT NOT NULL, offset INTEGER NOT NULL DEFAULT 0,
+            bytes INTEGER, sha TEXT, md5 TEXT)""")
+        db.execSQL("CREATE INDEX item_queue ON item(batch,state)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+    fun new(peer: String, scope: String, expectedBatch: String?): String {
+        val id = UUID.randomUUID().toString().replace("-", "")
+        writableDatabase.transaction {
+            val present = rawQuery("SELECT id FROM batch LIMIT 1", null).use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+            check(present == expectedBatch)
+            delete("item", null, null); delete("batch", null, null)
+            insertOrThrow("batch", null, values {
+                put("id", id); put("peer", peer); put("scope", scope); put("state", "queued")
+            })
+        }
+        return id
+    }
+    fun snapshot(): IngestBatch? = readableDatabase.rawQuery("""SELECT b.id,b.peer,b.scope,b.scanned,b.state,
+        b.reason,b.report,count(i.id),count(CASE WHEN i.state='uploaded' THEN 1 END),
+        count(CASE WHEN i.state='duplicate' THEN 1 END),count(CASE WHEN i.state='failed' THEN 1 END),
+        coalesce(sum(CASE WHEN i.state='pending' THEN i.offset ELSE 0 END),0),
+        coalesce(sum(CASE WHEN i.state='pending' THEN i.bytes ELSE 0 END),0)
+        FROM batch b LEFT JOIN item i ON i.batch=b.id GROUP BY b.id LIMIT 1""", null).use { c ->
+        if (!c.moveToFirst()) null else IngestBatch(c.getString(0), c.getString(1), c.getString(2), c.getInt(3) != 0,
+            c.getString(4), c.getString(5), c.getString(6), c.getInt(7), c.getInt(8), c.getInt(9), c.getInt(10),
+            c.getLong(11), c.getLong(12))
+    }
+    fun scan(id: String, collect: ((IngestMedia) -> Unit) -> String) {
+        writableDatabase.transaction {
+            // On interruption the whole original snapshot rolls back, not just its last page.
+            val scope = compileStatement("""INSERT OR IGNORE INTO item(id,batch,uri,name,source,image,modified,state,reason)
+                VALUES(?,?,?,?,?,?,?,?,?)""").use { s ->
+                collect { row ->
+                    s.bindString(1, row.id); s.bindString(2, id); s.bindString(3, row.uri)
+                    s.bindString(4, row.name); s.bindString(5, row.source)
+                    s.bindLong(6, if (row.image) 1 else 0); s.bindLong(7, row.modified)
+                    s.bindString(8, if (row.name.isEmpty()) "failed" else "pending")
+                    s.bindString(9, if (row.name.isEmpty()) "UNSUPPORTED_FORMAT" else "")
+                    s.executeInsert()
+                }
+            }
+            check(update("batch", values { put("scanned", 1); put("scope", scope) }, "id=?", arrayOf(id)) == 1)
+        }
+    }
+    fun state(id: String, state: String, reason: String = "", report: String? = null) {
+        val match = if (state in listOf("paused", "queued")) "id=?" else "id=? AND state!='paused'"
+        writableDatabase.update("batch", values {
+            put("state", state); put("reason", reason); if (report != null) put("report", report)
+        }, match, arrayOf(id))
+    }
+    fun retry(id: String) = writableDatabase.transaction {
+        update("item", values { put("state", "pending"); put("reason", "") },
+            "batch=? AND state='failed' AND reason IN ('READ_FAILED','SOURCE_GONE','MEDIA_PERMISSION')", arrayOf(id))
+        update("batch", values { put("state", "queued"); put("reason", "") }, "id=?", arrayOf(id))
+    }
+    fun next(batch: String): IngestMedia? = readableDatabase.rawQuery("""SELECT id,uri,name,source,image,
+        modified,bytes,sha,md5 FROM item WHERE batch=? AND state='pending' ORDER BY rowid LIMIT 1""", arrayOf(batch)).use { c ->
+        if (!c.moveToFirst()) null else IngestMedia(c.getString(0), c.getString(1), c.getString(2),
+            c.getString(3), c.getInt(4) != 0, c.getLong(5),
+            if (c.isNull(6)) null else IngestHash(c.getLong(6), c.getString(7), c.getString(8)))
+    }
+    fun digest(batch: String, id: String, h: IngestHash) = item(batch, id, values {
+        put("bytes", h.count); put("sha", h.sha); put("md5", h.md5)
+    })
+    fun progress(batch: String, id: String, offset: Long) = item(batch, id, values { put("offset", offset) })
+    fun settled(batch: String, id: String, state: String, error: String = "") =
+        item(batch, id, values { put("state", state); put("reason", error) })
+    fun failures(batch: String): List<IngestFailure> = readableDatabase.rawQuery(
+        "SELECT id,source,reason FROM item WHERE batch=? AND state='failed' ORDER BY rowid LIMIT 5000",
+        arrayOf(batch)).use { c ->
+        buildList { while (c.moveToNext()) add(IngestFailure(c.getString(0), c.getString(1), c.getString(2))) }
+    }
+    private fun item(batch: String, id: String, v: ContentValues) =
+        writableDatabase.update("item", v, "batch=? AND id=?", arrayOf(batch,id))
+    private inline fun SQLiteDatabase.transaction(run: SQLiteDatabase.() -> Unit) {
+        beginTransactionNonExclusive()
+        try { run(); setTransactionSuccessful() } finally { endTransaction() }
+    }
+    private inline fun values(run: ContentValues.() -> Unit) = ContentValues().apply(run)
+}
+
+internal class IngestMediaSource(private val context: Context) {
+    data class Scope(val images: Boolean, val videos: Boolean, val selected: Boolean) {
+        val available get() = images || videos || selected
+        val code get() = (if (images) 1 else 0) + (if (videos) 2 else 0) +
+            (if (selected && !(images && videos)) 4 else 0)
+        val label get() = label(code.toString())
+        companion object {
+            fun label(code: String) = when (code) {
+                "3" -> "全部已授权照片和视频"; "1" -> "仅照片"; "2" -> "仅视频"
+                "4" -> "仅已选照片和视频"; "5" -> "全部照片、仅已选视频"; "6" -> "全部视频、仅已选照片"
+                else -> "未授权照片或视频"
+            }
+        }
+    }
+    private fun allowed(name: String) = context.checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
+    fun originals() = Build.VERSION.SDK_INT < 29 || allowed(Manifest.permission.ACCESS_MEDIA_LOCATION)
+    fun scope() = if (Build.VERSION.SDK_INT >= 33) Scope(allowed(Manifest.permission.READ_MEDIA_IMAGES),
+        allowed(Manifest.permission.READ_MEDIA_VIDEO),
+        Build.VERSION.SDK_INT >= 34 && allowed(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED))
+    else allowed(Manifest.permission.READ_EXTERNAL_STORAGE).let { Scope(it, it, false) }
+
+    fun scan(check: () -> Unit, emit: (IngestMedia) -> Unit): String {
+        val current = scope()
+        if (!current.available) throw IngestSource("MEDIA_PERMISSION")
+        val collections = if (Build.VERSION.SDK_INT >= 29) {
+            MediaStore.getExternalVolumeNames(context).sorted().mapIndexed { i, volume ->
+                Triple(MediaStore.Images.Media.getContentUri(volume), MediaStore.Video.Media.getContentUri(volume),
+                    if (volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) "" else "外置存储" + (i + 1) + "/")
+            }
+        } else listOf(Triple(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, ""))
+        if (collections.isEmpty()) throw IngestSource("SCAN_FAILED")
+        for ((img, vid, prefix) in collections) {
+            check()
+            if (current.images || current.selected) rows(img, prefix, true, check, emit)
+            if (current.videos || current.selected) rows(vid, prefix, false, check, emit)
+        }
+        if (scope().code != current.code) throw IngestSource("MEDIA_PERMISSION")
+        return current.code.toString()
+    }
+
+    private fun rows(collection: Uri, prefix: String, image: Boolean, check: () -> Unit, emit: (IngestMedia) -> Unit) {
+        val folder = if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.RELATIVE_PATH else "bucket_display_name"
+        val fields = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, folder,
+            MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.DATE_MODIFIED)
+        context.contentResolver.query(collection, fields, null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                check()
+                val backup = "media-" + c.getLong(0)
+                val original = c.getString(1).orEmpty().ifBlank { backup }
+                val uri = ContentUris.withAppendedId(collection, c.getLong(0)).toString()
+                val modified = (c.getLong(4).takeIf { it in 1L..4102444799L } ?: 0L) * 1000L
+                emit(IngestMedia(IngestBytes.sha(uri.toByteArray(Charsets.UTF_8)).take(32), uri,
+                    IngestBytes.name(original, c.getString(3).orEmpty(), backup),
+                    IngestBytes.source(prefix + c.getString(2).orEmpty(), original), image, modified))
+            }
+        } ?: throw IngestSource("SCAN_FAILED")
+    }
+    fun stream(row: IngestMedia): InputStream = try {
+        if (!scope().available) throw IngestSource("MEDIA_PERMISSION")
+        if (row.image && !originals()) throw IngestSource("ORIGINAL_PERMISSION")
+        val uri = Uri.parse(row.uri)
+        context.contentResolver.openInputStream(if (Build.VERSION.SDK_INT >= 29 && row.image)
+            MediaStore.setRequireOriginal(uri) else uri) ?: throw IngestSource("SOURCE_GONE")
+    } catch (e: IngestSource) { throw e }
+    catch (_: SecurityException) { throw IngestSource("MEDIA_PERMISSION") }
+    catch (_: FileNotFoundException) { throw IngestSource("SOURCE_GONE") }
+    catch (_: IOException) { throw IngestSource("READ_FAILED") }
+    catch (_: UnsupportedOperationException) { throw IngestSource("READ_FAILED") }
+}
