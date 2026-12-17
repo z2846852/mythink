@@ -3,11 +3,11 @@
 My Think 接续 My Soul。Android 内部包名保持 `com.z2846852.mysoul`，原签名不变，版本从 0.1.117 起递增。第一次请安装 My Think 的正式完整 APK 直接覆盖旧应用，**不要先卸载**。安装后「检查更新」只从本仓库查新版本。
 
 <!-- latest-release:start -->
-**最新正式版本：[v0.1.189](https://github.com/z2846852/mythink/releases/tag/v0.1.189)**
+**最新正式版本：[v0.1.190](https://github.com/z2846852/mythink/releases/tag/v0.1.190)**
 
-- **[下载完整 APK](https://github.com/z2846852/mythink/releases/download/v0.1.189/MyThink-release.apk)**
-- [差分包及更新清单](https://github.com/z2846852/mythink/releases/tag/v0.1.189) · [历史版本](https://github.com/z2846852/mythink/releases)
-- 差分包：9 个
+- **[下载完整 APK](https://github.com/z2846852/mythink/releases/download/v0.1.190/MyThink-release.apk)**
+- [差分包及更新清单](https://github.com/z2846852/mythink/releases/tag/v0.1.190) · [历史版本](https://github.com/z2846852/mythink/releases)
+- 差分包：10 个
 <!-- latest-release:end -->
 
 **TXT 书架**：点「财务」右边的「TXT」，选书名，默认看简介，可切换到「大纲」。点「阅读」直接读第一章，也可从目录选章节。返回可逐级回到书籍详情和书架，阅读时点 Aa 使用与日记共用的字体设置。使用已有 My Diary 权限，在线读取私仓默认分支的 `txt/index.json` 及同一提交中的章节。索引中每本可加可选字段 `"outlinePath":"txt/<id>/outline.txt"`，大纲是 UTF-8 纯文本，仅在点「大纲」时读取；未配置或文件不存在时显示「暂无大纲」，不影响章节阅读。书架优先读取本机上次成功的目录，首次无缓存时才自动联网；主动下拉或点「刷新」更新目录，失败保留旧目录。只读，不并入日记、时间线或上传队列。
