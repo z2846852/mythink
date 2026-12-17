@@ -9,6 +9,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.z2846852.mykit.GitHubClient
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
@@ -27,6 +29,8 @@ internal class TxtShelfPage(
     private val appearance = DiaryPageAppearance(activity.getSharedPreferences("soul", Activity.MODE_PRIVATE))
     private var version = 0
     private var request: Future<*>? = null
+    private var swipe: SwipeRefreshLayout? = null
+    private var refreshing = false
     private var shelf: TxtShelf? = null
     private var book: TxtBook? = null
     private var reading = false
@@ -70,6 +74,8 @@ internal class TxtShelfPage(
         version++
         request?.cancel(true)
         request = null
+        refreshing = false
+        swipe?.isRefreshing = false
     }
 
     /** Called by both the system back button and the page toolbar. */
@@ -79,7 +85,7 @@ internal class TxtShelfPage(
         return true
     }
 
-    private fun page(title: String, back: String? = null, end: View? = null, reader: Boolean = false, belowTitle: View? = null) {
+    private fun page(title: String, back: String? = null, end: View? = null, reader: Boolean = false, belowTitle: View? = null, pullToRefresh: (() -> Unit)? = null) {
         close()
         reading = reader
         nav.visibility = if (reader) View.GONE else View.VISIBLE
@@ -101,7 +107,12 @@ internal class TxtShelfPage(
             isFillViewport = true
             addView(list)
         }
-        body.addView(scroll, size(-1,0,1f))
+        swipe = if (pullToRefresh != null) SwipeRefreshLayout(activity).apply {
+            setColorSchemeColors(colors.blue)
+            addView(scroll)
+            setOnRefreshListener { pullToRefresh() }
+        } else null
+        body.addView(swipe ?: scroll, size(-1,0,1f))
     }
 
     private fun restore(y: Int) {
@@ -156,19 +167,52 @@ internal class TxtShelfPage(
             list.addView(action("设置", block = settings))
             return
         }
-        load(Loading.SHELF, source::loadShelf, ::open) {
+        source.peekCachedShelf()?.let {
             shelf = it
-            lastChapter = null
-            cachedOutline = null
-            shelfY = 0
             library()
+            return
+        }
+        load(Loading.SHELF, source::openShelf, ::open) {
+            shelf = it
+            library()
+        }
+    }
+
+    /** Explicit refresh never hides a usable shelf; failed requests keep the last snapshot. */
+    private fun refresh() {
+        val remote = source ?: return
+        if (refreshing) return
+        refreshing = true
+        swipe?.isRefreshing = true
+        val expected = version
+        request = worker.submit {
+            val result = runCatching { remote.loadShelf() }
+            activity.runOnUiThread {
+                if (version != expected || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                refreshing = false
+                swipe?.isRefreshing = false
+                request = null
+                result.fold({ next ->
+                    shelfY = scroll.scrollY
+                    val changed = shelf?.revision != next.revision
+                    shelf = next
+                    if (changed) {
+                        lastChapter = null
+                        cachedOutline = null
+                    }
+                    library()
+                    Toast.makeText(activity, if (changed) "书架已刷新" else "书架无变化", Toast.LENGTH_SHORT).show()
+                }, {
+                    Toast.makeText(activity, "刷新失败，保留上次书架", Toast.LENGTH_SHORT).show()
+                })
+            }
         }
     }
 
     private fun library() {
         val books = shelf?.books ?: return
         book = null
-        page("TXT 书架", end = action("刷新", "刷新书架", block = ::open))
+        page("TXT 书架", end = action("刷新", "刷新书架", block = ::refresh), pullToRefresh = ::refresh)
         if (books.isEmpty()) {
             note("书架还是空的。")
             return

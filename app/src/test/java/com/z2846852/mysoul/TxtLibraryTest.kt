@@ -91,4 +91,28 @@ class TxtLibraryTest {
         assertEquals("txt/old/outline.txt",TxtLibrary.pathFor(existing,book.chapters.single()))
     }
 
+    @Test fun enteringShelfUsesCacheEvenWhenEmptyAndRefreshIsExplicit() {
+        val cached = TxtLibrary.parse(revision, index())
+        val fresh = TxtLibrary.parse("4".repeat(40), index(record("fresh")))
+        var snapshot: TxtShelf? = cached
+        var requests = 0
+        val source = object : TxtSource {
+            override fun cachedShelf() = snapshot
+            override fun loadShelf(): TxtShelf {
+                requests++
+                return fresh.also { snapshot = it }
+            }
+            override fun loadChapter(shelf: TxtShelf, chapter: TxtChapter) = error("not called")
+            override fun loadOutline(shelf: TxtShelf, book: TxtBook) = error("not called")
+        }
+        assertEquals(cached, source.openShelf())
+        assertEquals(cached, source.openShelf())
+        assertEquals(0, requests)
+        assertEquals(fresh, source.loadShelf())
+        assertEquals(fresh, source.openShelf())
+        assertEquals(1, requests)
+        snapshot = null
+        assertEquals(fresh, source.openShelf())
+        assertEquals(2, requests)
+    }
 }

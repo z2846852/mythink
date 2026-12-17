@@ -17,10 +17,14 @@ internal sealed interface TxtOutline {
 internal data class TxtShelf(val revision: String, val books: List<TxtBook>)
 
 internal interface TxtSource {
+    fun peekCachedShelf(): TxtShelf? = null
+    fun cachedShelf(): TxtShelf? = null
     fun loadShelf(): TxtShelf
     fun loadChapter(shelf: TxtShelf, chapter: TxtChapter): String
     fun loadOutline(shelf: TxtShelf, book: TxtBook): String
 }
+
+internal fun TxtSource.openShelf(): TxtShelf = cachedShelf() ?: loadShelf()
 
 internal class TxtMissing : IOException()
 internal class TxtMalformed : IOException()

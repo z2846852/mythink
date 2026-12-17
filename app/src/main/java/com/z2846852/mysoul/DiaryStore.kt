@@ -143,7 +143,7 @@ internal fun diaryPullDecision(local:DiaryStore.Book?, remoteSha:String, remoteT
         else -> DiaryPullDecision.CONFLICT
     }
 
-internal class DiaryRemote(context:Context,private val token:String) : TxtSource {
+internal class DiaryRemote(context:Context,private val token:String, private val txtCache: TxtShelfCache.Session? = null) : TxtSource {
     private val client=GitHubClient(context,DIARY_REPO)
     data class RemoteBook(val sha:String,val text:String)
     data class Outcome(val uploaded:Int,val loaded:Int,val errors:List<String>,val jots:Int=0,val financeUpdated:Boolean=false)
@@ -220,10 +220,13 @@ internal class DiaryRemote(context:Context,private val token:String) : TxtSource
         return remoteFile(endpoint,checkedSha(revision),optional=true,maxBytes=TxtLibrary.MAX_BYTES)?.text
             ?: throw TxtMissing()
     }
+    override fun peekCachedShelf():TxtShelf? = txtCache?.peek()
+    override fun cachedShelf():TxtShelf? = txtCache?.read()
     override fun loadShelf():TxtShelf {
         val branch=checkPrivate()
         val head=checkedSha(jsonRequest("GET","/git/ref/heads/"+enc(branch)).getJSONObject("object").getString("sha"))
-        return TxtLibrary.parse(head,txtFile(TxtLibrary.INDEX,head))
+        val raw=txtFile(TxtLibrary.INDEX,head)
+        return TxtLibrary.parse(head,raw).also { txtCache?.write(it,raw) }
     }
     override fun loadChapter(shelf:TxtShelf,chapter:TxtChapter):String =
         readTxt(shelf,TxtLibrary.pathFor(shelf,chapter))

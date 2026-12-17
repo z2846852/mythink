@@ -38,6 +38,7 @@ internal object ThinkCrashReport {
 }
 
 class ThinkApp:Application(){
+    internal val txtShelfCache by lazy { TxtShelfCache(java.io.File(noBackupFilesDir, "txt-shelf-v1")) }
     private val diagnostics by lazy{getSharedPreferences("think_startup_diagnostics",MODE_PRIVATE)}
     private lateinit var version:ThinkBootVersion
     @Volatile var phase="应用启动"

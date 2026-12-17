@@ -241,7 +241,7 @@ class MainActivity:Activity() {
         when(n){
             0->home();2->diary();3->brain();4->sync();5->finance();6->horizon()
             7->{
-                if (token.isNotBlank() && txtSource == null) txtSource = DiaryRemote(applicationContext,token)
+                if (token.isNotBlank() && txtSource == null) txtSource = DiaryRemote(applicationContext,token,bootApp.txtShelfCache.session())
                 txtPage = TxtShelfPage(this,body,nav,txtSource,txtWorker,::settings).also { it.open() }
             }
         }
@@ -852,8 +852,12 @@ class MainActivity:Activity() {
             val t=secret.text.toString().trim()
             if(!o.matches(Regex("[A-Za-z0-9-]{1,39}"))){name.error="用户名无效";return@setOnClickListener}
             try{
+                if(t!=token){
+                    txtPage?.close()
+                    txtSource=null
+                    bootApp.txtShelfCache.clear()
+                }
                 if(t.isBlank())vault.delete("pat") else vault.write("pat",t)
-                txtSource=null
                 token=t;owner=o;vaultError=""
                 prefs.edit().putString("owner",owner).apply()
                 dialog.dismiss();show(screen);diaryDaily()
