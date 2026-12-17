@@ -19,7 +19,7 @@ internal data class IngestBatch(val id: String, val peer: String, val scope: Str
     val state: String, val reason: String, val report: String, val total: Int, val sent: Int,
     val duplicate: Int, val failed: Int, val offset: Long, val size: Long,
     val photos: IngestNoticeCounts, val videos: IngestNoticeCounts) {
-    val live get() = state in listOf("queued", "scanning", "running", "waiting")
+    val live get() = state in listOf("queued", "scanning", "connecting", "running", "waiting")
 }
 
 internal class IngestStore private constructor(context: Context) :
@@ -112,7 +112,8 @@ internal class IngestStore private constructor(context: Context) :
             val scope = compileStatement("""INSERT OR IGNORE INTO item(id,batch,uri,name,source,image,modified,state,reason)
                 VALUES(?,?,?,?,?,?,?,?,?)""").use { s ->
                 collect { row ->
-                    s.bindString(1, row.id); s.bindString(2, id); s.bindString(3, row.uri)
+                    // Item IDs are globally unique in the v1 DB even if a trial URI matches a full row.
+                    s.bindString(1, IngestBytes.sha((id + ":" + row.id).toByteArray(Charsets.UTF_8)).take(32)); s.bindString(2, id); s.bindString(3, row.uri)
                     s.bindString(4, row.name); s.bindString(5, row.source)
                     s.bindLong(6, if (row.image) 1 else 0); s.bindLong(7, row.modified)
                     s.bindString(8, if (row.name.isEmpty()) "failed" else "pending")
@@ -182,15 +183,35 @@ internal class IngestMediaSource(private val context: Context) {
         Build.VERSION.SDK_INT >= 34 && allowed(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED))
     else allowed(Manifest.permission.READ_EXTERNAL_STORAGE).let { Scope(it, it, false) }
 
-    fun scan(check: () -> Unit, emit: (IngestMedia) -> Unit): String {
-        val current = scope()
-        if (!current.available) throw IngestSource("MEDIA_PERMISSION")
-        val collections = if (Build.VERSION.SDK_INT >= 29) {
+    data class Inventory(val scope: Int, val photos: Int, val videos: Int)
+    private fun collections() = if (Build.VERSION.SDK_INT >= 29) {
             MediaStore.getExternalVolumeNames(context).sorted().mapIndexed { i, volume ->
                 Triple(MediaStore.Images.Media.getContentUri(volume), MediaStore.Video.Media.getContentUri(volume),
                     if (volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) "" else "外置存储" + (i + 1) + "/")
             }
         } else listOf(Triple(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, ""))
+    fun count(): Inventory {
+        val current = scope()
+        if (!current.available) throw IngestSource("MEDIA_PERMISSION")
+        val sources = collections()
+        if (sources.isEmpty()) throw IngestSource("SCAN_FAILED")
+        fun count(uri: Uri) = context.contentResolver.query(uri,
+            arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count }
+            ?: throw IngestSource("SCAN_FAILED")
+        var photos = 0
+        var videos = 0
+        for ((img, vid, _) in sources) {
+            if (current.images || current.selected) photos += count(img)
+            if (current.videos || current.selected) videos += count(vid)
+        }
+        if (scope().code != current.code) throw IngestSource("MEDIA_PERMISSION")
+        return Inventory(current.code, photos, videos)
+    }
+
+    fun scan(check: () -> Unit, emit: (IngestMedia) -> Unit): String {
+        val current = scope()
+        if (!current.available) throw IngestSource("MEDIA_PERMISSION")
+        val collections = collections()
         if (collections.isEmpty()) throw IngestSource("SCAN_FAILED")
         for ((img, vid, prefix) in collections) {
             check()

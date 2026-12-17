@@ -17,7 +17,7 @@ internal object AlbumTrial {
         require(uri.startsWith("content://") && mime.startsWith("image/"))
         val name = IngestBytes.name(original, mime, "trial-" + (index + 1))
         require(name.isNotBlank())
-        return IngestMedia(IngestBytes.sha(uri.toByteArray(Charsets.UTF_8)).take(32), uri, name,
+        return IngestMedia(IngestBytes.sha(("trial:" + uri).toByteArray(Charsets.UTF_8)).take(32), uri, name,
             IngestBytes.source("手动试传", original.ifBlank { name }), true, 0L)
     }
 }

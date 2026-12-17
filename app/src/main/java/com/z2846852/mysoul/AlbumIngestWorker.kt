@@ -34,42 +34,72 @@ private const val RETRY_BUDGET = 30L * 60_000
 internal object IngestRuntime {
     private val active = AtomicReference<IngestRunner?>()
     private val serial = ReentrantLock()
-    @Volatile private var launchingLegacy: String? = null
+    @Volatile private var launchingService: String? = null
     private var lastNotice: Pair<String, IngestNotice>? = null
+    private var lastNoticeAt = 0L
     fun pair(context: Context) = AlbumPair.decode(context.getSharedPreferences("computer_album_v1", Context.MODE_PRIVATE)
         .getString("pair", null))
     fun scheduled(c: Context, id: String? = null): Boolean {
-        if (active.get()?.let { !it.stopped && (id == null || it.id == id) } == true) return true
-        if (Build.VERSION.SDK_INT < 34) {
-            val launching = launchingLegacy ?: return false
-            return id == null || id == launching
-        }
+        if (active.get()?.let { id == null || it.id == id } == true) return true
+        launchingService?.let { if (id == null || id == it) return true }
+        if (Build.VERSION.SDK_INT < 34) return false
         val pending = c.getSystemService(JobScheduler::class.java).getPendingJob(JOB_ID) ?: return false
         return id == null || pending.extras.getString(BATCH) == id
     }
 
+    fun executing(id: String): Boolean = active.get()?.let { it.id == id && !it.stopped } == true
+    @Synchronized fun currentNotice(id: String): IngestNotice? =
+        lastNotice?.takeIf { it.first == id }?.second?.let {
+            if (SystemClock.elapsedRealtime() - lastNoticeAt > 3_000) it.copy(bytesPerSecond = 0) else it
+        }
+
     @Synchronized fun start(c: Context, id: String): Boolean {
         if (scheduled(c)) return false
-        return runCatching {
-            if (Build.VERSION.SDK_INT >= 34) {
-                val network = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
-                val job = JobInfo.Builder(JOB_ID, ComponentName(c, AlbumIngestJob::class.java))
-                    .setUserInitiated(true).setRequiredNetwork(network).setBackoffCriteria(10_000,
-                        JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-                    .setExtras(PersistableBundle().apply { putString(BATCH, id) }).build()
-                c.getSystemService(JobScheduler::class.java).schedule(job) == JobScheduler.RESULT_SUCCESS
-            } else {
-                launchingLegacy = id
-                c.startForegroundService(Intent(c, AlbumIngestService::class.java).putExtra(BATCH, id)); true
-            }
-        }.onFailure { launchingLegacy = null }.getOrDefault(false)
+        // Start actual work from the user's tap, rather than merely enqueueing a UIDT.
+        launchingService = id
+        try {
+            c.startForegroundService(Intent(c, AlbumIngestService::class.java).putExtra(BATCH, id))
+            Handler(c.mainLooper).postDelayed({
+                if (launchPending(id) && !executing(id)) {
+                    failLaunch(c, id, "SERVICE_NOT_STARTED")
+                    c.stopService(Intent(c, AlbumIngestService::class.java))
+                }
+            }, 15_000)
+            return true
+        } catch (e: Exception) {
+            launchingService = null
+            android.util.Log.w("AlbumIngest", "Foreground launch rejected: " + e.javaClass.simpleName)
+        }
+        // Secondary Android 14+ path when the system refuses foreground service startup.
+        if (Build.VERSION.SDK_INT >= 34) return runCatching {
+            val network = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+            val job = JobInfo.Builder(JOB_ID, ComponentName(c, AlbumIngestJob::class.java))
+                .setUserInitiated(true).setRequiredNetwork(network)
+                .setExtras(PersistableBundle().apply { putString(BATCH, id) }).build()
+            c.getSystemService(JobScheduler::class.java).schedule(job) == JobScheduler.RESULT_SUCCESS
+        }.onFailure { android.util.Log.w("AlbumIngest", "Job launch rejected: " + it.javaClass.simpleName) }.getOrDefault(false)
+        return false
     }
+    fun launchPending(id: String): Boolean = launchingService == id
+    @Synchronized fun clearLaunch(id: String) {
+        if (launchingService == id) launchingService = null
+    }
+    @Synchronized fun failLaunch(c: Context, id: String, reason: String) {
+        if (!launchPending(id)) return
+        clearLaunch(id)
+        val info = currentNotice(id) ?: IngestNotice()
+        notice(c, id, info.copy(state = "blocked", reason = reason))
+        Thread({
+            if (!scheduled(c, id)) runCatching { IngestStore.open(c).state(id, "blocked", reason) }
+        }, "album-ingest-launch-error").start()
+    }
+
     @Synchronized fun stop(c: Context) {
-        launchingLegacy = null
+        launchingService = null
         active.get()?.stop()
         if (Build.VERSION.SDK_INT >= 34) c.getSystemService(JobScheduler::class.java).cancel(JOB_ID)
-        else c.stopService(Intent(c, AlbumIngestService::class.java))
+        c.stopService(Intent(c, AlbumIngestService::class.java))
         clearNotice(c)
     }
     fun run(runner: IngestRunner) {
@@ -79,9 +109,12 @@ internal object IngestRuntime {
             serial.lockInterruptibly()
             try {
                 active.set(runner)
-                if (launchingLegacy == runner.id) launchingLegacy = null
+                clearLaunch(runner.id)
                 if (!runner.stopped) runner.run()
-            } finally { active.compareAndSet(runner, null); serial.unlock() }
+            } finally {
+                runner.persistSystemStop()
+                active.compareAndSet(runner, null); serial.unlock()
+            }
         } catch (_: InterruptedException) { thread.interrupt() }
         finally { runner.thread = null }
     }
@@ -120,6 +153,7 @@ internal object IngestRuntime {
     @Synchronized fun notice(c: Context, id: String, info: IngestNotice, stillRunning: () -> Boolean = { true }) {
         if (!stillRunning()) return
         lastNotice = id to info
+        lastNoticeAt = SystemClock.elapsedRealtime()
         val n = notification(c, id, info)
         if (noticeVisible(c)) runCatching { c.getSystemService(NotificationManager::class.java).notify(JOB_ID, n) }
     }
@@ -169,7 +203,18 @@ internal class AlbumIngestService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val id = intent?.getStringExtra(BATCH)
         if (id == null) { stopSelf(startId); return START_NOT_STICKY }
-        startForeground(JOB_ID, IngestRuntime.initialNotice(this, id))
+        try {
+            startForeground(JOB_ID, IngestRuntime.initialNotice(this, id))
+        } catch (e: Exception) {
+            android.util.Log.w("AlbumIngest", "Foreground promotion rejected: " + e.javaClass.simpleName)
+            IngestRuntime.failLaunch(applicationContext, id, "SERVICE_NOT_STARTED")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (!IngestRuntime.launchPending(id)) {
+            if (job?.id != id || job?.stopped != false) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (job?.id == id && job?.stopped == false) return START_NOT_STICKY
         job?.stop()
         val runner = IngestRunner(applicationContext, id)
@@ -189,8 +234,13 @@ internal class AlbumIngestService : Service() {
         }, "album-ingest-service").start()
         return START_NOT_STICKY
     }
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        job?.stopForTimeout()
+        stopSelf(startId)
+    }
     override fun onDestroy() {
-        job?.stop(); job = null; stopForeground(STOP_FOREGROUND_DETACH); super.onDestroy()
+        job?.let { IngestRuntime.clearLaunch(it.id); it.stop() }
+        job = null; stopForeground(STOP_FOREGROUND_DETACH); super.onDestroy()
     }
 }
 
@@ -202,6 +252,17 @@ internal class IngestRunner(private val c: Context, val id: String) {
         private set
     @Volatile private var remote: IngestClient? = null
     private var lastNotice = 0L
+    private val rate = AlbumTransferRate()
+    @Volatile private var systemStopReason: String? = null
+    fun stopForTimeout() { systemStopReason = "SERVICE_TIME_LIMIT"; stop() }
+    fun persistSystemStop() {
+        val reason = systemStopReason ?: return
+        runCatching {
+            if (store.snapshot(id)?.live == true) store.state(id, "blocked", reason)
+            val b = store.snapshot(id) ?: return
+            IngestRuntime.notice(c, id, IngestNotice.batch(b))
+        }
+    }
     fun stop() {
         stopped = true
         thread?.interrupt()
@@ -221,7 +282,8 @@ internal class IngestRunner(private val c: Context, val id: String) {
     private fun notice(force: Boolean = false) {
         if (!shouldNotify(force)) return
         val snapshot = store.snapshot(id) ?: return
-        IngestRuntime.notice(c, id, IngestNotice.batch(snapshot)) { !stopped }
+        IngestRuntime.notice(c, id, IngestNotice.batch(snapshot).copy(
+            bytesPerSecond = if (snapshot.state == "running") rate.speed(SystemClock.elapsedRealtime()) else 0L)) { !stopped }
     }
     private fun scanNotice(photos: Int, videos: Int, force: Boolean = false) {
         if (!shouldNotify(force)) return
@@ -239,7 +301,28 @@ internal class IngestRunner(private val c: Context, val id: String) {
                 val pair = pair(b)
                 val trial = b.scope == AlbumTrial.SCOPE
                 if (trial) check(b.scanned && b.total in 1..AlbumTrial.MAX_PHOTOS && b.videos.found == 0)
+                // Register Window's batch early; its inventory can run during phone scanning.
+                // A failed connection must not prevent the phone from building its local inventory.
+                status("connecting")
+                val connection = runCatching {
+                    val prefs = c.getSharedPreferences("computer_album_v1", Context.MODE_PRIVATE)
+                    val target = AlbumAddress.parse(prefs.getString("endpoint", "").orEmpty())
+                    val discovery = AlbumDiscovery(c, AlbumDiagnostics(), strictWifi = true)
+                    val client = AlbumConnectPlan.open(null, target, false) { address, diagnose ->
+                        discovery.find(pair, address, diagnose)
+                    }
+                    ensurePair(pair, b)
+                    prefs.edit().putString("endpoint", client.endpoint.toString()).apply()
+                    val api = IngestClient { ensurePair(pair, b); client.transferConnection(it, pair) }
+                    remote = api
+                    val limits = api.limits()
+                    try { api.batch(id) } catch (e: IngestHttp) {
+                        if (e.code !in setOf("INDEX_BUILDING", "INDEX_FAILED")) throw e
+                    }
+                    api to limits
+                }
                 if (!b.scanned) {
+                    check()
                     status("scanning")
                     var images = 0
                     var videos = 0
@@ -250,31 +333,23 @@ internal class IngestRunner(private val c: Context, val id: String) {
                             scanNotice(images, videos)
                         }
                     }
-                    // Only after the durable snapshot commits can a known denominator be shown.
                     notice(true)
                 }
                 check()
-                val prefs = c.getSharedPreferences("computer_album_v1", Context.MODE_PRIVATE)
-                val target = AlbumAddress.parse(prefs.getString("endpoint", "").orEmpty())
-                val discovery = AlbumDiscovery(c, AlbumDiagnostics(), strictWifi = true)
-                val client = AlbumConnectPlan.open(null, target, false) { address, diagnose ->
-                    discovery.find(pair, address, diagnose)
-                }
-                ensurePair(pair, b)
-                prefs.edit().putString("endpoint", client.endpoint.toString()).apply()
-                val api = IngestClient { ensurePair(pair, b); client.transferConnection(it, pair) }
-                remote = api
-                val limits = api.limits()
+                val (api, limits) = connection.getOrThrow()
+                status("connecting")
                 api.batch(id)
                 status("running")
                 while (true) {
                     ensurePair(pair, b)
                     val item = store.next(id) ?: break
                     var known = item.hash
+                    rate.beginItem()
                     try {
                         val hash = known ?: hash(item, limits.file, trial).also { store.digest(id, item.id, it); known = it }
                         if (hash.count > limits.file) throw IngestSource("FILE_TOO_LARGE")
                         val reply = IngestItemTransfer.send(id, item, hash, limits.chunk, api, { media.stream(item, trial) }, ::check) {
+                            rate.ack(it, SystemClock.elapsedRealtime())
                             store.progress(id, item.id, it); notice()
                         }
                         store.settled(id, item.id, reply.status)
@@ -375,7 +450,8 @@ internal class IngestRunner(private val c: Context, val id: String) {
 }
 
 internal fun ingestState(state: String, error: String) = when (state) {
-    "queued" -> "等待系统在 Wi-Fi 上启动"
+    "queued" -> "已保存备份任务，等待后台启动"
+    "connecting" -> "正在连接电脑、登记备份批次并核对接收端"
     "scanning" -> "正在盘点已授权的照片和视频"
     "running" -> "正在备份，可以锁屏"
     "paused" -> "已暂停，已确认的内容不会重传"
@@ -399,7 +475,10 @@ internal fun ingestError(code: String) = when (code) {
     "PHONE_NO_SPACE" -> "手机存储空间不足，无法保存进度"
     "NO_SPACE" -> "Windows 剩余空间不足"
     "SYSTEM_WAIT" -> "安卓暂缓了后台任务，会在条件允许时继续"
-    "SCHEDULE_FAILED" -> "安卓未启动备份，请在本页再点继续"
+    "SCHEDULE_FAILED" -> "安卓拒绝启动备份服务和后台任务，请在本页继续"
+    "SERVICE_NOT_STARTED" -> "安卓未能启动前台备份服务，请在本页继续"
+    "SERVICE_TIME_LIMIT" -> "安卓后台传输已达系统时限，回本页继续"
+    "INDEX_FAILED" -> "电脑盘点失败，正在重试"
     "SCAN_FAILED" -> "安卓未返回相册清单"
     "PROTOCOL_MISMATCH" -> "手机与电脑的同步协议不一致"
     "UNSUPPORTED_FORMAT", "INVALID_MEDIA" -> "文件格式或名称不支持"

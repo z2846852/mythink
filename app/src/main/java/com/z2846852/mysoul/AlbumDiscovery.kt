@@ -108,6 +108,8 @@ internal class AlbumDiscovery(
                 }
             }
         }
+        val pinnedVpnRoute = strictWifi && previous != null && id == null &&
+            canUseDefault(link, address, allowPinnedVpn = true)
         try {
             return AlbumClient.open(address, id, previous, { url ->
                 link.network.openConnection(url, Proxy.NO_PROXY) as HttpsURLConnection
@@ -117,24 +119,24 @@ internal class AlbumDiscovery(
             // A discovered endpoint still presents the advertised certificate ID and needs first-time confirmation.
             // Discovery and backup retry via the OS only when the route is the same physical Wi-Fi.
             if (!AlbumConnectPlan.defaultRouteRetry(e, strictWifi, id, previous?.id,
-                    link.defaultNetwork == link.network)) throw e
+                    link.defaultNetwork == link.network, pinnedVpnRoute)) throw e
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
         }
         val route = if (link.defaultNetwork == link.network) "同一 Wi-Fi 的系统默认路由" else "当前系统路由（保留 VPN）"
         log.add("绑定 Wi-Fi 被系统拒绝；仅向同一地址重试 TCP / HTTPS：" + route)
         return AlbumClient.open(address, id, previous, { url ->
             // Check again before every request, including pair, page and thumbnail.
-            if (!canUseDefault(link, address)) throw AlbumRouteChanged()
+            if (!canUseDefault(link, address, allowPinnedVpn = pinnedVpnRoute)) throw AlbumRouteChanged()
             systemOpen(url)
         }, log).also { log.add("系统默认路由：TCP / HTTPS 成功，后续沿用本次路由") }
     }
 
-    private fun canUseDefault(link: Link, address: AlbumAddress): Boolean {
+    private fun canUseDefault(link: Link, address: AlbumAddress, allowPinnedVpn: Boolean = false): Boolean {
         val cm = connectivity ?: return false
         val active = cm.activeNetwork ?: return false
         if (active != link.defaultNetwork || !link.accepts(address)) return false
         val caps = cm.getNetworkCapabilities(active) ?: return false
-        if (strictWifi && active != link.network) return false
+        if (strictWifi && active != link.network && !allowPinnedVpn) return false
         if (active != link.network && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return false

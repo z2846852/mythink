@@ -12,9 +12,10 @@ internal data class IngestNotice(
     val photos: IngestNoticeCounts = IngestNoticeCounts(),
     val videos: IngestNoticeCounts = IngestNoticeCounts(),
     val state: String = "queued",
-    val reason: String = ""
+    val reason: String = "",
+    val bytesPerSecond: Long = 0
 ) {
-    val ongoing get() = state in setOf("queued", "scanning", "running", "waiting")
+    val ongoing get() = state in setOf("queued", "scanning", "connecting", "running", "waiting")
     val total get() = photos.found + videos.found
     val synced get() = photos.synced + videos.synced
 
@@ -22,7 +23,8 @@ internal data class IngestNotice(
         val format = NumberFormat.getIntegerInstance(locale)
         fun n(value: Int) = format.format(value)
         val mode = when (state) {
-            "queued" -> "等待同一 Wi-Fi"
+            "queued" -> "等待后台启动"
+            "connecting" -> "正在连接电脑、登记批次"
             "scanning" -> "正在扫描已授权的相册"
             "waiting" -> "等待重试"
             "paused" -> "已暂停"

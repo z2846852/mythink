@@ -24,6 +24,7 @@ import java.util.concurrent.Executors
 class AlbumIngestActivity : Activity() {
     private companion object { const val ACCESS = 4870; const val ORIGINAL = 4871; const val NOTICES = 4872; const val TRIAL = 4873 }
     private val worker = Executors.newSingleThreadExecutor()
+    private val inventoryWorker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { IngestStore.open(this) }
     private val media by lazy { IngestMediaSource(this) }
@@ -36,6 +37,14 @@ class AlbumIngestActivity : Activity() {
     private var requestedBatch: String? = null
     private val batch get() = if (showingTrial) trialBatch else fullBatch
     private var pendingTrial: List<Uri>? = null
+    private var pendingAction: String? = null
+    private var pendingPeer: String? = null
+    private var permissionReady = false
+    private var inventory: IngestMediaSource.Inventory? = null
+    private var inventoryError = false
+    private var inventoryInFlight = false
+    private var inventoryGeneration = 0
+    private lateinit var phoneCount: TextView
     private lateinit var state: TextView
     private lateinit var counts: TextView
     private lateinit var scope: TextView
@@ -54,6 +63,9 @@ class AlbumIngestActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         showingTrial = savedInstanceState?.getBoolean("showing_trial") ?: false
+        pendingAction = savedInstanceState?.getString("pending_action")
+        pendingPeer = savedInstanceState?.getString("pending_peer")
+        permissionReady = savedInstanceState?.getBoolean("permission_ready") ?: false
         requestedBatch = if (savedInstanceState == null) intent.getStringExtra(INGEST_OPEN_BATCH) else null
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(SoulColors.bg) }
         val pad = (resources.displayMetrics.density * 16).toInt()
@@ -74,6 +86,7 @@ class AlbumIngestActivity : Activity() {
         label("手机相册备份", 23f)
         label("只在同一局域网复制到已配对的 Windows，不删除手机原件、不搬动电脑已有文件。隐私相册、未授权与纯云端内容不在范围内。")
         scope = label("")
+        phoneCount = label("")
         permission = button("授权或更改照片和视频范围") { requestMedia() }
         originals = button("允许原样读取照片") { requestOriginal() }
         notifications = button("开启通知栏备份进度") { allowNotifications() }
@@ -92,6 +105,9 @@ class AlbumIngestActivity : Activity() {
     }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("showing_trial", showingTrial)
+        outState.putString("pending_action", pendingAction)
+        outState.putString("pending_peer", pendingPeer)
+        outState.putBoolean("permission_ready", permissionReady)
         super.onSaveInstanceState(outState)
     }
 
@@ -102,37 +118,90 @@ class AlbumIngestActivity : Activity() {
         load()
     }
 
-    override fun onStart() { super.onStart(); visible = true; load() }
+    override fun onStart() { super.onStart(); visible = true; refreshInventory(); load() }
+    override fun onPostResume() { super.onPostResume(); continueAfterPermission() }
     override fun onStop() { visible = false; main.removeCallbacks(refresh); super.onStop() }
-    override fun onDestroy() { worker.shutdown(); super.onDestroy() }
+    override fun onDestroy() { worker.shutdown(); inventoryWorker.shutdownNow(); super.onDestroy() }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == ACCESS) refreshInventory()
+        if (requestCode in setOf(ACCESS, ORIGINAL) && pendingAction != null) {
+            val allowed = if (requestCode == ACCESS) media.scope().available else media.originals()
+            if (allowed) { permissionReady = true; continueAfterPermission() }
+            else {
+                clearPending()
+                Toast.makeText(this, "未授权，备份没有开始。授权后可继续。", Toast.LENGTH_LONG).show()
+            }
+        }
         render()
+    }
+
+    private fun clearPending() {
+        pendingAction = null; pendingPeer = null; permissionReady = false
+    }
+
+    private fun continueAfterPermission() {
+        val action = pendingAction ?: return
+        if (!permissionReady || !visible || !loaded || busy || isDestroyed) return
+        val peer = pendingPeer
+        clearPending()
+        if (IngestRuntime.pair(this)?.id != peer || showingTrial) {
+            Toast.makeText(this, "目标或备份范围已变，请重新点击备份。", Toast.LENGTH_LONG).show()
+            return
+        }
+        dispatch(action)
+    }
+
+    private fun refreshInventory() {
+        val generation = ++inventoryGeneration
+        inventory = null; inventoryError = false; inventoryInFlight = true
+        if (!media.scope().available) { inventoryInFlight = false; render(); return }
+        inventoryWorker.execute {
+            val result = runCatching { media.count() }
+            main.post {
+                if (isDestroyed || generation != inventoryGeneration) return@post
+                inventory = result.getOrNull(); inventoryError = result.isFailure
+                inventoryInFlight = false; render()
+            }
+        }
     }
 
     private fun render() {
         val b = batch
         val running = b?.live == true && IngestRuntime.scheduled(this, b.id)
+        val executing = b?.let { IngestRuntime.executing(it.id) } == true
         val anyScheduled = IngestRuntime.scheduled(this)
         val anotherRunning = anyScheduled && !running
+        val live = b?.let { IngestRuntime.currentNotice(it.id) }
         val grant = media.scope()
         val paired = IngestRuntime.pair(this)
         notifications.visibility = if (IngestRuntime.noticeVisible(this)) View.GONE else View.VISIBLE
         scope.text = if (showingTrial) "当前：试传 · 只复制手动选的照片，盘点 TXT 标为“手动试传”"
             else "当前：全量备份 · " + grant.label
+        phoneCount.visibility = if (showingTrial) View.GONE else View.VISIBLE
+        phoneCount.text = when {
+            !grant.available -> "手机照片和视频：未授权，无法统计"
+            inventoryInFlight -> "正在统计手机照片和视频…"
+            inventoryError -> "手机相册统计失败；点击备份仍会重新盘点"
+            inventory?.scope == grant.code -> inventory?.let { "手机可备份：${it.photos} 张照片 · ${it.videos} 段视频（已授权）" }.orEmpty()
+            else -> "手机照片和视频：等待统计"
+        }
         permission.visibility = if (showingTrial || grant.code == 3) View.GONE else View.VISIBLE
         originals.visibility = if (!showingTrial && !media.originals() && (grant.images || grant.selected)) View.VISIBLE else View.GONE
         mode.text = if (showingTrial) "查看全量备份进度" else "查看试传进度"
         mode.visibility = if (showingTrial || trialBatch != null) View.VISIBLE else View.GONE
-        mode.isEnabled = !busy
+        mode.isEnabled = !busy && pendingAction == null
         state.text = when {
             busy -> "正在保存操作…"
             !loaded -> "正在读取备份进度…"
             paired == null -> "请先在电脑相册页面完成配对"
             anotherRunning -> if (showingTrial) "全量备份正在运行" else "试传正在运行"
-            b?.live == true && !running -> "后台任务未运行，点继续可从断点恢复"
+            b?.live == true && !running -> live?.takeIf { it.state == "blocked" }?.let { ingestState(it.state, it.reason) }
+                ?: "后台任务未运行，点继续可从断点恢复"
             b == null -> "尚未开始"
-            else -> ingestState(b.state, b.reason)
+            running && !executing -> "已请求启动后台任务，尚未开始上传…"
+            else -> if (running) live?.let { ingestState(it.state, it.reason) } ?: ingestState(b.state, b.reason)
+                else ingestState(b.state, b.reason)
         }
         primary.text = when {
             running -> if (showingTrial) "暂停试传" else "暂停备份"
@@ -142,10 +211,10 @@ class AlbumIngestActivity : Activity() {
         }
         val peerChanged = b != null && paired != null && b.peer != paired.id
         if (peerChanged && !busy) state.text = "此批次属于另一台电脑，不会继续向当前电脑传送"
-        primary.isEnabled = loaded && !busy && !anotherRunning &&
+        primary.isEnabled = loaded && !busy && pendingAction == null && !anotherRunning &&
             (running || (paired != null && (!peerChanged || b?.state == "finished")))
         trial.visibility = if (!showingTrial && AlbumTrial.mayStart(trialBatch?.state)) View.VISIBLE else View.GONE
-        trial.isEnabled = loaded && !busy && paired != null && !anyScheduled
+        trial.isEnabled = loaded && !busy && pendingAction == null && paired != null && !anyScheduled
         retry.visibility = if (b?.state == "finished" && b.failed > 0 && !peerChanged) View.VISIBLE else View.GONE
         retry.isEnabled = !busy && !anyScheduled
         failures.visibility = if (b != null && b.failed > 0) View.VISIBLE else View.GONE
@@ -158,10 +227,19 @@ class AlbumIngestActivity : Activity() {
         if (b?.scanned == true) {
             progress.max = b.total.coerceAtLeast(1); progress.progress = b.sent + b.duplicate + b.failed
         }
-        counts.text = if (b?.scanned != true) "" else buildString {
+        counts.text = if (b?.scanned != true) {
+            if (live != null && live.state == "scanning")
+                "正在盘点：已发现 ${live.photos.found} 张照片 · ${live.videos.found} 段视频（总数待扫描完成）"
+            else ""
+        } else buildString {
             append("本批范围：").append(IngestMediaSource.Scope.label(b.scope))
+            append("\n本轮照片 ").append(b.photos.synced).append("/").append(b.photos.found)
+                .append(" · 视频 ").append(b.videos.synced).append("/").append(b.videos.found)
             append("\n共 ").append(b.total).append(" 项 · 新备份 ").append(b.sent).append(" · 已有相同内容 ")
                 .append(b.duplicate).append(" · 失败 ").append(b.failed)
+                .append(" · 待处理 ").append((b.total - b.sent - b.duplicate - b.failed).coerceAtLeast(0))
+            if (running && live != null && live.state == "running" && live.bytesPerSecond > 0)
+                append("\n实际传输速度：").append("%.2f MiB/s".format(live.bytesPerSecond / (1024.0 * 1024)))
             if (b.size > 0 && b.state != "finished") {
                 val mb = 1024.0 * 1024
                 append("\n当前文件：").append("%.1f / %.1f MiB".format(b.offset / mb, b.size / mb))
@@ -185,6 +263,7 @@ class AlbumIngestActivity : Activity() {
                     requestedBatch = null
                     render()
                     pendingTrial?.let { rows -> pendingTrial = null; dispatch("trial", rows) }
+                    continueAfterPermission()
                 }.onFailure {
                     loaded = false; render(); state.text = "无法读取手机的本地备份进度"
                 }
@@ -206,8 +285,9 @@ class AlbumIngestActivity : Activity() {
         if (Build.VERSION.SDK_INT < 29 || media.originals()) return
         AlertDialog.Builder(this).setTitle("原样备份照片")
             .setMessage("安卓把读取照片原始字节和位置元数据放在同一权限里。允许后才能与电脑文件做精确去重；不会提取或上传位置信息到云端。")
-            .setNegativeButton("稍后", null)
+            .setNegativeButton("稍后") { _, _ -> clearPending(); render() }
             .setPositiveButton("继续") { _, _ -> requestPermissions(arrayOf(Manifest.permission.ACCESS_MEDIA_LOCATION), ORIGINAL) }
+            .setOnCancelListener { clearPending(); render() }
             .show()
     }
     private fun allowNotifications() {
@@ -281,8 +361,12 @@ class AlbumIngestActivity : Activity() {
         }
         if (action != "pause" && IngestRuntime.scheduled(this)) return
         if (action !in setOf("pause","discard_trial") && !trialScope) {
-            if (!grant.available) { requestMedia(); return }
-            if ((grant.images || grant.selected) && !media.originals()) { requestOriginal(); return }
+            if (!grant.available || ((grant.images || grant.selected) && !media.originals())) {
+                pendingAction = action; pendingPeer = pair.id; permissionReady = false
+                if (!grant.available) requestMedia() else requestOriginal()
+                render()
+                return
+            }
         }
         busy = true; render()
         if (action == "pause") IngestRuntime.stop(this)
@@ -319,13 +403,15 @@ class AlbumIngestActivity : Activity() {
                     } else if (action == "pause") {
                         val info = snapshot?.let(IngestNotice::batch) ?: IngestNotice(state = "paused")
                         IngestRuntime.notice(applicationContext, id, info)
-                    } else if (visible && !isDestroyed) {
+                    } else {
                         if (action == "trial") { showingTrial = true; trialBatch = snapshot }
+                        else if (trialScope) trialBatch = snapshot else fullBatch = snapshot
                         val info = snapshot?.let(IngestNotice::batch) ?: IngestNotice()
                         IngestRuntime.notice(applicationContext, id, info)
-                        if (!IngestRuntime.start(this, id)) {
+                        // The command is durable before start; if Android rejects the request, retain the exact checkpoint.
+                        if (!IngestRuntime.start(applicationContext, id)) {
                             IngestRuntime.notice(applicationContext, id, info.copy(state = "blocked", reason = "SCHEDULE_FAILED"))
-                            worker.execute { runCatching { store.state(id, "blocked", "SCHEDULE_FAILED") } }
+                            Thread { runCatching { store.state(id, "blocked", "SCHEDULE_FAILED") } }.start()
                         }
                     }
                 }.onFailure {
@@ -333,7 +419,7 @@ class AlbumIngestActivity : Activity() {
                         "试传未启动。请选择可读的本机照片，且先完成上一批。"
                         else "未保存操作，请检查手机存储空间。", Toast.LENGTH_LONG).show()
                 }
-                load()
+                if (!isDestroyed) { render(); load() }
             }
         }
     }
