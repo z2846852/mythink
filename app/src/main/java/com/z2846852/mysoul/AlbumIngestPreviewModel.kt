@@ -7,41 +7,13 @@ internal class IngestPreviewItem(
     val folder = source.substringBeforeLast('/', "").ifBlank { "相册根目录" }
 }
 
-/** One decoder at a time, no queue, one attempt per displayed item, and no stale completion. */
-internal class AlbumPreviewGate<T : Any>(
-    private val stableMs: Long = 350,
-    private val minIntervalMs: Long = 750
-) {
-    data class Request<T>(val item: T, val generation: Long)
-    var item: T? = null
-        private set
-    private var generation = 0L
-    private var since = 0L
-    private var lastStart: Long? = null
-    private var decoding: Long? = null
-    private var attempted: Long? = null
-
-    fun show(next: T?, nowMs: Long): Boolean {
-        if (next === item) return false
-        item = next
-        since = nowMs
-        generation++
-        return true
-    }
-
-    fun begin(nowMs: Long): Request<T>? {
-        val current = item ?: return null
-        if (decoding != null || attempted == generation || nowMs - since < stableMs ||
-            lastStart?.let { nowMs - it < minIntervalMs } == true) return null
-        decoding = generation
-        attempted = generation
-        lastStart = nowMs
-        return Request(current, generation)
-    }
-
-    fun finish(result: Request<T>): Boolean {
-        if (decoding != result.generation) return false
-        decoding = null
-        return result.generation == generation && item === result.item
+/** File names are only shown when the Activity has verified the appropriate media grant. */
+internal data class AlbumProcessingText(val folder: String, val file: String) {
+    companion object {
+        fun from(item: IngestPreviewItem?, active: Boolean, authorized: Boolean): AlbumProcessingText? {
+            if (!active) return null
+            if (!authorized || item == null) return AlbumProcessingText("文件夹 · —", "正在处理待传队列")
+            return AlbumProcessingText("文件夹 · " + item.folder, item.name)
+        }
     }
 }

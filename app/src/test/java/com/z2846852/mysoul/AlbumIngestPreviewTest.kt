@@ -5,10 +5,12 @@ import org.junit.Test
 
 class AlbumIngestPreviewTest {
     @Test fun currentItemUsesRelativeFolderAndKeepsTrialSeparate() {
-        val movie = IngestPreviewItem("content://media/synthetic/1", "海滩.mp4",
-            "Movies/Thailand/Trip/海滩.mp4", false, false)
-        assertEquals("Movies/Thailand/Trip", movie.folder)
+        val movie = IngestPreviewItem("content://media/synthetic/1", "sample.mp4",
+            "Movies/Synthetic/sample.mp4", false, false)
+        assertEquals("Movies/Synthetic", movie.folder)
         assertFalse(movie.image)
+        assertEquals(AlbumProcessingText("文件夹 · Movies/Synthetic", "sample.mp4"),
+            AlbumProcessingText.from(movie, true, true))
         val trial = IngestPreviewItem("content://media/synthetic/2", "sample.png",
             "手动试传/sample.png", true, true)
         assertEquals("手动试传", trial.folder)
@@ -17,45 +19,19 @@ class AlbumIngestPreviewTest {
             IngestPreviewItem("content://media/synthetic/3", "sample.png", "sample.png", true, false).folder)
     }
 
-    @Test fun currentItemIsNotRedecodedOnByteProgressAndFastItemsDoNotAccumulate() {
-        val gate = AlbumPreviewGate<Any>()
-        val first = Any()
-        assertTrue(gate.show(first, 0))
-        assertNull(gate.begin(349))
-        val load = gate.begin(350)!!
-        assertSame(first, load.item)
-        assertFalse(gate.show(first, 400))
-        assertNull(gate.begin(800))
-        assertTrue(gate.finish(load))
-        assertNull(gate.begin(1_000))
-        gate.show(Any(), 1_000)
-        assertNull(gate.begin(1_100))
-        val last = Any()
-        gate.show(last, 1_200)
-        assertNull(gate.begin(1_400))
-        assertSame(last, gate.begin(1_550)?.item)
+    @Test fun activeRunnerKeepsTextRegionBetweenFiles() {
+        val empty = AlbumProcessingText.from(null, true, false)
+        assertNotNull(empty)
+        assertEquals("正在处理待传队列", empty?.file)
+        assertEquals(empty, AlbumProcessingText.from(null, true, true))
     }
 
-    @Test fun pausedOrChangedItemRejectsResultsEvenWhenDecoderIgnoresCancellation() {
-        val gate = AlbumPreviewGate<Any>()
-        val first = Any()
-        gate.show(first, 0)
-        val stale = gate.begin(400)!!
-        assertTrue(gate.show(null, 500))
-        gate.show(first, 700)
-        assertNull(gate.begin(1_200))
-        assertFalse(gate.finish(stale))
-        val retry = gate.begin(1_200)!!
-        assertFalse(gate.finish(stale))
-        assertTrue(gate.finish(retry))
-    }
-
-    @Test fun decodeCadenceIsStrictlyBoundEvenAfterInstantCompletion() {
-        val gate = AlbumPreviewGate<Any>(stableMs = 0)
-        gate.show(Any(), 0)
-        assertTrue(gate.finish(checkNotNull(gate.begin(0))))
-        gate.show(Any(), 1)
-        assertNull(gate.begin(749))
-        assertNotNull(gate.begin(750))
+    @Test fun inactiveOrUnauthorizedNeverShowsCurrentFileName() {
+        val item = IngestPreviewItem("content://media/synthetic/1", "sample.png",
+            "Pictures/Synthetic/sample.png", true, false)
+        assertNull(AlbumProcessingText.from(item, false, true))
+        assertNull(AlbumProcessingText.from(null, false, false))
+        assertEquals(AlbumProcessingText.from(null, true, false),
+            AlbumProcessingText.from(item, true, false))
     }
 }

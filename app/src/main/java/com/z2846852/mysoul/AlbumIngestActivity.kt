@@ -101,7 +101,7 @@ class AlbumIngestActivity : Activity() {
         originals = button("允许原样读取照片") { requestOriginal() }
         notifications = button("开启通知栏备份进度") { allowNotifications() }
         state = label("").apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-        preview = AlbumIngestPreview(this, main, ::currentPreviewItem)
+        preview = AlbumIngestPreview(this, main, ::currentProcessingText)
         layout.addView(preview.view)
         counts = label("")
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { layout.addView(this) }
@@ -191,19 +191,21 @@ class AlbumIngestActivity : Activity() {
         }
     }
 
-    private fun currentPreviewItem(): IngestPreviewItem? {
-        if (!visible || busy || isDestroyed) return null
-        val current = batch?.takeIf { it.live && it.peer == IngestRuntime.pair(this)?.id } ?: return null
-        val item = IngestRuntime.currentPreview(current.id) ?: return null
-        if (item.trial) {
-            val uri = Uri.parse(item.uri)
-            if (checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) return null
+    private fun currentProcessingText(): AlbumProcessingText? {
+        if (!visible || !foreground || busy || isDestroyed) return null
+        val current = batch?.takeIf { it.live && it.peer == IngestRuntime.pair(this)?.id &&
+            IngestRuntime.executing(it.id) } ?: return null
+        val item = IngestRuntime.currentPreview(current.id)
+        val authorized = if (item == null) false else if (item.trial) {
+            checkUriPermission(Uri.parse(item.uri), android.os.Process.myPid(), android.os.Process.myUid(),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED
         } else {
+            // Partial-selection access cannot be inferred for a stored URI without querying
+            // the provider. Use a generic processing caption instead of a filename.
             val grant = media.scope()
-            if (!grant.selected && !(if (item.image) grant.images else grant.videos)) return null
+            if (item.image) grant.images else grant.videos
         }
-        return item
+        return AlbumProcessingText.from(item, true, authorized)
     }
 
     private fun render() {
