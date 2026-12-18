@@ -49,6 +49,7 @@ class AlbumIngestActivity : Activity() {
     private var inventoryGeneration = 0
     private lateinit var phoneCount: TextView
     private lateinit var state: TextView
+    private lateinit var receiverStatus: TextView
     private lateinit var preview: AlbumIngestPreview
     private lateinit var counts: TextView
     private lateinit var scope: TextView
@@ -83,6 +84,18 @@ class AlbumIngestActivity : Activity() {
             clipToPadding = true
         }
         backupList = list
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(SoulColors.bg)
+        }
+        receiverStatus = TextView(this).apply {
+            textSize = 14f
+            setTextColor(SoulColors.text)
+            setPadding(0, pad / 2, 0, pad / 2)
+            visibility = View.GONE
+        }
+        body.addView(receiverStatus, LinearLayout.LayoutParams(-1, -2))
+        body.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         fun label(value: String, size: Float = 15f) = TextView(this).apply {
             text = value; textSize = size; setTextColor(SoulColors.text)
             setPadding(0, pad / 3, 0, pad / 3); layout.addView(this)
@@ -113,7 +126,7 @@ class AlbumIngestActivity : Activity() {
         queueGallery = AlbumIngestQueueGallery(this, list, store, main) {
             queueTitle.text = "待传相册 · 读取失败，正在重试"
         }
-        appChrome = ThinkAlbumChrome(this, ThinkLastTab.BACKUP, "备份", updater, list)
+        appChrome = ThinkAlbumChrome(this, ThinkLastTab.BACKUP, "备份", updater, body)
         setContentView(appChrome.root)
         appChrome.root.requestApplyInsets()
         render()
@@ -226,8 +239,16 @@ class AlbumIngestActivity : Activity() {
         val anyScheduled = IngestRuntime.scheduled(this)
         val anotherRunning = anyScheduled && !running
         val live = b?.let { IngestRuntime.currentNotice(it.id) }
-        val grant = media.scope()
         val paired = IngestRuntime.pair(this)
+        val current = b?.takeIf { it.peer == paired?.id }
+        receiverStatus.visibility = if (current == null) View.GONE else View.VISIBLE
+        if (current != null) {
+            val sample = IngestRuntime.receiverSample(current.id)
+                ?: AlbumReceiverSample(phase = "等待安卓启动")
+            receiverStatus.text = sample.text(android.os.SystemClock.elapsedRealtime(), running,
+                current.state == "paused", current.sent, current.duplicate)
+        }
+        val grant = media.scope()
         val queueBatch = b?.takeIf { it.peer == paired?.id && it.scanned &&
             (showingTrial || grant.available) }
         val remaining = queueBatch?.let { AlbumIngestQueueWindow.pending(it.total, it.sent, it.duplicate, it.failed) } ?: 0
@@ -442,7 +463,6 @@ class AlbumIngestActivity : Activity() {
             }
         }
         busy = true; render()
-        if (action == "pause") IngestRuntime.stop(this)
         worker.execute {
             val saved = runCatching {
                 when (action) {
@@ -461,7 +481,12 @@ class AlbumIngestActivity : Activity() {
                         store.discardTrial(it)
                         IngestTrialAccess(applicationContext).clear()
                     }
-                    "pause" -> checkNotNull(existing).id.also { store.state(it, "paused") }
+                    "pause" -> checkNotNull(existing).id.also {
+                        // Persist the user's intent before canceling the OS job. A relaunched
+                        // job must see the paused checkpoint, even if the process died here.
+                        store.state(it, "paused")
+                        IngestRuntime.stop(this)
+                    }
                     "retry" -> checkNotNull(existing).id.also { store.retry(it) }
                     else -> checkNotNull(existing).id.also { store.state(it, "queued") }
                 }
@@ -474,6 +499,7 @@ class AlbumIngestActivity : Activity() {
                         trialBatch = null
                         IngestRuntime.stop(this)
                     } else if (action == "pause") {
+                        if (trialScope) trialBatch = snapshot else fullBatch = snapshot
                         val info = snapshot?.let(IngestNotice::batch) ?: IngestNotice(state = "paused")
                         IngestRuntime.notice(applicationContext, id, info)
                     } else {

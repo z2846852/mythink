@@ -69,6 +69,9 @@ internal object IngestRuntime {
     fun currentPreview(id: String): IngestPreviewItem? =
         active.get()?.takeIf { it.id == id && !it.stopped }?.preview()
 
+    fun receiverSample(id: String): AlbumReceiverSample? =
+        active.get()?.takeIf { it.id == id && it.ownsCheckpoint && !it.stopped }?.receiverSample()
+
     fun executing(id: String): Boolean = active.get()?.let { it.id == id && it.ownsCheckpoint && !it.stopped } == true
     fun lane(id: String): AlbumRunnerLane? = active.get()?.takeIf { it.id == id && !it.stopped }?.lane
     @Synchronized fun currentNotice(id: String): IngestNotice? =
@@ -407,6 +410,12 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
     @Volatile private var remote: IngestClient? = null
     @Volatile private var currentItem: IngestPreviewItem? = null
     fun preview() = if (stopped) null else currentItem
+    @Volatile private var receiver = AlbumReceiverSample()
+    fun receiverSample() = receiver
+    private fun phase(label: String) { receiver = receiver.copy(phase = label) }
+    private fun receiverReply(offset: Long = 0, terminal: Boolean = false) {
+        receiver = receiver.contact(SystemClock.elapsedRealtime(), offset, terminal)
+    }
     private data class TransferWork(val media: IngestMedia, val known: IngestHash? = null,
                                     val preflight: IngestPreflightOutcome = IngestPreflightOutcome.Deferred)
     private var lastNotice = 0L
@@ -481,6 +490,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                 if (trial) check(b.scanned && b.total in 1..AlbumTrial.MAX_PHOTOS && b.videos.found == 0)
                 // Register Window's batch early; its inventory can run during phone scanning.
                 // A failed connection must not prevent the phone from building its local inventory.
+                phase("连接电脑")
                 status("connecting")
                 val connection = runCatching {
                     val prefs = c.getSharedPreferences("computer_album_v1", Context.MODE_PRIVATE)
@@ -494,6 +504,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                     val api = IngestClient(perf) { ensurePair(pair, b); client.transferConnection(it, pair) }
                     remote = api
                     val limits = api.limits()
+                    receiverReply()
                     try { api.batch(id) } catch (e: IngestHttp) {
                         if (e.code !in setOf("INDEX_BUILDING", "INDEX_FAILED")) throw e
                     }
@@ -501,6 +512,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                 }
                 if (!b.scanned) {
                     check()
+                    phase("盘点相册")
                     status("scanning")
                     var images = 0
                     var videos = 0
@@ -519,12 +531,14 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                 val (api, limits) = connection.getOrThrow()
                 status("connecting")
                 api.batch(id)
+                receiverReply()
                 status("running")
                 val pending = ArrayDeque<TransferWork>()
                 while (true) {
                     ensurePair(pair, b)
                     if (pending.isEmpty()) {
                         if (!trial && !bulkRetry.disabled && api.preflightSupported && limits.preflightItems > 1 && limits.preflightBytes > 0) {
+                            phase("准备指纹")
                             val precomputed = ahead?.let { future ->
                                 try { future.get() } catch (e: ExecutionException) {
                                     throw (e.cause as? Exception ?: IOException(e))
@@ -544,8 +558,14 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                             // While Window compares/sends this page, read hashes for the next page.
                             // The producer never writes a checkpoint or opens an HTTPS uploader.
                             ahead = aheadWorker.submit<List<AheadHash>> { prepareAhead(b, pair, limits, excluded) }
+                            phase("与电脑核对指纹")
                             val outcomes = try {
-                                api.preflight(id, prepared, limits).also { bulkRetry.succeeded() }
+                                api.preflight(id, prepared, limits).also {
+                                    val receipts = it.filterIsInstance<IngestPreflightOutcome.Accepted>()
+                                    if (receipts.isNotEmpty()) receiverReply(
+                                        receipts.maxOf { it.receipt.offset }, receipts.any { it.receipt.done })
+                                    bulkRetry.succeeded()
+                                }
                             } catch (e: Exception) {
                                 if (!bulkRetry.isSafeToDefer(e)) throw e
                                 prepared.map { IngestPreflightOutcome.Deferred }
@@ -589,11 +609,14 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                             is IngestPreflightOutcome.Rejected -> throw IngestHttp(outcome.httpStatus, outcome.error)
                             else -> Unit
                         }
+                        if (known == null) phase("计算文件指纹")
                         val hash = known ?: hash(item, limits.file, trial).also { db { store.digest(id, item.id, it) }; known = it }
                         if (hash.count > limits.file) throw IngestSource("FILE_TOO_LARGE")
                         val staged = (work.preflight as? IngestPreflightOutcome.Accepted)?.receipt
+                        phase("上传或续传文件")
                         val reply = sendPrepared(api, item, hash, limits, trial, staged)
                         db { store.settled(id, item.id, reply.status) }
+                        receiverReply(reply.offset, terminal = reply.done)
                         perf.add(IngestPerfCounter.DONE)
                         if (reply.status == "duplicate") perf.add(IngestPerfCounter.DUPLICATE)
                     } catch (e: IngestSource) {
@@ -610,6 +633,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                     notice()
                 }
                 val end = store.snapshot(id)?.takeIf { it.live } ?: return
+                phase("生成备份清单")
                 val report = api.report(id, end.total, store.failures(id), end.failed)
                 check()
                 store.state(id, "finished", report = report)
@@ -629,6 +653,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                     }
                     return
                 }
+                phase("等待重试")
                 status("waiting", why)
                 try { Thread.sleep(delay) } catch (_: InterruptedException) { return }
                 delay = minOf(delay * 2, 60_000)
@@ -712,6 +737,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
             { media.stream(item, trial) }, ::check, { rate.beginItem(); perf.beginItem() }) {
             rate.ack(it, SystemClock.elapsedRealtime()); perf.ack(it)
             db { store.progress(id, item.id, it) }
+            receiverReply(it)
             notice()
         }
 

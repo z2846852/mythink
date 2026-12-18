@@ -109,6 +109,34 @@ class AlbumIngestPreflightTest {
             IngestReceipt("duplicate", row.hash.count), { error("unexpected local read") }, {}, {}, {})
         assertTrue(done.done)
     }
+    @Test fun freshRunnerReconcilesCompletedFileWhenPreviousPhoneLostCommitAck() {
+        val sentOffsets = mutableListOf<Long>()
+        var durableOffset = 0L
+        var committed = false
+        val fixture = object : IngestRemote {
+            override fun item(batch: String, media: IngestMedia, hash: IngestHash): IngestReceipt =
+                IngestReceipt(if (committed) "uploaded" else "pending", durableOffset)
+            override fun chunk(batch: String, id: String, offset: Long, data: ByteArray): IngestReceipt {
+                assertEquals(durableOffset, offset)
+                sentOffsets.add(offset)
+                durableOffset += data.size
+                return IngestReceipt("pending", durableOffset)
+            }
+            override fun complete(batch: String, id: String): IngestReceipt {
+                committed = true
+                throw java.io.EOFException("response lost after receiver commit")
+            }
+        }
+        assertThrows(java.io.EOFException::class.java) {
+            IngestPreflightTransfer.send(batch, row.media, row.hash, 4, fixture, null,
+                { ByteArrayInputStream(ByteArray(9)) }, {}, {}, {})
+        }
+        val recovered = IngestPreflightTransfer.send(batch, row.media, row.hash, 4, fixture, null,
+            { error("Receiver already settled this item; don't reopen or resend it") }, {}, {}, {})
+        assertEquals(IngestReceipt("uploaded", 9), recovered)
+        assertEquals(listOf(0L, 4L, 8L), sentOffsets)
+    }
+
     @Test fun onlyRepeatedTransientPreflightTroubleDegradesToPairedSingleItem() {
         val gate = AlbumPreflightRetry()
         val busy = IngestHttp(429, "BUSY")
