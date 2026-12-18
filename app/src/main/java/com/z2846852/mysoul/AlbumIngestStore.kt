@@ -86,6 +86,20 @@ internal class IngestStore private constructor(context: Context) :
         delete("item", "batch=?", arrayOf(id))
     }
 
+    fun autoCheckpoint(): AutoBackupCheckpoint? = readableDatabase.rawQuery(
+        "SELECT id,peer,scope,state,reason FROM batch WHERE scope=? LIMIT 1",
+        arrayOf(AlbumIngestAutoResumePolicy.FULL_SCOPE)).use { c ->
+        if (!c.moveToFirst()) null else AutoBackupCheckpoint(c.getString(0), c.getString(1),
+            c.getString(2), c.getString(3), c.getString(4))
+    }
+
+    fun retryAutoCheckpoint(batch: AutoBackupCheckpoint): Boolean {
+        if (!AlbumIngestAutoResumePolicy.retryableBlock(batch.state, batch.reason)) return false
+        return writableDatabase.update("batch", values { put("state", "waiting") },
+            "id=? AND peer=? AND scope=? AND state='blocked' AND reason=?",
+            arrayOf(batch.id, batch.peer, batch.scope, batch.reason)) == 1
+    }
+
     fun snapshot(trial: Boolean): IngestBatch? =
         snapshotWhere(if (trial) "b.scope=?" else "b.scope<>?", AlbumTrial.SCOPE)
     fun snapshot(id: String): IngestBatch? = snapshotWhere("b.id=?", id)

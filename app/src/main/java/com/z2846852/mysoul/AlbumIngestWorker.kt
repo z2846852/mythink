@@ -32,6 +32,7 @@ private const val STALE_NOTICE_ID = 0x5754
 internal const val INGEST_NOTICE_CHANNEL = "phone_album_ingest_v1"
 private const val BATCH = "batch"
 private const val TICKET = "album_launch_v2"
+private const val AUTOMATIC = "album_auto_resume"
 internal const val INGEST_OPEN_BATCH = "album_ingest_open_batch"
 private const val RETRY_BUDGET = 30L * 60_000
 
@@ -39,6 +40,9 @@ internal object IngestRuntime {
     private val active = AtomicReference<IngestRunner?>()
     private val serial = AlbumCheckpointSerial()
     private var benchmarkToken: Any? = null
+    private val autoReading = java.util.concurrent.atomic.AtomicBoolean()
+    private var lastAutoCheck = -5_000L
+    private var lastAutoAttempt: Pair<String, Long>? = null
     private data class LongLaunch(val id: String, val ticket: String, val at: Long, var bridgeAttempted: Boolean = false)
     private data class ShortLaunch(val id: String, val ticket: String, val lane: AlbumRunnerLane)
     private var launchingService: ShortLaunch? = null
@@ -92,10 +96,57 @@ internal object IngestRuntime {
         if (benchmarkToken === token) benchmarkToken = null
     }
 
+    /** Read only one batch identity off the UI thread. Start nothing until the same window is visible. */
+    fun resumeOptedIn(activity: android.app.Activity, stillVisible: () -> Boolean) {
+        if (Build.VERSION.SDK_INT < 34 || !stillVisible() || !activity.hasWindowFocus() ||
+            !AlbumIngestAutoResume.enabled(activity, pair(activity)) ||
+            scheduled(activity) || benchmarkRunning()) return
+        val now = SystemClock.elapsedRealtime()
+        synchronized(this) {
+            if (now - lastAutoCheck < 5_000L || !autoReading.compareAndSet(false, true)) return
+            lastAutoCheck = now
+        }
+        val context = activity.applicationContext
+        Thread({
+            val candidate = runCatching { IngestStore.open(context).autoCheckpoint() }.getOrNull()
+            val userStopped = AlbumIngestAutoResume.userStopped(context)
+            Handler(context.mainLooper).post {
+                try {
+                    val owner = activity
+                    val current = pair(context)
+                    val visible = !owner.isFinishing && !owner.isDestroyed && owner.hasWindowFocus() &&
+                        stillVisible()
+                    if (AlbumIngestAutoResumePolicy.mayLaunch(Build.VERSION.SDK_INT, candidate,
+                            AlbumIngestAutoResume.enabled(context, current), current?.id,
+                            AlbumIngestAutoResume.suppressedBatch(context), AlbumIngestAutoResume.fullGrant(context),
+                            visible, !scheduled(context) && !benchmarkRunning(),
+                            visible && runCatching { wifiEvidence(context) == AlbumWifiEvidence.READY }.getOrDefault(false),
+                            userStopped)) {
+                        checkNotNull(candidate)
+                        val previous = lastAutoAttempt
+                        if (previous?.first != candidate.id || now - previous.second >= 60_000L) {
+                            lastAutoAttempt = candidate.id to now
+                            start(owner, candidate.id, trial = false, automatic = true)
+                        }
+                    }
+                } finally {
+                    autoReading.set(false)
+                }
+            }
+        }, "album-auto-resume-check").start()
+    }
+
+    @Synchronized fun cancelAutomatic(c: Context) {
+        if (Build.VERSION.SDK_INT < 34) return
+        if (active.get()?.automatic == true || pendingLong(c)?.extras?.getBoolean(AUTOMATIC) == true) stop(c)
+    }
+
     /** The activity calls this after the user's visible Start/Continue has a durable batch. */
-    @Synchronized fun start(c: Context, id: String, trial: Boolean): Boolean {
+    @Synchronized fun start(c: Context, id: String, trial: Boolean, automatic: Boolean = false): Boolean {
         if (benchmarkToken != null || scheduled(c)) return false
-        if (Build.VERSION.SDK_INT >= 34) retireLegacy(c)
+        if (automatic && (trial || Build.VERSION.SDK_INT < 34 ||
+                !AlbumIngestAutoResume.enabled(c, pair(c)) || AlbumIngestAutoResume.suppressedBatch(c) == id)) return false
+        if (Build.VERSION.SDK_INT >= 34 && !automatic) retireLegacy(c)
         val ticket = java.util.UUID.randomUUID().toString()
         if (Build.VERSION.SDK_INT >= 34 &&
             AlbumBackupLaunchPolicy.initialLane(Build.VERSION.SDK_INT, trial) == AlbumRunnerLane.UIDT) {
@@ -112,6 +163,7 @@ internal object IngestRuntime {
                     .setExtras(PersistableBundle().apply {
                         putString(BATCH, id)
                         putString(TICKET, ticket)
+                        putBoolean(AUTOMATIC, automatic)
                     })
                 scheduler(c).schedule(builder.build()) == JobScheduler.RESULT_SUCCESS
             }.getOrDefault(false)
@@ -119,6 +171,8 @@ internal object IngestRuntime {
                 requestedLong = LongLaunch(id, ticket, SystemClock.elapsedRealtime())
                 return true
             }
+            // A visible opt-in resume must be accepted by UIDT. It never starts a service fallback.
+            if (automatic) return false
             // Only an already verified local route may start the small foreground fallback.
             return wifiEvidence(c) == AlbumWifiEvidence.READY &&
                 launchService(c, ShortLaunch(id, ticket, AlbumRunnerLane.TEMPORARY))
@@ -141,6 +195,7 @@ internal object IngestRuntime {
         val pendingTicket = pending.extras.getString(TICKET)
         // After a process restart the OS can still own the job; restore a fresh
         // foreground wait window only for this already user-requested live batch.
+        if (pending.extras.getBoolean(AUTOMATIC)) return AlbumBackupLaunchPolicy.waitingText(wifi, reason, false)
         val launch = requestedLong?.takeIf { it.id == id && it.ticket == pendingTicket }
             ?: pendingTicket?.takeIf { foreground && it.isNotBlank() }?.let {
                 LongLaunch(id, it, SystemClock.elapsedRealtime()).also { resumed -> requestedLong = resumed }
@@ -198,13 +253,16 @@ internal object IngestRuntime {
         val ticket = params.extras.getString(TICKET)
         val pending = pendingLong(c)?.takeIf { it.extras.getString(BATCH) == id } ?: return null
         if (!AlbumBackupLaunchPolicy.acceptsJob(params.jobId, ticket, pending.extras.getString(TICKET))) return null
+        val automatic = params.extras.getBoolean(AUTOMATIC)
+        if (automatic && (!AlbumIngestAutoResume.enabled(c, pair(c)) ||
+                AlbumIngestAutoResume.suppressedBatch(c) == id || !AlbumIngestAutoResume.fullGrant(c))) return null
         val held = active.get()
         if (!AlbumBackupLaunchPolicy.canClaim(id, AlbumRunnerLane.UIDT, held?.id, held?.lane)) return null
         // Stop the temporary owner before the new thread waits on the same serialized checkpoint lock.
         held?.stop()
         if (launchingService?.id == id) launchingService = null
         requestedLong = null
-        return IngestRunner(c.applicationContext, id, AlbumRunnerLane.UIDT).also(active::set)
+        return IngestRunner(c.applicationContext, id, AlbumRunnerLane.UIDT, automatic).also(active::set)
     }
 
     @Synchronized fun eligibleService(id: String?, ticket: String?): Boolean {
@@ -346,6 +404,8 @@ internal class AlbumIngestJob : JobService() {
             params.extras.getString(TICKET) != ticket) return false
         val previous = job
         previous?.stop(); job = null; ticket = null
+        if (params.stopReason == JobParameters.STOP_REASON_USER && previous != null)
+            AlbumIngestAutoResume.suppress(this, previous.id)
         val retry = params.stopReason != JobParameters.STOP_REASON_USER &&
             params.stopReason != JobParameters.STOP_REASON_CANCELLED_BY_APP
         if (retry && previous != null) IngestRuntime.interrupted(this, previous.id,
@@ -415,7 +475,8 @@ internal class AlbumIngestService : Service() {
     }
 }
 
-internal class IngestRunner(private val c: Context, val id: String, val lane: AlbumRunnerLane) {
+internal class IngestRunner(private val c: Context, val id: String, val lane: AlbumRunnerLane,
+                            val automatic: Boolean = false) {
     private val store = IngestStore.open(c)
     private val media = IngestMediaSource(c)
     @Volatile var thread: Thread? = null
@@ -434,6 +495,8 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
     private data class TransferWork(val media: IngestMedia, val known: IngestHash? = null,
                                     val preflight: IngestPreflightOutcome = IngestPreflightOutcome.Deferred)
     private var lastNotice = 0L
+    private var autoBinding: String? = null
+    private var approvedPair: AlbumPair? = null
     private val rate = AlbumTransferRate()
     private val perf = AlbumIngestPerf()
     fun performance() = perf.snapshot()
@@ -488,6 +551,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
             videos = IngestNoticeCounts(videos), state = "scanning")) { !stopped }
     }
     fun run() {
+        if (automatic && !runCatching { restoreAutoCheckpoint() }.getOrDefault(false)) return
         var delay = 2000L; var waitSince: Long? = null
         val repeats = mutableMapOf<String, Int>()
         val bulkRetry = AlbumPreflightRetry()
@@ -883,9 +947,26 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
             else -> null
         }
     }
+    private fun restoreAutoCheckpoint(): Boolean {
+        val approved = IngestRuntime.pair(c)
+        val checkpoint = store.autoCheckpoint()?.takeIf { it.id == id && it.peer == approved?.id } ?: return false
+        if (!AlbumIngestAutoResume.enabled(c, approved) || AlbumIngestAutoResume.suppressedBatch(c) == id ||
+            AlbumIngestAutoResume.userStopped(c) || !AlbumIngestAutoResume.fullGrant(c) ||
+            !AlbumIngestAutoResumePolicy.resumable(checkpoint.scope, checkpoint.state, checkpoint.reason)) return false
+        if (AlbumIngestAutoResumePolicy.retryableBlock(checkpoint.state, checkpoint.reason) &&
+            !store.retryAutoCheckpoint(checkpoint)) return false
+        approvedPair = approved
+        autoBinding = approved?.let(AlbumIngestAutoResume::binding)
+        return true
+    }
+
     private fun pair(batch: IngestBatch): AlbumPair {
         check()
-        return IngestRuntime.pair(c)?.takeIf { it.id == batch.peer } ?: throw IngestSource("PAIR_CHANGED")
+        val current = IngestRuntime.pair(c)?.takeIf { it.id == batch.peer } ?: throw IngestSource("PAIR_CHANGED")
+        if (automatic && (approvedPair?.pin != current.pin || approvedPair?.token != current.token ||
+                !AlbumIngestAutoResume.allows(c, autoBinding) || !AlbumIngestAutoResume.fullGrant(c) ||
+                AlbumIngestAutoResume.suppressedBatch(c) == id)) throw IngestSource("AUTO_REVOKED")
+        return current
     }
     private fun ensurePair(expected: AlbumPair, batch: IngestBatch) {
         val now = pair(batch)
@@ -933,6 +1014,8 @@ internal fun ingestError(code: String) = when (code) {
     "INGEST_DISABLED" -> "请在 Windows 相册开启手机备份并选择主相册目录"
     "INDEX_BUILDING" -> "电脑正在盘点已有素材"
     "LIBRARY_UNAVAILABLE" -> "Windows 主相册或存储盘暂不可用"
+    "INGEST_RESTARTING" -> "Windows 正在重启，已确认的断点保留"
+    "AUTO_REVOKED" -> "自动续传授权已关闭或照片权限已变更"
     "AUTH_FAILED" -> "电脑没有接受当前配对，请检查 Windows 端授权"
     "PIN_ERROR" -> "Windows 证书没有通过核对，未发送照片"
     "PAIR_CHANGED" -> "当前配对不是本批次的目标电脑"

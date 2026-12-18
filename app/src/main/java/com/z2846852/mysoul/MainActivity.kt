@@ -138,6 +138,12 @@ class MainActivity:Activity() {
             runCatching{MonthlyReviewReminder.update(this)}
         }
     }
+    override fun onWindowFocusChanged(hasFocus:Boolean){
+        super.onWindowFocusChanged(hasFocus)
+        if(hasFocus && bootUiBuilt){
+            IngestRuntime.resumeOptedIn(this){hasWindowFocus() && !isFinishing && !isDestroyed}
+        }
+    }
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent);setIntent(intent)
         val next=intent.getStringExtra(ThinkTabChrome.MAIN_EXTRA)

@@ -56,6 +56,7 @@ class AlbumIngestActivity : Activity() {
     private lateinit var scope: TextView
     private lateinit var progress: ProgressBar
     private lateinit var primary: Button
+    private lateinit var autoResume: Button
     private lateinit var permission: Button
     private lateinit var originals: Button
     private lateinit var notifications: Button
@@ -118,6 +119,7 @@ class AlbumIngestActivity : Activity() {
         trial = button("先试传照片（最多 5 张）") { chooseTrial() }
         mode = button("看另一批进度") { showingTrial = !showingTrial; render() }
         primary = button("开始备份") { primary() }
+        autoResume = button("自动续传：关") { chooseAutoResume() }
         button("性能诊断 · 最近 30 秒") { showPerformance() }
         button("局域网测速与提速实验") { showExperiments() }
         retry = button("重试可恢复的失败文件") { dispatch("retry") }
@@ -168,6 +170,7 @@ class AlbumIngestActivity : Activity() {
         queueGallery.start()
         render()
         continueAfterPermission()
+        maybeResume()
     }
     override fun onPause() { foreground = false; preview.stop(); queueGallery.stop(); super.onPause() }
     override fun onStop() { visible = false; uploadProbe?.cancel(); main.removeCallbacks(refresh); super.onStop() }
@@ -243,6 +246,10 @@ class AlbumIngestActivity : Activity() {
         val live = b?.let { IngestRuntime.currentNotice(it.id) }
         val paired = IngestRuntime.pair(this)
         val current = b?.takeIf { it.peer == paired?.id }
+        val optedIn = AlbumIngestAutoResume.enabled(this, paired)
+        autoResume.text = if (optedIn) "自动续传：开" else "自动续传：关"
+        autoResume.visibility = if (!showingTrial && Build.VERSION.SDK_INT >= 34) View.VISIBLE else View.GONE
+        autoResume.isEnabled = !busy && paired != null
         receiverStatus.visibility = if (current == null) View.GONE else View.VISIBLE
         if (current != null) {
             val sample = IngestRuntime.receiverSample(current.id)
@@ -360,6 +367,7 @@ class AlbumIngestActivity : Activity() {
                     render()
                     pendingTrial?.let { rows -> pendingTrial = null; dispatch("trial", rows) }
                     continueAfterPermission()
+                    maybeResume()
                 }.onFailure {
                     loaded = false; render(); state.text = "无法读取手机的本地备份进度"
                 }
@@ -436,6 +444,34 @@ class AlbumIngestActivity : Activity() {
         else if (b == null || b.state == "finished") dispatch("new")
         else dispatch("resume")
     }
+    private fun maybeResume() {
+        IngestRuntime.resumeOptedIn(this) {
+            visible && foreground && loaded && !busy && !showingTrial &&
+                pendingAction == null && pendingTrial == null && !isDestroyed
+        }
+    }
+
+    private fun chooseAutoResume() {
+        val pair = IngestRuntime.pair(this) ?: return
+        if (AlbumIngestAutoResume.enabled(this, pair)) {
+            if (AlbumIngestAutoResume.set(this, pair, false)) {
+                IngestRuntime.cancelAutomatic(this)
+                render()
+            } else Toast.makeText(this, "未能保存设置，请检查手机存储。", Toast.LENGTH_LONG).show()
+            return
+        }
+        AlertDialog.Builder(this).setTitle("自动续传未完成的备份")
+            .setMessage("从已配对电脑的断点继续。仅全量授权、同一 Wi-Fi，不用移动数据；不会自动新建备份。Android 可能让原任务继续，未续上时打开 My Think 会尝试恢复。手动暂停或系统明确停止后，需要点继续。")
+            .setNegativeButton("取消", null).setPositiveButton("允许自动续传") { _, _ ->
+                val current = IngestRuntime.pair(this)
+                if (current?.id == pair.id && current.pin == pair.pin && current.token == pair.token &&
+                    AlbumIngestAutoResume.set(this, pair, true)) {
+                    render()
+                    maybeResume()
+                } else Toast.makeText(this, "设置未保存，请检查配对或手机存储。", Toast.LENGTH_LONG).show()
+            }.show()
+    }
+
     private fun confirmReplace() {
         val isTrial = showingTrial
         val action = if (isTrial) "仅放弃本次试传" else "重新盘点"
@@ -487,12 +523,15 @@ class AlbumIngestActivity : Activity() {
                         // Persist the user's intent before canceling the OS job. A relaunched
                         // job must see the paused checkpoint, even if the process died here.
                         store.state(it, "paused")
+                        if (!trialScope) AlbumIngestAutoResume.suppress(this, it)
                         IngestRuntime.stop(this)
                     }
                     "retry" -> checkNotNull(existing).id.also { store.retry(it) }
                     else -> checkNotNull(existing).id.also { store.state(it, "queued") }
                 }
             }
+            if (saved.isSuccess && !trialScope && action in setOf("new", "retry", "resume"))
+                AlbumIngestAutoResume.userContinued(this)
             val snapshot = saved.getOrNull()?.let { id -> runCatching { store.snapshot(id) }.getOrNull() }
             main.post {
                 busy = false
