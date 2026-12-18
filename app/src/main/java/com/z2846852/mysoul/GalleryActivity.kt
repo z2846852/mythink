@@ -25,7 +25,6 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
 import android.widget.*
 import java.time.Instant
 import java.time.LocalDate
@@ -38,6 +37,7 @@ import java.util.concurrent.TimeUnit
 /** Local media workspace; pending intents are never presented as remote success. */
 class GalleryActivity:Activity(){
     private val updater by lazy{albumUpdater(this)}
+    private lateinit var appChrome:ThinkAlbumChrome
     private data class Item(val observation:MediaObservation,val name:String,val album:String,val date:String,val fallback:Boolean,val video:Boolean,val kind:GalleryTimeline.Kind,val time:Long){
         val key=observation.key()
         val uri get()=Uri.parse(observation.uri)
@@ -247,40 +247,26 @@ class GalleryActivity:Activity(){
         scope=runCatching{GalleryDateScope(galleryPrefs.getBoolean("scope_all",false),galleryPrefs.getString("scope_day",null),galleryPrefs.getString("scope_start",null),galleryPrefs.getString("scope_end",null))}.getOrDefault(GalleryDateScope())
         restoreKey=galleryPrefs.getString("anchor",null)
         val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(SoulColors.bg);isFocusableInTouchMode=true}
-        root.setOnApplyWindowInsetsListener{v,insets->
-            if(Build.VERSION.SDK_INT>=30){
-                val b=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(b.left+dp(8),b.top+dp(4),b.right+dp(8),b.bottom+dp(4))
-            }else{
-                @Suppress("DEPRECATION")
-                v.setPadding(dp(8)+insets.systemWindowInsetLeft,insets.systemWindowInsetTop,dp(8)+insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
-            };insets
-        }
+        val fixedTools=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        root.addView(fixedTools)
         browseHeader=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(0,dp(2),0,dp(2))}
-        header.addView(toolbarChip("‹"){if(scope.active&&day!=null)closeDay() else finish()}.apply{contentDescription="返回"},
-            LinearLayout.LayoutParams(dp(44),dp(46)))
-        header.addView(label("手机相册").apply{
-            textSize=16f;maxLines=1;setTypeface(typeface,Typeface.BOLD);gravity=Gravity.CENTER
-            setPadding(0,0,0,0)
-        },LinearLayout.LayoutParams(0,dp(46),1f))
         header.addView(toolbarChip("电脑相册"){
-            startActivity(Intent(this, ComputerAlbumActivity::class.java))
+            ThinkTabChrome.open(this,ThinkLastTab.COMPUTER)
         }.apply{
             setTextColor(SoulColors.green)
             setTypeface(typeface,Typeface.BOLD)
             contentDescription="打开电脑相册，浏览和筛选照片"
-        }, LinearLayout.LayoutParams(dp(70),dp(46)).apply{marginEnd=dp(5)})
+        }, LinearLayout.LayoutParams(0,dp(46),1f).apply{marginEnd=dp(5)})
         header.addView(toolbarChip("搜索"){
             val show=searchPanel.visibility!=View.VISIBLE
             searchPanel.visibility=if(show)View.VISIBLE else View.GONE
             val keyboard=getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             if(show){search.requestFocus();search.post{keyboard?.showSoftInput(search,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)}}
             else {search.text.clear();keyboard?.hideSoftInputFromWindow(search.windowToken,0);search.clearFocus()}
-        },LinearLayout.LayoutParams(dp(60),dp(46)).apply{marginEnd=dp(5)})
-        header.addView(toolbarChip("更新"){updater.recordInstalledVersion();updater.checkAndUpdate()}.apply{contentDescription="检查并更新 My Think"},LinearLayout.LayoutParams(dp(48),dp(46)).apply{marginEnd=dp(4)})
+        },LinearLayout.LayoutParams(0,dp(46),1f).apply{marginEnd=dp(5)})
         header.addView(toolbarChip("⋯"){showMenu()}.apply{contentDescription="更多相册操作"},LinearLayout.LayoutParams(dp(46),dp(46)))
-        root.addView(header)
+        fixedTools.addView(header)
         val controls=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(0,0,0,dp(6))}
         fun chip(control:Button){controls.addView(control,LinearLayout.LayoutParams(0,dp(44),1f).apply{marginEnd=dp(4)})}
         calendarButton=toolbarChip("日历"){
@@ -296,12 +282,12 @@ class GalleryActivity:Activity(){
             renderDay()
         };chip(filterToggleButton)
         mealButton=toolbarChip("餐照"){galleryMeals.open(mealDay())};chip(mealButton)
-        updateMealBadge();root.addView(controls)
+        updateMealBadge();fixedTools.addView(controls)
         searchPanel=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;visibility=View.GONE}
         search=EditText(this).apply{
             hint="搜索文件名、相册、日期或标签";isSingleLine=true;textSize=14f;setPadding(dp(9),0,dp(9),0)
         }
-        searchPanel.addView(search,LinearLayout.LayoutParams(0,dp(46),1f));root.addView(searchPanel)
+        searchPanel.addView(search,LinearLayout.LayoutParams(0,dp(46),1f));fixedTools.addView(searchPanel)
         filterPanel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
         val basicFilters=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         stateFilter=Spinner(this).apply{
@@ -328,9 +314,9 @@ class GalleryActivity:Activity(){
         }
         filterPanel.addView(visualStatus,LinearLayout.LayoutParams(-1,-2))
         filterPanel.addView(visualProgress,LinearLayout.LayoutParams(-1,dp(10)))
-        root.addView(filterPanel)
+        fixedTools.addView(filterPanel)
         status=label("").apply{textSize=12f;setTextColor(SoulColors.muted);setPadding(dp(8),dp(5),dp(8),dp(5))}
-        root.addView(status)
+        fixedTools.addView(status)
         memoryButton=button("那年今日"){openMemory()}.apply{
             visibility=View.GONE;gravity=Gravity.START or Gravity.CENTER_VERTICAL
             setTextColor(SoulColors.blue)
@@ -508,7 +494,8 @@ class GalleryActivity:Activity(){
             override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){queueSearch()}
             override fun afterTextChanged(s:Editable?){}
         })
-        setContentView(root);root.requestApplyInsets()
+        appChrome=ThinkAlbumChrome(this,ThinkLastTab.GALLERY,"相册",updater,root,fixedTools)
+        setContentView(appChrome.root);appChrome.root.requestApplyInsets()
         val imageUris=linkedSetOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
         val videoUris=linkedSetOf(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
         if(Build.VERSION.SDK_INT>=29){
@@ -682,6 +669,7 @@ class GalleryActivity:Activity(){
     override fun onResume(){
         super.onResume()
         ThinkLastTab.save(this,ThinkLastTab.GALLERY)
+        if(::appChrome.isInitialized)appChrome.showBars()
         galleryForeground=true
         galleryMeals.refreshDay(mealDay(),false)
         val signature=permissions().joinToString(","){granted(it).toString()}
@@ -1247,7 +1235,12 @@ class GalleryActivity:Activity(){
         setScope(GalleryDateScope())
     }
     @Deprecated("Deprecated in Android")
-    override fun onBackPressed(){if(selectionMode){selectionMode=false;selected.clear();renderSelection()}else if(scope.active)closeDay()else super.onBackPressed()}
+    override fun dispatchTouchEvent(event:MotionEvent):Boolean{
+        if(::appChrome.isInitialized&&::grid.isInitialized)
+            appChrome.observe(event,grid,!selectionMode&&!filtersOpen&&searchPanel.visibility!=View.VISIBLE)
+        return super.dispatchTouchEvent(event)
+    }
+    override fun onBackPressed(){if(::appChrome.isInitialized&&appChrome.immersive){appChrome.showBars();return};if(selectionMode){selectionMode=false;selected.clear();renderSelection()}else if(scope.active)closeDay()else super.onBackPressed()}
     private fun logSelectedMeals(){
         if(!selectionMode||selected.isEmpty())return
         if(galleryMeals.hasBatch()){galleryMeals.offerBatchResume();return}
@@ -1484,7 +1477,7 @@ class GalleryActivity:Activity(){
         val options = arrayOf("待复核的手机照片", "手机待发 · $count 项", "已发到电脑", "打开电脑相册 → 文件互传")
         showSecureReviewDialog(AlertDialog.Builder(this).setTitle("手机复核箱")
             .setItems(options) { _, index ->
-                if (index == 3) startActivity(Intent(this, ComputerAlbumActivity::class.java))
+                if (index == 3) ThinkTabChrome.open(this,ThinkLastTab.COMPUTER)
                 else {
                     stateFilter.setSelection(index + 8)
                     filtersOpen = true

@@ -73,7 +73,9 @@ class MainActivity:Activity() {
         bootApp.phase="恢复界面状态"
         val discardState=bootApp.discardSavedState()
         super.onCreate(if(discardState)null else state)
-        val lastEntry=if(discardState) ThinkLastTab.main(0) else ThinkLastTab.read(this)
+        val requestedTab=intent.getStringExtra(ThinkTabChrome.MAIN_EXTRA)?.takeIf { it.startsWith("main:") && ThinkLastTab.valid(it) }
+        val requestedSettings=intent.getStringExtra(ThinkTabChrome.SETTINGS_EXTRA)?.takeIf(ThinkLastTab::valid)
+        val lastEntry=if(discardState) ThinkLastTab.main(0) else requestedTab ?: if(requestedSettings!=null) ThinkLastTab.main(0) else ThinkLastTab.read(this)
         bootApp.phase="读取更新版本"
         val oldVersionPrefs=getSharedPreferences("mykit-update-z2846852:mysoul",MODE_PRIVATE)
         val nextVersionPrefs=getSharedPreferences("mykit-update-z2846852:mythink",MODE_PRIVATE)
@@ -97,13 +99,16 @@ class MainActivity:Activity() {
             val special=intent.getBooleanExtra(MonthlyReviewReminder.EXTRA,false)||intent.getBooleanExtra("open_diary",false)
             show(if(intent.getBooleanExtra(MonthlyReviewReminder.EXTRA,false))3 else if(intent.getBooleanExtra("open_diary",false))2 else ThinkLastTab.mainIndex(lastEntry))
             bootUiBuilt=true
-            if(!special&&state==null&&!discardState){
+            if(!special&&state==null&&!discardState&&requestedSettings==null){
                 when(lastEntry){
                     ThinkLastTab.GALLERY->openGallery()
-                    ThinkLastTab.COMPUTER->startActivity(Intent(this,ComputerAlbumActivity::class.java))
+                    ThinkLastTab.COMPUTER->ThinkTabChrome.open(this,ThinkLastTab.COMPUTER)
                     ThinkLastTab.BACKUP->openBackup()
                 }
             }
+            intent.removeExtra(ThinkTabChrome.MAIN_EXTRA)
+            intent.removeExtra(ThinkTabChrome.SETTINGS_EXTRA)
+            if(requestedSettings!=null) settings(requestedSettings)
         }catch(error:RuntimeException){
             runCatching{bootApp.record(error)}
             val fallback=LinearLayout(this).apply{
@@ -135,16 +140,18 @@ class MainActivity:Activity() {
     }
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent);setIntent(intent)
+        val next=intent.getStringExtra(ThinkTabChrome.MAIN_EXTRA)
+        val from=intent.getStringExtra(ThinkTabChrome.SETTINGS_EXTRA)?.takeIf(ThinkLastTab::valid)
+        intent.removeExtra(ThinkTabChrome.MAIN_EXTRA)
+        intent.removeExtra(ThinkTabChrome.SETTINGS_EXTRA)
         if(intent.getBooleanExtra("open_diary",false)&&screen!=2)show(2)
+        else if(next?.startsWith("main:")==true&&ThinkLastTab.valid(next))openFeatureTab(ThinkLastTab.mainIndex(next))
+        if(from!=null)settings(from)
     }
-    private fun openBackup(){
-        ThinkLastTab.save(this,ThinkLastTab.BACKUP)
-        startActivity(Intent(this,AlbumIngestActivity::class.java))
-    }
+    private fun openBackup(){ThinkTabChrome.open(this,ThinkLastTab.BACKUP)}
     private fun openGallery(){
-        ThinkLastTab.save(this,ThinkLastTab.GALLERY)
         featureUsage.record(ThinkFeature.ALBUM)
-        startActivity(Intent(this,GalleryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        ThinkTabChrome.open(this,ThinkLastTab.GALLERY)
     }
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     private fun shape(color:Int,radius:Int=16,border:Int?=null)=GradientDrawable().apply{
@@ -191,15 +198,12 @@ class MainActivity:Activity() {
         val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         if(n==2){
             val inBook=diaryBook!=null
-            if(inBook)header.addView(diaryTap("‹","返回书架",24f){diaryBack()},LinearLayout.LayoutParams(dp(40),dp(48)))
-            val title=diaryText(if(inBook)diaryBook.orEmpty() else "日记",22f,colors.text,true)
-            title.gravity=Gravity.CENTER_VERTICAL
-            header.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
-            if(!inBook){
-                header.addView(diaryTap("设置","设置",14f){settings()},LinearLayout.LayoutParams(dp(52),dp(48)))
-                header.addView(diaryTap("更新","检查并更新 My Think",14f){updater.checkAndUpdate()},LinearLayout.LayoutParams(dp(52),dp(48)))
-            }
-            root.addView(header)
+            if(inBook){
+                header.addView(diaryTap("‹","返回书架",24f){diaryBack()},LinearLayout.LayoutParams(dp(40),dp(48)))
+                val title=diaryText(diaryBook.orEmpty(),22f,colors.text,true).apply{gravity=Gravity.CENTER_VERTICAL}
+                header.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
+                root.addView(header)
+            }else root.addView(ThinkTabChrome.header(this,"日记",{settings()},{updater.checkAndUpdate()}))
             diaryChrome=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
             root.addView(diaryChrome)
         }else if(n==0){
@@ -222,40 +226,17 @@ class MainActivity:Activity() {
         }
         // Same compact installed-version row as My Plan; keep book reading immersive.
         if(n!=7&&(n!=2||diaryBook==null)){
-            val releaseLine=updater.versionSummary().replace("（尚无本机记录）","").replace("版本："," ")
-            root.addView(diaryText(releaseLine,11f,colors.muted).apply{
-                setPadding(dp(6),dp(1),dp(6),dp(6));maxLines=2
-            },LinearLayout.LayoutParams(-1,-2))
+            root.addView(ThinkTabChrome.version(this,updater),LinearLayout.LayoutParams(-1,-2))
         }
         val scroll=ScrollView(this).apply{isFillViewport=true;clipToPadding=n==2;isVerticalScrollBarEnabled=n!=1&&n!=2}
         body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(0,dp(if(n==1)0 else 6),0,dp(if(n==1)4 else 10))}
         if(n==6||n==7)root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
         else {scroll.addView(body);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))}
-        val nav=LinearLayout(this).apply{background=shape(colors.panel,22,colors.line);setPadding(dp(4),dp(5),dp(4),dp(5))}
-        val glyphs=listOf("◉","⌘","▤","◇","⇅","¥","✧","▥")
-        listOf(0,2,3,6,5,7).forEach{i->
-            val pendingReview=i==3&&runCatching{MonthlyReviewStore(this).pending().isNotEmpty()}.getOrDefault(false)
-            val t=tabs[i]+if(pendingReview)" ●" else ""
-            val item=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6));isFocusable=true;isClickable=true;contentDescription=t;isSelected=i==n
-                if(i==n)background=shape(colors.selected,16);setOnClickListener{openFeatureTab(i)}}
-            val symbol=TextView(this).apply{text=glyphs[i];textSize=20f;gravity=Gravity.CENTER;setTextColor(if(pendingReview)Color.rgb(215,65,65) else if(i==n)colors.purple else colors.muted)}
-            val caption=TextView(this).apply{text=t;textSize=11f;gravity=Gravity.CENTER
-                maxLines=1;setAutoSizeTextTypeUniformWithConfiguration(9,11,1,android.util.TypedValue.COMPLEX_UNIT_SP)
-                setTextColor(if(i==n)colors.text else colors.muted)}
-            item.addView(symbol);item.addView(caption);nav.addView(item,LinearLayout.LayoutParams(0,-2,1f))
-            if(i==2){
-                val galleryTab=LinearLayout(this).apply{
-                    orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6));isFocusable=true;isClickable=true;contentDescription="相册";setOnClickListener{openGallery()}
-                }
-                galleryTab.addView(TextView(this).apply{text="▧";textSize=20f;gravity=Gravity.CENTER;setTextColor(colors.muted)})
-                galleryTab.addView(TextView(this).apply{text="相册";textSize=11f;gravity=Gravity.CENTER;setTextColor(colors.muted)})
-                nav.addView(galleryTab,LinearLayout.LayoutParams(0,-2,1f))
-                val backupTab=LinearLayout(this).apply{
-                    orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6));isFocusable=true;isClickable=true;contentDescription="相册备份";setOnClickListener{openBackup()}
-                }
-                backupTab.addView(TextView(this).apply{text="⇧";textSize=20f;gravity=Gravity.CENTER;setTextColor(colors.muted)})
-                backupTab.addView(TextView(this).apply{text="备份";textSize=11f;maxLines=1;gravity=Gravity.CENTER;setTextColor(colors.muted)})
-                nav.addView(backupTab,LinearLayout.LayoutParams(0,-2,1f))
+        val nav=ThinkTabChrome.navigation(this,ThinkLastTab.main(n)){next->
+            when(next){
+                ThinkLastTab.GALLERY->openGallery()
+                ThinkLastTab.BACKUP->openBackup()
+                else->openFeatureTab(ThinkLastTab.mainIndex(next))
             }
         }
         if(n!=2||diaryBook==null)root.addView(nav)
@@ -264,7 +245,7 @@ class MainActivity:Activity() {
             0->home();2->diary();3->brain();4->sync();5->finance();6->horizon()
             7->{
                 if (token.isNotBlank() && txtSource == null) txtSource = DiaryRemote(applicationContext,token,bootApp.txtShelfCache.session())
-                txtPage = TxtShelfPage(this,body,nav,txtSource,txtWorker,::settings).also { it.open() }
+                txtPage = TxtShelfPage(this,body,nav,txtSource,txtWorker,{settings()}).also { it.open() }
             }
         }
     }
@@ -839,12 +820,14 @@ class MainActivity:Activity() {
         }
     }
 
-    private fun settings(){
+    private fun settings(returnTab:String?=null){
+        fun returnToTab(){if(returnTab!=null)ThinkTabChrome.open(this,returnTab)}
         val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(4),dp(16),dp(12))}
         val scroll=ScrollView(this).apply{addView(panel)}
         label(panel,updater.versionSummary(),15f)
         val dialog=AlertDialog.Builder(this).setTitle("设置").setView(scroll)
-            .setPositiveButton("保存",null).setNegativeButton("关闭",null).create()
+            .setPositiveButton("保存",null).setNegativeButton("关闭"){_,_->returnToTab()}.create()
+        dialog.setOnCancelListener{returnToTab()}
         button(panel,"检查并更新"){dialog.dismiss();updater.menu()}
         button(panel,"更新与错误日志"){dialog.dismiss();bootApp.showDiagnostics(this)}
         button(panel,"个人记录同步"){dialog.dismiss();show(4)}
@@ -882,7 +865,7 @@ class MainActivity:Activity() {
                 if(t.isBlank())vault.delete("pat") else vault.write("pat",t)
                 token=t;owner=o;vaultError=""
                 prefs.edit().putString("owner",owner).apply()
-                dialog.dismiss();show(screen);diaryDaily()
+                dialog.dismiss();show(screen);diaryDaily();returnToTab()
             }catch(e:Exception){toast("无法保存凭据")}
         }
     }

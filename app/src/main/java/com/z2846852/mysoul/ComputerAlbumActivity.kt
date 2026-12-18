@@ -22,7 +22,6 @@ import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
 import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
@@ -39,6 +38,7 @@ import java.util.concurrent.TimeUnit
 /** Read-only photos. Only explicit review decisions can be sent to the paired PC. */
 class ComputerAlbumActivity : Activity() {
     private val updater by lazy { albumUpdater(this) }
+    private lateinit var appChrome: ThinkAlbumChrome
     private companion object { const val SCAN_ADDRESS = 4310 }
     private var transfer: AlbumTransferPanel? = null
     private var scanning = false
@@ -110,43 +110,22 @@ class ComputerAlbumActivity : Activity() {
         shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(SoulColors.bg)
-            setOnApplyWindowInsetsListener { v, insets ->
-                if (Build.VERSION.SDK_INT >= 30) {
-                    val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                    v.setPadding(b.left + dp(8), b.top + dp(6), b.right + dp(8), b.bottom)
-                } else {
-                    @Suppress("DEPRECATION")
-                    v.setPadding(dp(8) + insets.systemWindowInsetLeft, insets.systemWindowInsetTop + dp(6),
-                        dp(8) + insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
-                }
-                insets
-            }
         }
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         gallery = root
         shell.addView(root, LinearLayout.LayoutParams(-1, -1))
+        val fixedTools = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(fixedTools)
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        bar.addView(chip("‹ 返回") { finish() }.apply { contentDescription = "返回上一级" },
-            LinearLayout.LayoutParams(dp(66), dp(46)))
-        bar.addView(TextView(this).apply {
-            text = "电脑相册"
-            gravity = Gravity.CENTER
-            textSize = 17f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(SoulColors.text)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(chip("手机相册") { ThinkTabChrome.open(this, ThinkLastTab.GALLERY) },
+            LinearLayout.LayoutParams(0, dp(46), 1f))
         bar.addView(chip("扫码连接") { scanAddress() }.apply { contentDescription = "扫描电脑相册二维码" },
-            LinearLayout.LayoutParams(dp(80), dp(46)))
-        bar.addView(chip("更新") { updater.recordInstalledVersion(); updater.checkAndUpdate() }, LinearLayout.LayoutParams(dp(48), dp(46)))
+            LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(4) })
         forget = chip("⋯") { connectionMenu() }
         bar.addView(forget, LinearLayout.LayoutParams(dp(44), dp(46)).apply { marginStart = dp(4) })
-        root.addView(bar)
-        // Keep resume/status reachable even when the paired Windows computer is offline.
-        root.addView(chip("备份手机相册到电脑") {
-            startActivity(Intent(this, AlbumIngestActivity::class.java))
-        }, LinearLayout.LayoutParams(-1, dp(44)).apply { bottomMargin = dp(4) })
+        fixedTools.addView(bar)
         foldersBar = android.widget.HorizontalScrollView(this).apply { visibility = View.GONE }
-        root.addView(foldersBar, LinearLayout.LayoutParams(-1, dp(48)))
+        fixedTools.addView(foldersBar, LinearLayout.LayoutParams(-1, dp(48)))
         browseActions = LinearLayout(this).apply { visibility = View.GONE }
         fun mode(button: Button, weight: Float = 1f): Button {
             button.setPadding(dp(2), 0, dp(2), 0)
@@ -175,9 +154,9 @@ class ComputerAlbumActivity : Activity() {
             val credential = pair ?: return@chip
             openTransfer(current, credential)
         }, 1.16f)
-        root.addView(browseActions)
+        fixedTools.addView(browseActions)
         activeFilters = LinearLayout(this).apply { visibility = View.GONE }
-        root.addView(activeFilters)
+        fixedTools.addView(activeFilters)
         val tools = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE }
         connectTools = tools
         hostInput = EditText(this).apply {
@@ -195,7 +174,7 @@ class ComputerAlbumActivity : Activity() {
             chip(label, tap), LinearLayout.LayoutParams(-2, dp(44)).apply { marginStart = dp(3) }
         )
         tool("连接") { fromInput(false) }
-        root.addView(tools)
+        fixedTools.addView(tools)
         val info = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(5), dp(8), dp(5), dp(8))
@@ -211,7 +190,7 @@ class ComputerAlbumActivity : Activity() {
         info.addView(state, LinearLayout.LayoutParams(0, -2, 1f))
         action = chip("") {}
         info.addView(action, LinearLayout.LayoutParams(-2, dp(46)).apply { marginStart = dp(6) })
-        root.addView(info)
+        fixedTools.addView(info)
         grid = AlbumPhotoGrid(this).apply {
             hint = { photos.getOrNull(it)?.date?.ifEmpty { null } ?: "电脑相册" }
             nearEnd = ::offerNext
@@ -219,8 +198,9 @@ class ComputerAlbumActivity : Activity() {
             setOnItemClickListener { _, _, position, _ -> openPhoto(position) }
         }
         root.addView(grid.viewport, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(shell)
-        shell.requestApplyInsets()
+        appChrome = ThinkAlbumChrome(this, ThinkLastTab.COMPUTER, "电脑相册", updater, shell, fixedTools)
+        setContentView(appChrome.root)
+        appChrome.root.requestApplyInsets()
     }
 
     private fun openPhoto(position: Int) {
@@ -267,15 +247,24 @@ class ComputerAlbumActivity : Activity() {
     override fun onResume() {
         super.onResume()
         ThinkLastTab.save(this, ThinkLastTab.COMPUTER)
+        if (::appChrome.isInitialized) appChrome.showBars()
         review?.resumeReview()
+    }
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (::appChrome.isInitialized && ::grid.isInitialized) appChrome.observe(event, grid.viewport,
+            review == null && transfer == null)
+        return super.dispatchTouchEvent(event)
     }
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (::appChrome.isInitialized && appChrome.immersive) { appChrome.showBars(); return }
         if (transfer != null) closeTransfer() else review?.goBack() ?: super.onBackPressed()
     }
 
     private fun openTransfer(current: AlbumClient, credential: AlbumPair) {
+        appChrome.showBars()
         reset()
         gallery.visibility = View.GONE
         val panel = AlbumTransferPanel(this, current, credential, ::closeTransfer)
@@ -295,6 +284,7 @@ class ComputerAlbumActivity : Activity() {
 
     private fun openReview(current: AlbumClient, credential: AlbumPair, automatic: Boolean = false) {
         if (review != null) return
+        appChrome.showBars()
         reset()
         report?.dismiss()
         if (!automatic) preferences.edit().putString("albumView", "groups").apply()

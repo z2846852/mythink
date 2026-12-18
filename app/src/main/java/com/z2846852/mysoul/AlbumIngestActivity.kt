@@ -12,7 +12,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
-import android.view.WindowInsets
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -25,6 +24,8 @@ class AlbumIngestActivity : Activity() {
     private companion object { const val ACCESS = 4870; const val ORIGINAL = 4871; const val NOTICES = 4872; const val TRIAL = 4873 }
     private val worker = Executors.newSingleThreadExecutor()
     private val updater by lazy { albumUpdater(this) }
+    private lateinit var appChrome: ThinkAlbumChrome
+    private lateinit var backupList: ListView
     private val inventoryWorker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { IngestStore.open(this) }
@@ -78,14 +79,10 @@ class AlbumIngestActivity : Activity() {
             setBackgroundColor(SoulColors.bg)
             divider = null
             setItemsCanFocus(true)
-            setPadding(pad, pad, pad, pad)
+            setPadding(0, 0, 0, pad)
             clipToPadding = true
         }
-        if (Build.VERSION.SDK_INT >= 30) list.setOnApplyWindowInsetsListener { v, insets ->
-            val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            v.setPadding(b.left + pad, b.top + pad, b.right + pad, b.bottom + pad)
-            insets
-        }
+        backupList = list
         fun label(value: String, size: Float = 15f) = TextView(this).apply {
             text = value; textSize = size; setTextColor(SoulColors.text)
             setPadding(0, pad / 3, 0, pad / 3); layout.addView(this)
@@ -93,15 +90,6 @@ class AlbumIngestActivity : Activity() {
         fun button(value: String, run: () -> Unit) = Button(this).apply {
             text = value; setAllCaps(false); setOnClickListener { run() }; layout.addView(this)
         }
-        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        top.addView(Button(this).apply {
-            text = "‹ 返回"; setAllCaps(false); setOnClickListener { finish() }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        top.addView(Button(this).apply {
-            text = "更新"; setAllCaps(false); setOnClickListener { updater.recordInstalledVersion(); updater.checkAndUpdate() }
-        }, LinearLayout.LayoutParams(-2, -2))
-        layout.addView(top)
-        label("手机相册备份", 23f)
         label("只在同一局域网复制到已配对的 Windows，不删除手机原件、不搬动电脑已有文件。隐私相册、未授权与纯云端内容不在范围内。")
         scope = label("")
         phoneCount = label("")
@@ -125,9 +113,20 @@ class AlbumIngestActivity : Activity() {
         queueGallery = AlbumIngestQueueGallery(this, list, store, main) {
             queueTitle.text = "待传相册 · 读取失败，正在重试"
         }
-        setContentView(list)
-        list.requestApplyInsets()
+        appChrome = ThinkAlbumChrome(this, ThinkLastTab.BACKUP, "备份", updater, list)
+        setContentView(appChrome.root)
+        appChrome.root.requestApplyInsets()
         render()
+    }
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (::appChrome.isInitialized && ::backupList.isInitialized) appChrome.observe(event, backupList)
+        return super.dispatchTouchEvent(event)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (::appChrome.isInitialized && appChrome.immersive) { appChrome.showBars(); return }
+        super.onBackPressed()
     }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("showing_trial", showingTrial)
@@ -149,6 +148,7 @@ class AlbumIngestActivity : Activity() {
         super.onPostResume()
         foreground = true
         ThinkLastTab.save(this, ThinkLastTab.BACKUP)
+        if (::appChrome.isInitialized) appChrome.showBars()
         preview.start()
         queueGallery.start()
         render()
