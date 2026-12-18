@@ -152,7 +152,9 @@ internal class AlbumClient private constructor(
     }
 
     @Volatile private var observed: String? = null
-    private val socketFactory = SSLContext.getInstance("TLS").apply {
+    private val tlsSockets = java.util.concurrent.atomic.AtomicLong()
+    internal fun tlsSocketCreations(): Long = tlsSockets.get()
+    private val pinnedSocketFactory = SSLContext.getInstance("TLS").apply {
         init(null, arrayOf(object : X509TrustManager {
             override fun getAcceptedIssuers() = emptyArray<X509Certificate>()
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
@@ -173,6 +175,30 @@ internal class AlbumClient private constructor(
             }
         }), null)
     }.socketFactory
+    // Observe socket construction without modifying socket configuration, trust, or hostname verification.
+    // Keep one factory identity per pinned endpoint so Android's HTTPS pool can use the same key.
+    private val socketFactory = object : javax.net.ssl.SSLSocketFactory() {
+        override fun getDefaultCipherSuites() = pinnedSocketFactory.defaultCipherSuites
+        override fun getSupportedCipherSuites() = pinnedSocketFactory.supportedCipherSuites
+        private inline fun created(make: () -> java.net.Socket): java.net.Socket {
+            tlsSockets.incrementAndGet()
+            return make()
+        }
+        override fun createSocket() = created { pinnedSocketFactory.createSocket() }
+        override fun createSocket(s: java.net.Socket, host: String, port: Int, autoClose: Boolean) =
+            created { pinnedSocketFactory.createSocket(s, host, port, autoClose) }
+        override fun createSocket(host: String, port: Int) = created { pinnedSocketFactory.createSocket(host, port) }
+        override fun createSocket(host: String, port: Int, local: java.net.InetAddress, localPort: Int) =
+            created { pinnedSocketFactory.createSocket(host, port, local, localPort) }
+        override fun createSocket(host: java.net.InetAddress, port: Int) =
+            created { pinnedSocketFactory.createSocket(host, port) }
+        override fun createSocket(host: java.net.InetAddress, port: Int, local: java.net.InetAddress, localPort: Int) =
+            created { pinnedSocketFactory.createSocket(host, port, local, localPort) }
+    }
+
+    private val transferPeerVerifier = javax.net.ssl.HostnameVerifier { _, session ->
+        runCatching { AlbumPair.sha(session.peerCertificates.first().encoded) == expectedPin }.getOrDefault(false)
+    }
 
     internal fun transferConnection(path: String, pair: AlbumPair): javax.net.ssl.HttpsURLConnection {
         require(path == "/v1/transfer" || path.startsWith("/v1/transfer/") ||
@@ -180,9 +206,7 @@ internal class AlbumClient private constructor(
         require(pair.id == serverId && pair.pin == expectedPin)
         return connect(URL("https://$endpoint$path")).apply {
             sslSocketFactory = socketFactory
-            hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
-                runCatching { AlbumPair.sha(session.peerCertificates.first().encoded) == expectedPin }.getOrDefault(false)
-            }
+            hostnameVerifier = transferPeerVerifier
             instanceFollowRedirects = false
             useCaches = false
             connectTimeout = 5000
@@ -199,7 +223,7 @@ internal class AlbumClient private constructor(
         require(pair == null || (pair.id == serverId && pair.pin == expectedPin))
         val connection = connect(URL("https://$endpoint$path"))
         try {
-            connection.sslSocketFactory = socketFactory
+            connection.sslSocketFactory = pinnedSocketFactory
             connection.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, session ->
                 runCatching {
                     AlbumPair.sha(session.peerCertificates.first().encoded) == (expectedPin ?: observed)

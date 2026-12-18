@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.io.InterruptedIOException
 import java.security.MessageDigest
 import java.util.Locale
@@ -16,7 +17,8 @@ internal data class IngestFailure(val id: String, val source: String, val reason
 internal data class IngestMedia(val id: String, val uri: String, val name: String, val source: String,
     val image: Boolean, val modified: Long, val hash: IngestHash? = null)
 internal data class IngestLimits(val chunk: Int, val file: Long,
-    val preflightItems: Int = 0, val preflightBytes: Int = 0)
+    val preflightItems: Int = 0, val preflightBytes: Int = 0,
+    val experiments: AlbumIngestExperimentCaps? = null)
 internal data class IngestReceipt(val status: String, val offset: Long) {
     val done get() = status == "uploaded" || status == "duplicate"
 }
@@ -150,7 +152,13 @@ internal object IngestItemTransfer {
     }
 }
 
-internal class IngestClient(private val perf: AlbumIngestPerf? = null, private val connect: (String) -> HttpsURLConnection) : IngestRemote {
+internal class IngestClient(
+    private val perf: AlbumIngestPerf? = null,
+    private val experiments: AlbumIngestExperiments = AlbumIngestExperiments(),
+    private val allowProbe: Boolean = false,
+    private val tlsSockets: (() -> Long)? = null,
+    private val connect: (String) -> HttpsURLConnection
+) : IngestRemote {
     private companion object {
         const val BASE = "/v1/album-ingest"
         val ID = Regex("[0-9a-f]{32,64}")
@@ -158,6 +166,8 @@ internal class IngestClient(private val perf: AlbumIngestPerf? = null, private v
     }
     @Volatile private var active: HttpsURLConnection? = null
     @Volatile private var stopped = false
+    private val requestedExperiment get() = experiments.enabled || allowProbe
+    private var caps: AlbumIngestExperimentCaps? = null
     var preflightSupported = true
         private set
     fun cancel() { stopped = true; active?.disconnect() }
@@ -173,9 +183,15 @@ internal class IngestClient(private val perf: AlbumIngestPerf? = null, private v
             v.optLong("index_rows", -1).takeIf { it >= 0 })
         val chunk = v.optInt("max_chunk_bytes"); val file = v.optLong("max_file_bytes")
         if (chunk <= 0 || file <= 0L) throw IngestMalformed()
-        return IngestLimits(minOf(chunk, 2 * 1024 * 1024), minOf(file, IngestBytes.MAX_FILE),
+        caps = if (requestedExperiment) AlbumIngestExperimentCaps.from(v.optJSONObject("experiment_v1"), chunk) else null
+        val legacy = minOf(chunk, 2 * 1024 * 1024)
+        val effective = experiments.effectiveChunk(legacy, caps)
+        perf?.experiment(requestedExperiment, experiments.keepAlive && (caps?.keepAliveRequests ?: 0) > 0,
+            effective, experiments.microBatch && (caps?.batchItems ?: 0) >= 2,
+            unavailable = requestedExperiment && caps == null)
+        return IngestLimits(effective, minOf(file, IngestBytes.MAX_FILE),
             v.optInt("max_preflight_items").coerceIn(0, IngestPreflight.MAX_ITEMS),
-            v.optInt("max_preflight_bytes").coerceIn(0, IngestPreflight.MAX_BYTES))
+            v.optInt("max_preflight_bytes").coerceIn(0, IngestPreflight.MAX_BYTES), caps)
     }
     fun batch(id: String) { post("/batch", base(id)) }
     override fun item(batch: String, media: IngestMedia, hash: IngestHash) =
@@ -201,7 +217,20 @@ internal class IngestClient(private val perf: AlbumIngestPerf? = null, private v
     }
     override fun chunk(batch: String, id: String, offset: Long, data: ByteArray): IngestReceipt {
         require(ID.matches(batch) && ID.matches(id) && offset >= 0 && data.size in 1..IngestBytes.MAX_CHUNK)
-        return receipt(call("/chunk/$batch/$id?offset=$offset", "PUT", data, IngestBytes.sha(data)))
+        val digest = perf?.measure(IngestPerfStage.CHUNK_HASH) { IngestBytes.sha(data) } ?: IngestBytes.sha(data)
+        return receipt(call("/chunk/$batch/$id?offset=$offset", "PUT", data, digest))
+    }
+    fun benchmark(data: ByteArray): Long {
+        require(allowProbe && data.size in 1..(caps?.benchmarkBytes ?: 0))
+        val v = call("/benchmark", "PUT", data, binary = true)
+        if (jsonInteger(v, "bytes") != data.size.toLong()) throw IngestMalformed()
+        return jsonInteger(v, "body_us")?.takeIf { it in 0..30_000_000 } ?: throw IngestMalformed()
+    }
+    fun microbatch(batch: String, frame: AlbumMicroFrame): List<AlbumMicroResult> {
+        val limit = caps ?: throw IngestMalformed()
+        require(experiments.microBatch && frame.length <= limit.batchBytes && AlbumIngestMicro.ID.matches(batch))
+        val v = call("/microbatch", "POST", binary = true, chunks = listOf(frame.manifest) + frame.members.map { it.data })
+        return AlbumIngestMicro.parse(batch, frame, v)
     }
     override fun complete(batch: String, id: String) = receipt(post("/complete", base(batch, id)))
     fun report(batch: String, total: Int, errors: List<IngestFailure>, failureTotal: Int = errors.size): String {
@@ -224,50 +253,81 @@ internal class IngestClient(private val perf: AlbumIngestPerf? = null, private v
     }
     private fun receipt(v: JSONObject) = IngestReceipt(v.optString("status"), v.optLong("offset", -1))
     private fun post(path: String, data: JSONObject) = call(path, "POST", data.toString().toByteArray(Charsets.UTF_8))
-    private fun call(path: String, method: String = "GET", bytes: ByteArray? = null, hash: String? = null): JSONObject {
+    private fun <T> timed(stage: IngestPerfStage, block: () -> T): T = if (perf != null) perf.measure(stage, block) else block()
+
+    private fun call(path: String, method: String = "GET", bytes: ByteArray? = null, hash: String? = null,
+                     binary: Boolean = hash != null, chunks: List<ByteArray> = emptyList()): JSONObject {
         val stage = when {
             path == "/preflight" -> IngestPerfStage.PREFLIGHT
             path == "/item" -> IngestPerfStage.OFFER
             path.startsWith("/chunk/") -> IngestPerfStage.CHUNK
             path == "/complete" -> IngestPerfStage.COMPLETE
+            path == "/microbatch" -> IngestPerfStage.MICRO
+            path == "/benchmark" -> IngestPerfStage.BENCHMARK
             else -> IngestPerfStage.CONTROL
         }
+        val payload = if (bytes != null) listOf(bytes) else chunks
+        val payloadLength = payload.sumOf { it.size }
         val ticket = perf?.begin(stage)
+        val beforeSockets = tlsSockets?.invoke()
         var response: JSONObject? = null
+        var kept = false
         try {
-            return callMeasured(path, method, bytes, hash).also { response = it }
+            return callMeasured(path, method, payload, payloadLength, hash, binary) { kept = it }.also { response = it }
         } finally {
             if (ticket != null) {
                 val v = response?.optJSONObject("perf")?.takeIf { it.optInt("version") == 1 }
                 val pairs = mapOf("server_us" to IngestPerfStage.WINDOW, "body_us" to IngestPerfStage.BODY,
                     "lock_us" to IngestPerfStage.LOCK, "hash_us" to IngestPerfStage.VERIFY,
                     "write_us" to IngestPerfStage.WRITE, "fsync_us" to IngestPerfStage.FSYNC,
-                    "sqlite_us" to IngestPerfStage.SQLITE)
+                    "sqlite_us" to IngestPerfStage.SQLITE, "sqlite_commit_us" to IngestPerfStage.SQL_COMMIT,
+                    "chunk_verify_us" to IngestPerfStage.CHUNK_VERIFY)
                 val timings = v?.let { obj -> pairs.mapNotNull { (key, metric) ->
                     obj.optLong(key, -1).takeIf { it in 0..1_800_000_000L }?.let { metric to it }
                 }.toMap() }
-                perf?.requestEnd(ticket, response != null, timings, v?.optLong("fsync_count", 0) ?: 0L)
+                val opened = if (beforeSockets == null) null else tlsSockets?.invoke()?.minus(beforeSockets)?.coerceAtLeast(0)
+                perf?.requestEnd(ticket, response != null, timings, v?.optLong("fsync_count", 0) ?: 0L,
+                    payloadLength, kept, opened)
             }
         }
     }
-    private fun callMeasured(path: String, method: String, bytes: ByteArray?, hash: String?): JSONObject {
-        if (stopped || Thread.currentThread().isInterrupted) throw InterruptedIOException()
-        val conn = connect(BASE + path)
+
+    private fun callMeasured(path: String, method: String, payload: List<ByteArray>, payloadLength: Int,
+                             hash: String?, binary: Boolean, retained: (Boolean) -> Unit): JSONObject {
+        checkRunning()
+        // The existing AlbumClient connection callback re-reads the pair and validates the
+        // current physical Wi-Fi/allowed local route before EACH request, even when it pools.
+        val conn = timed(IngestPerfStage.CLIENT_ROUTE) { connect(BASE + path) }
         active = conn
+        var keep = false
         try {
-            if (stopped || Thread.currentThread().isInterrupted) throw InterruptedIOException()
-            conn.readTimeout = if (path in setOf("/complete", "/report", "/item", "/preflight")) 120_000 else 20_000
+            checkRunning()
+            val allowed = requestedExperiment && caps != null
+            val control = path in setOf("/batch", "/item", "/preflight", "/complete", "/report", "/microbatch")
+            val wantsKeep = allowed && experiments.keepAlive && (caps?.keepAliveRequests ?: 0) > 0 &&
+                (method == "POST" && control || method == "PUT" && (path == "/benchmark" || path.startsWith("/chunk/")))
+            conn.readTimeout = when (path) {
+                "/benchmark" -> 6_000
+                "/complete", "/report", "/item", "/preflight", "/microbatch" -> 120_000
+                else -> 20_000
+            }
             conn.requestMethod = method
             conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("Connection", if (wantsKeep) "keep-alive" else "close")
             if (perf != null) conn.setRequestProperty("X-Ingest-Perf", "1")
-            if (bytes != null) {
+            if (requestedExperiment && (method == "GET" || allowed)) conn.setRequestProperty("X-Ingest-Experiment", "1")
+            if (wantsKeep) conn.setRequestProperty("X-Ingest-Keepalive", "1")
+            if (payload.isNotEmpty()) {
                 conn.doOutput = true
-                conn.setRequestProperty("Content-Type", if (hash == null) "application/json" else "application/octet-stream")
+                conn.setRequestProperty("Content-Type", if (binary) "application/octet-stream" else "application/json")
                 if (hash != null) conn.setRequestProperty("X-Chunk-SHA256", hash)
-                conn.setFixedLengthStreamingMode(bytes.size)
-                conn.outputStream.use { it.write(bytes) }
+                conn.setFixedLengthStreamingMode(payloadLength)
             }
-            val status = conn.responseCode
+            // This phase is the observable HTTPS connect() call, not a claim to split
+            // TCP from TLS. The platform may defer internal work; see separate socket counts.
+            timed(IngestPerfStage.CLIENT_CONNECT) { conn.connect() }
+            if (payload.isNotEmpty()) timed(IngestPerfStage.CLIENT_SEND) { conn.outputStream.use { write(it, payload) } }
+            val status = timed(IngestPerfStage.CLIENT_ACK) { conn.responseCode }
             if (status != 200) {
                 val code = runCatching { conn.errorStream?.use { readJson(it, 8192).optString("error") } }
                     .getOrNull().orEmpty()
@@ -275,8 +335,33 @@ internal class IngestClient(private val perf: AlbumIngestPerf? = null, private v
             }
             val cap = 128 * 1024
             if (conn.contentLengthLong > cap) throw IngestMalformed()
-            return conn.inputStream.use { readJson(it, cap) }
-        } finally { active = null; conn.disconnect() }
+            val body = timed(IngestPerfStage.CLIENT_RECEIPT) { conn.inputStream.use { readJson(it, cap) } }
+            keep = wantsKeep && !stopped && !Thread.currentThread().isInterrupted &&
+                conn.contentLengthLong in 1..cap.toLong() && conn.getHeaderField("Connection").equals("keep-alive", true)
+            retained(keep)
+            return body
+        } finally {
+            // Only release a fully consumed successful explicitly negotiated response to
+            // the OS pool. Errors, cancellation, GET probes and legacy requests shut down.
+            if (!keep || stopped) conn.disconnect()
+            active = null
+        }
+    }
+
+    private fun checkRunning() {
+        if (stopped || Thread.currentThread().isInterrupted) throw InterruptedIOException()
+    }
+
+    private fun write(out: OutputStream, payload: List<ByteArray>) {
+        for (part in payload) {
+            var sent = 0
+            while (sent < part.size) {
+                checkRunning()
+                val end = minOf(sent + 64 * 1024, part.size)
+                out.write(part, sent, end - sent)
+                sent = end
+            }
+        }
     }
     private fun readJson(stream: InputStream, cap: Int): JSONObject {
         val out = ByteArrayOutputStream(); val buf = ByteArray(8192)

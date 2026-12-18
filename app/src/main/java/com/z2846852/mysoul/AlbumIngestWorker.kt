@@ -38,6 +38,7 @@ private const val RETRY_BUDGET = 30L * 60_000
 internal object IngestRuntime {
     private val active = AtomicReference<IngestRunner?>()
     private val serial = AlbumCheckpointSerial()
+    private var benchmarkToken: Any? = null
     private data class LongLaunch(val id: String, val ticket: String, val at: Long, var bridgeAttempted: Boolean = false)
     private data class ShortLaunch(val id: String, val ticket: String, val lane: AlbumRunnerLane)
     private var launchingService: ShortLaunch? = null
@@ -79,9 +80,21 @@ internal object IngestRuntime {
             if (SystemClock.elapsedRealtime() - lastNoticeAt > 3_000) it.copy(bytesPerSecond = 0) else it
         }
 
+    @Synchronized fun benchmarkRunning(): Boolean = benchmarkToken != null
+
+    /** A probe and a backup must never fight for the paired receiver or distort each other's rates. */
+    @Synchronized fun beginBenchmark(c: Context): Any? {
+        if (benchmarkToken != null || scheduled(c)) return null
+        return Any().also { benchmarkToken = it }
+    }
+
+    @Synchronized fun endBenchmark(token: Any) {
+        if (benchmarkToken === token) benchmarkToken = null
+    }
+
     /** The activity calls this after the user's visible Start/Continue has a durable batch. */
     @Synchronized fun start(c: Context, id: String, trial: Boolean): Boolean {
-        if (scheduled(c)) return false
+        if (benchmarkToken != null || scheduled(c)) return false
         if (Build.VERSION.SDK_INT >= 34) retireLegacy(c)
         val ticket = java.util.UUID.randomUUID().toString()
         if (Build.VERSION.SDK_INT >= 34 &&
@@ -180,6 +193,7 @@ internal object IngestRuntime {
     }
 
     @Synchronized fun claimJob(c: Context, params: JobParameters): IngestRunner? {
+        if (benchmarkToken != null) return null
         val id = params.extras.getString(BATCH) ?: return null
         val ticket = params.extras.getString(TICKET)
         val pending = pendingLong(c)?.takeIf { it.extras.getString(BATCH) == id } ?: return null
@@ -200,6 +214,7 @@ internal object IngestRuntime {
     }
 
     @Synchronized fun claimService(c: Context, id: String, ticket: String): IngestRunner? {
+        if (benchmarkToken != null) return null
         val request = launchingService?.takeIf { it.id == id && it.ticket == ticket } ?: return null
         val held = active.get()
         if (!AlbumBackupLaunchPolicy.canClaim(id, request.lane, held?.id, held?.lane)) return null
@@ -476,6 +491,8 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
         var delay = 2000L; var waitSince: Long? = null
         val repeats = mutableMapOf<String, Int>()
         val bulkRetry = AlbumPreflightRetry()
+        val options = AlbumExperimentSettings.read(c)
+        var microDisabled = false
         while (!stopped) {
             // Only a single read-only look-ahead page can overlap the current upload.
             // All durable checkpoint mutations remain on the runner thread.
@@ -501,7 +518,10 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                     }
                     ensurePair(pair, b)
                     prefs.edit().putString("endpoint", client.endpoint.toString()).apply()
-                    val api = IngestClient(perf) { ensurePair(pair, b); client.transferConnection(it, pair) }
+                    val api = IngestClient(perf, if (trial) AlbumIngestExperiments() else options,
+                        tlsSockets = client::tlsSocketCreations) {
+                        ensurePair(pair, b); client.transferConnection(it, pair)
+                    }
                     remote = api
                     val limits = api.limits()
                     receiverReply()
@@ -597,6 +617,54 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                             ahead?.cancel(true); ahead = null
                             val item = db { store.next(id) } ?: break
                             pending.addLast(TransferWork(item, item.hash))
+                        }
+                    }
+                    val cap = limits.experiments
+                    if (!trial && options.microBatch && !microDisabled && cap != null && pending.size >= 2) {
+                        val selected = prepareMicro(pending, cap, pair, b)
+                        if (selected != null) {
+                            phase("批量上传小照片")
+                            val replies = try {
+                                api.microbatch(id, selected)
+                            } catch (_: IngestMalformed) {
+                                // An untrusted or lost response is not proof of non-commit.
+                                // Reoffer every selected item below using the established route.
+                                microDisabled = true
+                                selected.members.map { AlbumMicroResult(it.fingerprint.media.id, null) }
+                            } catch (e: IngestHttp) {
+                                if (e.status !in setOf(404, 405, 413, 415, 429) && e.code != "EXPERIMENT_DISABLED") throw e
+                                microDisabled = true
+                                selected.members.map { AlbumMicroResult(it.fingerprint.media.id, null) }
+                            } finally {
+                                currentItem = null
+                            }
+                            ensurePair(pair, b)
+                            val confirmed = replies.mapNotNull { row -> row.confirmed?.let { row.id to it } }
+                            // As in bulk preflight, only authoritative terminal receipts reach the database.
+                            db { store.applyConfirmed(id, confirmed) }
+                            for ((itemId, receipt) in confirmed) {
+                                repeats.remove(itemId)
+                                if (receipt.status == "uploaded") {
+                                    rate.beginItem()
+                                    rate.ack(0, SystemClock.elapsedRealtime())
+                                    rate.ack(receipt.offset, SystemClock.elapsedRealtime())
+                                    perf.add(IngestPerfCounter.ACK_BYTES, receipt.offset)
+                                }
+                                receiverReply(receipt.offset, terminal = true)
+                            }
+                            perf.add(IngestPerfCounter.DONE, confirmed.size.toLong())
+                            perf.add(IngestPerfCounter.DUPLICATE, confirmed.count { it.second.status == "duplicate" }.toLong())
+                            val selectedWork = List(replies.size) { pending.removeFirst() }
+                            for (i in replies.indices.reversed()) if (replies[i].confirmed == null) {
+                                // Force lookup rather than trusting the earlier staged offset after any
+                                // mixed result, overload, or ambiguous response. Stable item IDs persist.
+                                pending.addFirst(selectedWork[i].copy(preflight = IngestPreflightOutcome.Deferred))
+                            }
+                            if (confirmed.isNotEmpty()) {
+                                delay = 2000L; waitSince = null
+                            }
+                            notice()
+                            continue
                         }
                     }
                     val work = pending.removeFirst()
@@ -729,6 +797,50 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
             (e.code == "MEDIA_PERMISSION" && !trial && !media.scope().available)) throw e
         db { store.settled(id, item.id, "failed", e.code) }
         perf.add(IngestPerfCounter.DONE)
+    }
+
+    private fun prepareMicro(pending: ArrayDeque<TransferWork>, caps: AlbumIngestExperimentCaps,
+                             pair: AlbumPair, batch: IngestBatch): AlbumMicroFrame? {
+        if (caps.batchItems < 2 || caps.batchBytes <= AlbumIngestMicro.MAX_HEADER) return null
+        val candidates = ArrayList<IngestFingerprint>()
+        var bytes = 0L
+        for (work in pending) {
+            val hash = work.known ?: break
+            val fp = IngestFingerprint(work.media, hash)
+            if (!AlbumIngestMicro.eligible(work.preflight, fp, caps) ||
+                candidates.size >= caps.batchItems ||
+                bytes + hash.count + AlbumIngestMicro.MAX_HEADER > caps.batchBytes) break
+            candidates.add(fp)
+            bytes += hash.count
+        }
+        if (candidates.size < 2) return null
+        val rows = ArrayList<AlbumMicroMember>()
+        try {
+            for (fp in candidates) {
+                ensurePair(pair, batch)
+                val data = try {
+                    media.stream(fp.media, false).use { input ->
+                        val body = IngestBytes.read(input, fp.hash.count.toInt(), ::check)
+                        if (input.read() != -1) throw IngestSource("SOURCE_CHANGED")
+                        body
+                    }
+                } catch (e: IngestSource) {
+                    if (e.code in setOf("ORIGINAL_PERMISSION", "PAIR_CHANGED") ||
+                        (e.code == "MEDIA_PERMISSION" && !media.scope().available)) throw e
+                    // Existing single-file path will produce the normal per-item failure result.
+                    return null
+                } catch (e: InterruptedIOException) {
+                    throw e
+                } catch (_: IOException) {
+                    return null
+                }
+                rows.add(AlbumMicroMember(fp, data))
+            }
+            return AlbumIngestMicro.frame(id, rows, caps)?.also { currentItem = preview(rows.first().fingerprint.media, false) }
+        } catch (e: InterruptedIOException) {
+            currentItem = null
+            throw e
+        }
     }
 
     private fun sendPrepared(api: IngestClient, item: IngestMedia, hash: IngestHash, limits: IngestLimits,

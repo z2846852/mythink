@@ -32,6 +32,7 @@ class AlbumIngestActivity : Activity() {
     private val media by lazy { IngestMediaSource(this) }
     private var visible = false
     private var foreground = false
+    private var uploadProbe: AlbumUploadProbe? = null
     private var busy = false
     private var loaded = false
     private var fullBatch: IngestBatch? = null
@@ -118,6 +119,7 @@ class AlbumIngestActivity : Activity() {
         mode = button("看另一批进度") { showingTrial = !showingTrial; render() }
         primary = button("开始备份") { primary() }
         button("性能诊断 · 最近 30 秒") { showPerformance() }
+        button("局域网测速与提速实验") { showExperiments() }
         retry = button("重试可恢复的失败文件") { dispatch("retry") }
         failures = button("查看未同步文件") { showFailures() }
         replace = button("放弃本机断点，重新盘点") { confirmReplace() }
@@ -168,7 +170,7 @@ class AlbumIngestActivity : Activity() {
         continueAfterPermission()
     }
     override fun onPause() { foreground = false; preview.stop(); queueGallery.stop(); super.onPause() }
-    override fun onStop() { visible = false; main.removeCallbacks(refresh); super.onStop() }
+    override fun onStop() { visible = false; uploadProbe?.cancel(); main.removeCallbacks(refresh); super.onStop() }
     override fun onDestroy() { preview.close(); queueGallery.close(); worker.shutdown(); inventoryWorker.shutdownNow(); super.onDestroy() }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -453,7 +455,7 @@ class AlbumIngestActivity : Activity() {
             Toast.makeText(this, "先完成上一批；试传不会覆盖它的断点。", Toast.LENGTH_LONG).show()
             return
         }
-        if (action != "pause" && IngestRuntime.scheduled(this)) return
+        if (action != "pause" && (IngestRuntime.scheduled(this) || IngestRuntime.benchmarkRunning())) return
         if (action !in setOf("pause","discard_trial") && !trialScope) {
             if (!grant.available || ((grant.images || grant.selected) && !media.originals())) {
                 pendingAction = action; pendingPeer = pair.id; permissionReady = false
@@ -522,6 +524,92 @@ class AlbumIngestActivity : Activity() {
             }
         }
     }
+    private fun showExperiments() {
+        if (IngestRuntime.scheduled(this) || IngestRuntime.benchmarkRunning() || busy) {
+            Toast.makeText(this, "先暂停备份或等待测速结束。不会同时运行。", Toast.LENGTH_LONG).show()
+            return
+        }
+        val saved = AlbumExperimentSettings.read(this)
+        val pad = (resources.displayMetrics.density * 16).toInt()
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        fun text(message: String) = TextView(this).apply { text = message; content.addView(this) }
+        text("试验设置只对下次继续/开始的全量备份生效。电脑未支持时保留原方式，试传不变。")
+        val keep = android.widget.CheckBox(this).apply {
+            text = "尝试复用 HTTPS 连接"; isChecked = saved.keepAlive; content.addView(this)
+        }
+        text("分块大小（断点仍按电脑已确认的字节）")
+        val sizes = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(this@AlbumIngestActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("普通（最多 2 MiB）", "1 MiB 对照", "4 MiB 对照"))
+            setSelection(AlbumIngestExperiments.CHUNK_CHOICES.indexOf(saved.chunkBytes).coerceAtLeast(0))
+            content.addView(this)
+        }
+        val micro = android.widget.CheckBox(this).apply {
+            text = "上传 ≤1 MiB 的照片时试用微批"; isChecked = saved.microBatch; content.addView(this)
+        }
+        text("测速只向已配对电脑发送随机数据，最长 30 秒，不读照片、不写电脑。测速可以比较开关连接复用，临时选择不会自动保存。")
+        fun selected() = AlbumIngestExperiments(keep.isChecked,
+            AlbumIngestExperiments.CHUNK_CHOICES.getOrElse(sizes.selectedItemPosition) { 0 }, micro.isChecked)
+        AlertDialog.Builder(this).setTitle("局域网与备份实验")
+            .setView(android.widget.ScrollView(this).apply { addView(content) })
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存实验配置") { _, _ ->
+                if (!IngestRuntime.scheduled(this) && !IngestRuntime.benchmarkRunning())
+                    AlbumExperimentSettings.save(this, selected())
+                else Toast.makeText(this, "备份已开始，设置未改动。", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("运行 30 秒测速") { _, _ -> benchmark(selected()) }
+            .show()
+    }
+
+    private fun benchmark(options: AlbumIngestExperiments) {
+        if (!foreground || busy || isDestroyed) return
+        val lease = IngestRuntime.beginBenchmark(this) ?: return
+        val probe = AlbumUploadProbe(applicationContext, options)
+        uploadProbe = probe
+        val pad = (resources.displayMetrics.density * 16).toInt()
+        val output = TextView(this).apply {
+            text = "正在核对已配对电脑与 Wi‑Fi…"
+            setPadding(pad, pad, pad, pad)
+            setTextIsSelectable(true)
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("局域网上传测速")
+            .setView(output).setNegativeButton("停止", null).setPositiveButton("复制", null).create()
+        dialog.setOnDismissListener { probe.cancel() }
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("局域网上传测速", output.text))
+                Toast.makeText(this, "测量结果已复制", Toast.LENGTH_SHORT).show()
+            }
+        }
+        dialog.show()
+        Thread({
+            try {
+                val result = probe.run { row ->
+                    main.post { if (dialog.isShowing && !isDestroyed) output.text = "正在测速…\n" + row.text() }
+                }
+                main.post {
+                    if (dialog.isShowing && !isDestroyed) {
+                        output.text = result.text()
+                        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).text = "关闭"
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
+                    }
+                }
+            } finally {
+                IngestRuntime.endBenchmark(lease)
+                main.post {
+                    if (uploadProbe === probe) uploadProbe = null
+                    if (!isDestroyed) render()
+                }
+            }
+        }, "album-lan-upload-probe").start()
+    }
+
     private fun showPerformance() {
         val selected = batch?.id
         val output = TextView(this).apply {
