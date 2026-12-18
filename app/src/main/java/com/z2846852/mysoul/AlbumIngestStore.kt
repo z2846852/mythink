@@ -18,7 +18,8 @@ import java.util.UUID
 internal data class IngestBatch(val id: String, val peer: String, val scope: String, val scanned: Boolean,
     val state: String, val reason: String, val report: String, val total: Int, val sent: Int,
     val duplicate: Int, val failed: Int, val offset: Long, val size: Long,
-    val photos: IngestNoticeCounts, val videos: IngestNoticeCounts) {
+    val photos: IngestNoticeCounts, val videos: IngestNoticeCounts,
+    val fingerprinted: Int = 0, val preparedPending: Int = 0) {
     val live get() = state in listOf("queued", "scanning", "connecting", "running", "waiting")
 }
 
@@ -97,14 +98,16 @@ internal class IngestStore private constructor(context: Context) :
         count(CASE WHEN i.image=1 THEN 1 END),
         count(CASE WHEN i.image=1 AND i.state='uploaded' THEN 1 END),
         count(CASE WHEN i.image=1 AND i.state='duplicate' THEN 1 END),
-        count(CASE WHEN i.image=1 AND i.state='failed' THEN 1 END)
+        count(CASE WHEN i.image=1 AND i.state='failed' THEN 1 END),
+        count(CASE WHEN i.bytes IS NOT NULL THEN 1 END),
+        count(CASE WHEN i.state='pending' AND i.bytes IS NOT NULL THEN 1 END)
         FROM batch b LEFT JOIN item i ON i.batch=b.id WHERE $match GROUP BY b.id LIMIT 1""", arrayOf(value)).use { c ->
         if (!c.moveToFirst()) null else IngestBatch(c.getString(0), c.getString(1), c.getString(2), c.getInt(3) != 0,
             c.getString(4), c.getString(5), c.getString(6), c.getInt(7), c.getInt(8), c.getInt(9), c.getInt(10),
             c.getLong(11), c.getLong(12),
             IngestNoticeCounts(c.getInt(13), c.getInt(14), c.getInt(15), c.getInt(16)),
             IngestNoticeCounts(c.getInt(7) - c.getInt(13), c.getInt(8) - c.getInt(14),
-                c.getInt(9) - c.getInt(15), c.getInt(10) - c.getInt(16)))
+                c.getInt(9) - c.getInt(15), c.getInt(10) - c.getInt(16)), c.getInt(17), c.getInt(18))
     }
     fun scan(id: String, collect: ((IngestMedia) -> Unit) -> String) {
         writableDatabase.transaction {
@@ -136,13 +139,17 @@ internal class IngestStore private constructor(context: Context) :
         update("batch", values { put("state", "queued"); put("reason", "") }, "id=?", arrayOf(id))
     }
     fun next(batch: String): IngestMedia? = pendingPage(batch, 1).firstOrNull()
-    fun pendingPage(batch: String, limit: Int): List<IngestMedia> = readableDatabase.rawQuery("""SELECT id,uri,name,source,image,
-        modified,bytes,sha,md5 FROM item WHERE batch=? AND state='pending' ORDER BY rowid LIMIT ?""",
-        arrayOf(batch, limit.coerceIn(1, IngestPreflight.MAX_ITEMS).toString())).use { c ->
-        buildList {
-            while (c.moveToNext()) add(IngestMedia(c.getString(0), c.getString(1), c.getString(2),
-                c.getString(3), c.getInt(4) != 0, c.getLong(5),
-                if (c.isNull(6)) null else IngestHash(c.getLong(6), c.getString(7), c.getString(8))))
+    fun pendingPage(batch: String, limit: Int, excluded: List<String> = emptyList()): List<IngestMedia> {
+        require(excluded.size <= IngestPreflight.MAX_ITEMS)
+        val skip = if (excluded.isEmpty()) "" else " AND id NOT IN (" + excluded.joinToString(",") { "?" } + ")"
+        return readableDatabase.rawQuery("""SELECT id,uri,name,source,image,
+            modified,bytes,sha,md5 FROM item WHERE batch=? AND state='pending'$skip ORDER BY rowid LIMIT ?""",
+            (listOf(batch) + excluded + limit.coerceIn(1, IngestPreflight.MAX_ITEMS).toString()).toTypedArray()).use { c ->
+            buildList {
+                while (c.moveToNext()) add(IngestMedia(c.getString(0), c.getString(1), c.getString(2),
+                    c.getString(3), c.getInt(4) != 0, c.getLong(5),
+                    if (c.isNull(6)) null else IngestHash(c.getLong(6), c.getString(7), c.getString(8))))
+            }
         }
     }
     // Gallery-only projection; no fingerprint, original bytes, or upload state mutation.

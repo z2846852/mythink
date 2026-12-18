@@ -71,7 +71,9 @@ class MainActivity:Activity() {
     private var bootUiBuilt=false
     override fun onCreate(state:Bundle?){
         bootApp.phase="恢复界面状态"
-        super.onCreate(if(bootApp.discardSavedState())null else state)
+        val discardState=bootApp.discardSavedState()
+        super.onCreate(if(discardState)null else state)
+        val lastEntry=if(discardState) ThinkLastTab.main(0) else ThinkLastTab.read(this)
         bootApp.phase="读取更新版本"
         val oldVersionPrefs=getSharedPreferences("mykit-update-z2846852:mysoul",MODE_PRIVATE)
         val nextVersionPrefs=getSharedPreferences("mykit-update-z2846852:mythink",MODE_PRIVATE)
@@ -92,8 +94,16 @@ class MainActivity:Activity() {
         executor.execute{archive.purgeLegacyApiCaches()}
         bootApp.phase="加载首页"
         try{
-            show(if(intent.getBooleanExtra(MonthlyReviewReminder.EXTRA,false))3 else if(intent.getBooleanExtra("open_diary",false))2 else 0)
+            val special=intent.getBooleanExtra(MonthlyReviewReminder.EXTRA,false)||intent.getBooleanExtra("open_diary",false)
+            show(if(intent.getBooleanExtra(MonthlyReviewReminder.EXTRA,false))3 else if(intent.getBooleanExtra("open_diary",false))2 else ThinkLastTab.mainIndex(lastEntry))
             bootUiBuilt=true
+            if(!special&&state==null&&!discardState){
+                when(lastEntry){
+                    ThinkLastTab.GALLERY->openGallery()
+                    ThinkLastTab.COMPUTER->startActivity(Intent(this,ComputerAlbumActivity::class.java))
+                    ThinkLastTab.BACKUP->openBackup()
+                }
+            }
         }catch(error:RuntimeException){
             runCatching{bootApp.record(error)}
             val fallback=LinearLayout(this).apply{
@@ -127,7 +137,12 @@ class MainActivity:Activity() {
         super.onNewIntent(intent);setIntent(intent)
         if(intent.getBooleanExtra("open_diary",false)&&screen!=2)show(2)
     }
+    private fun openBackup(){
+        ThinkLastTab.save(this,ThinkLastTab.BACKUP)
+        startActivity(Intent(this,AlbumIngestActivity::class.java))
+    }
     private fun openGallery(){
+        ThinkLastTab.save(this,ThinkLastTab.GALLERY)
         featureUsage.record(ThinkFeature.ALBUM)
         startActivity(Intent(this,GalleryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
     }
@@ -159,6 +174,7 @@ class MainActivity:Activity() {
     private fun show(n:Int){
         txtPage?.close();txtPage=null
         screen=n;generation++;syncStatus=null;syncAction=null;diaryChrome=null
+        if(hasWindowFocus())ThinkLastTab.save(this,ThinkLastTab.main(n))
         val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(colors.bg)}
         root.setOnApplyWindowInsetsListener{v,insets->
             if(Build.VERSION.SDK_INT>=30){
@@ -234,6 +250,12 @@ class MainActivity:Activity() {
                 galleryTab.addView(TextView(this).apply{text="▧";textSize=20f;gravity=Gravity.CENTER;setTextColor(colors.muted)})
                 galleryTab.addView(TextView(this).apply{text="相册";textSize=11f;gravity=Gravity.CENTER;setTextColor(colors.muted)})
                 nav.addView(galleryTab,LinearLayout.LayoutParams(0,-2,1f))
+                val backupTab=LinearLayout(this).apply{
+                    orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(0,dp(6),0,dp(6));isFocusable=true;isClickable=true;contentDescription="相册备份";setOnClickListener{openBackup()}
+                }
+                backupTab.addView(TextView(this).apply{text="⇧";textSize=20f;gravity=Gravity.CENTER;setTextColor(colors.muted)})
+                backupTab.addView(TextView(this).apply{text="备份";textSize=11f;maxLines=1;gravity=Gravity.CENTER;setTextColor(colors.muted)})
+                nav.addView(backupTab,LinearLayout.LayoutParams(0,-2,1f))
             }
         }
         if(n!=2||diaryBook==null)root.addView(nav)
@@ -883,7 +905,7 @@ class MainActivity:Activity() {
         prefs.edit().putString("diary_auto_day",day).apply()
         diarySync(includeJots=false)
     }
-    override fun onResume(){super.onResume();diaryDaily();featureUsage.onOpen(token)}
+    override fun onResume(){super.onResume();ThinkLastTab.save(this,ThinkLastTab.main(screen));diaryDaily();featureUsage.onOpen(token)}
     override fun onPause(){diaryFlush?.invoke();super.onPause()}
     private fun diarySync(includeJots:Boolean=true,onlyJots:Boolean=false,refreshFinance:Boolean=false){
         if(diaryRunning||diaryFlush!=null)return
@@ -2687,3 +2709,4 @@ class MainActivity:Activity() {
     }
     override fun onDestroy(){txtPage?.close();txtWorker.shutdownNow();generation++;executor.shutdownNow();diaryExecutor.shutdownNow();meaningWorker.shutdownNow();super.onDestroy()}
 }
+

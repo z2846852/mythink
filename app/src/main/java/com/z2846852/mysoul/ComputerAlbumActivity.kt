@@ -38,6 +38,7 @@ import java.util.concurrent.TimeUnit
 
 /** Read-only photos. Only explicit review decisions can be sent to the paired PC. */
 class ComputerAlbumActivity : Activity() {
+    private val updater by lazy { albumUpdater(this) }
     private companion object { const val SCAN_ADDRESS = 4310 }
     private var transfer: AlbumTransferPanel? = null
     private var scanning = false
@@ -125,7 +126,7 @@ class ComputerAlbumActivity : Activity() {
         gallery = root
         shell.addView(root, LinearLayout.LayoutParams(-1, -1))
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        bar.addView(chip("‹ 相册") { finish() }.apply { contentDescription = "返回手机相册" },
+        bar.addView(chip("‹ 返回") { finish() }.apply { contentDescription = "返回上一级" },
             LinearLayout.LayoutParams(dp(66), dp(46)))
         bar.addView(TextView(this).apply {
             text = "电脑相册"
@@ -136,6 +137,7 @@ class ComputerAlbumActivity : Activity() {
         }, LinearLayout.LayoutParams(0, -2, 1f))
         bar.addView(chip("扫码连接") { scanAddress() }.apply { contentDescription = "扫描电脑相册二维码" },
             LinearLayout.LayoutParams(dp(80), dp(46)))
+        bar.addView(chip("更新") { updater.recordInstalledVersion(); updater.checkAndUpdate() }, LinearLayout.LayoutParams(dp(48), dp(46)))
         forget = chip("⋯") { connectionMenu() }
         bar.addView(forget, LinearLayout.LayoutParams(dp(44), dp(46)).apply { marginStart = dp(4) })
         root.addView(bar)
@@ -264,6 +266,7 @@ class ComputerAlbumActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        ThinkLastTab.save(this, ThinkLastTab.COMPUTER)
         review?.resumeReview()
     }
 
@@ -965,3 +968,4 @@ class ComputerAlbumActivity : Activity() {
         return checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options))
     }
 }
+

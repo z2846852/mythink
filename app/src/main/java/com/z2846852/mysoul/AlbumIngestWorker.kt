@@ -23,6 +23,9 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.security.cert.CertificateException
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.ExecutionException
 
 private const val JOB_ID = 0x5750
 private const val STALE_NOTICE_ID = 0x5754
@@ -41,6 +44,11 @@ internal object IngestRuntime {
     private var requestedLong: LongLaunch? = null
     private var lastNotice: Pair<String, IngestNotice>? = null
     private var lastNoticeAt = 0L
+    @Volatile private var lastPerformance: Pair<String, AlbumIngestPerfSnapshot>? = null
+
+    fun performance(id: String): AlbumIngestPerfSnapshot? =
+        active.get()?.takeIf { it.id == id }?.performance()
+            ?: lastPerformance?.takeIf { it.first == id }?.second
 
     fun pair(context: Context) = AlbumPair.decode(context.getSharedPreferences("computer_album_v1", Context.MODE_PRIVATE)
         .getString("pair", null))
@@ -237,7 +245,10 @@ internal object IngestRuntime {
                 }
             }
         } catch (_: InterruptedException) { thread.interrupt() }
-        finally { active.compareAndSet(runner, null); runner.thread = null }
+        finally {
+            lastPerformance = runner.id to runner.performance().copy(active = emptyList())
+            active.compareAndSet(runner, null); runner.thread = null
+        }
     }
     fun noticeVisible(c: Context): Boolean {
         val manager = c.getSystemService(NotificationManager::class.java)
@@ -400,6 +411,10 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                                     val preflight: IngestPreflightOutcome = IngestPreflightOutcome.Deferred)
     private var lastNotice = 0L
     private val rate = AlbumTransferRate()
+    private val perf = AlbumIngestPerf()
+    fun performance() = perf.snapshot()
+    private data class AheadHash(val media: IngestMedia, val hash: IngestHash?, val failure: IngestSource?)
+    private fun <T> db(action: () -> T): T = perf.measure(IngestPerfStage.DB, action)
     @Volatile private var systemStopReason: String? = null
     fun stopForTimeout(reason: String = "SERVICE_TIME_LIMIT") { systemStopReason = reason; stop() }
     fun persistSystemStop() {
@@ -439,7 +454,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
     }
     private fun notice(force: Boolean = false) {
         if (!shouldNotify(force)) return
-        val snapshot = store.snapshot(id) ?: return
+        val snapshot = db { store.snapshot(id) } ?: return
         IngestRuntime.notice(c, id, IngestNotice.batch(snapshot).copy(
             bytesPerSecond = if (snapshot.state == "running") rate.speed(SystemClock.elapsedRealtime()) else 0L)) { !stopped }
     }
@@ -453,6 +468,10 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
         val repeats = mutableMapOf<String, Int>()
         val bulkRetry = AlbumPreflightRetry()
         while (!stopped) {
+            // Only a single read-only look-ahead page can overlap the current upload.
+            // All durable checkpoint mutations remain on the runner thread.
+            val aheadWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "album-fingerprint-ahead").apply { isDaemon = true } }
+            var ahead: Future<List<AheadHash>>? = null
             try {
                 val b = store.snapshot(id)?.takeIf { it.live } ?: return
                 // Restore confirmed counts immediately on OS restart, before connecting to Windows.
@@ -472,7 +491,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                     }
                     ensurePair(pair, b)
                     prefs.edit().putString("endpoint", client.endpoint.toString()).apply()
-                    val api = IngestClient { ensurePair(pair, b); client.transferConnection(it, pair) }
+                    val api = IngestClient(perf) { ensurePair(pair, b); client.transferConnection(it, pair) }
                     remote = api
                     val limits = api.limits()
                     try { api.batch(id) } catch (e: IngestHttp) {
@@ -485,11 +504,13 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                     status("scanning")
                     var images = 0
                     var videos = 0
-                    store.scan(id) { insert ->
-                        media.scan(::check) { row ->
-                            insert(row)
-                            if (row.image) images++ else videos++
-                            scanNotice(images, videos)
+                    perf.measure(IngestPerfStage.SCAN) {
+                        store.scan(id) { insert ->
+                            media.scan(::check) { row ->
+                                insert(row)
+                                if (row.image) images++ else videos++
+                                scanNotice(images, videos)
+                            }
                         }
                     }
                     notice(true)
@@ -504,17 +525,36 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                     ensurePair(pair, b)
                     if (pending.isEmpty()) {
                         if (!trial && !bulkRetry.disabled && api.preflightSupported && limits.preflightItems > 1 && limits.preflightBytes > 0) {
-                            val page = store.pendingPage(id, limits.preflightItems)
-                            if (page.isEmpty()) break
-                            val prepared = prepareFingerprintPage(b, pair, limits, page)
+                            val precomputed = ahead?.let { future ->
+                                try { future.get() } catch (e: ExecutionException) {
+                                    throw (e.cause as? Exception ?: IOException(e))
+                                }
+                            }
+                            ahead = null
+                            check()
+                            val prepared = if (!precomputed.isNullOrEmpty()) acceptAhead(precomputed, trial)
+                                else {
+                                    val page = db { store.pendingPage(id, limits.preflightItems) }
+                                    if (page.isEmpty()) break
+                                    prepareFingerprintPage(b, pair, limits, page)
+                                }
                             if (prepared.isEmpty()) continue
                             ensurePair(pair, b)
+                            val excluded = prepared.map { it.media.id }
+                            // While Window compares/sends this page, read hashes for the next page.
+                            // The producer never writes a checkpoint or opens an HTTPS uploader.
+                            ahead = aheadWorker.submit<List<AheadHash>> { prepareAhead(b, pair, limits, excluded) }
                             val outcomes = try {
                                 api.preflight(id, prepared, limits).also { bulkRetry.succeeded() }
                             } catch (e: Exception) {
                                 if (!bulkRetry.isSafeToDefer(e)) throw e
                                 prepared.map { IngestPreflightOutcome.Deferred }
                             }
+                            if (bulkRetry.disabled || !api.preflightSupported) {
+                                ahead?.cancel(true); ahead = null
+                            }
+                            perf.add(IngestPerfCounter.COMPARED, outcomes.count { it !is IngestPreflightOutcome.Deferred }.toLong())
+                            perf.add(IngestPerfCounter.DEFERRED, outcomes.count { it is IngestPreflightOutcome.Deferred }.toLong())
                             ensurePair(pair, b)
                             val confirmed = ArrayList<Pair<String, IngestReceipt>>()
                             for ((index, outcome) in outcomes.withIndex()) {
@@ -524,7 +564,9 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                                 else pending.addLast(TransferWork(preparedItem.media, preparedItem.hash, outcome))
                             }
                             // Checkpoint all durable results before uploading any potentially large new item.
-                            store.applyConfirmed(id, confirmed)
+                            db { store.applyConfirmed(id, confirmed) }
+                            perf.add(IngestPerfCounter.DONE, confirmed.size.toLong())
+                            perf.add(IngestPerfCounter.DUPLICATE, confirmed.count { it.second.status == "duplicate" }.toLong())
                             if (confirmed.isNotEmpty()) {
                                 for ((itemId, _) in confirmed) repeats.remove(itemId)
                                 delay = 2000L; waitSince = null
@@ -532,30 +574,34 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                             notice()
                             if (pending.isEmpty()) continue
                         } else {
-                            val item = store.next(id) ?: break
+                            ahead?.cancel(true); ahead = null
+                            val item = db { store.next(id) } ?: break
                             pending.addLast(TransferWork(item, item.hash))
                         }
                     }
                     val work = pending.removeFirst()
                     val item = work.media
                     var known = work.known
-                    rate.beginItem()
+                    rate.beginItem(); perf.beginItem()
                     currentItem = preview(item, trial)
                     try {
                         when (val outcome = work.preflight) {
                             is IngestPreflightOutcome.Rejected -> throw IngestHttp(outcome.httpStatus, outcome.error)
                             else -> Unit
                         }
-                        val hash = known ?: hash(item, limits.file, trial).also { store.digest(id, item.id, it); known = it }
+                        val hash = known ?: hash(item, limits.file, trial).also { db { store.digest(id, item.id, it) }; known = it }
                         if (hash.count > limits.file) throw IngestSource("FILE_TOO_LARGE")
                         val staged = (work.preflight as? IngestPreflightOutcome.Accepted)?.receipt
                         val reply = sendPrepared(api, item, hash, limits, trial, staged)
-                        store.settled(id, item.id, reply.status)
+                        db { store.settled(id, item.id, reply.status) }
+                        perf.add(IngestPerfCounter.DONE)
+                        if (reply.status == "duplicate") perf.add(IngestPerfCounter.DUPLICATE)
                     } catch (e: IngestSource) {
                         settleSourceFailure(item, e, trial)
                     } catch (e: IngestHttp) {
                         val problem = itemError(e, item, known, limits, repeats, trial) ?: throw e
-                        store.settled(id, item.id, "failed", problem)
+                        db { store.settled(id, item.id, "failed", problem) }
+                        perf.add(IngestPerfCounter.DONE)
                     } finally {
                         currentItem = null
                     }
@@ -586,7 +632,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                 status("waiting", why)
                 try { Thread.sleep(delay) } catch (_: InterruptedException) { return }
                 delay = minOf(delay * 2, 60_000)
-            } finally { remote = null }
+            } finally { ahead?.cancel(true); aheadWorker.shutdownNow(); remote = null }
         }
     }
     private fun preview(item: IngestMedia, trial: Boolean) =
@@ -604,7 +650,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
             currentItem = preview(item, false)
             try {
                 val hash = item.hash ?: hash(item, limits.file, false).also {
-                    check(); store.digest(id, item.id, it); scannedBytes += it.count
+                    check(); db { store.digest(id, item.id, it) }; scannedBytes += it.count
                 }
                 if (hash.count > limits.file) throw IngestSource("FILE_TOO_LARGE")
                 prepared.add(IngestFingerprint(item, hash))
@@ -616,24 +662,66 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
         return prepared
     }
 
+    private fun prepareAhead(batch: IngestBatch, pair: AlbumPair, limits: IngestLimits,
+                             excluded: List<String>): List<AheadHash> {
+        val page = db { store.pendingPage(id, limits.preflightItems, excluded) }
+        val started = SystemClock.elapsedRealtime()
+        var scannedBytes = 0L
+        val results = ArrayList<AheadHash>()
+        for ((index, item) in page.withIndex()) {
+            if (index > 0 && (scannedBytes >= 256L * 1024 * 1024 ||
+                    SystemClock.elapsedRealtime() - started >= 8_000L)) break
+            ensurePair(pair, batch)
+            try {
+                val value = item.hash ?: hash(item, limits.file, false).also { scannedBytes += it.count }
+                if (value.count > limits.file) throw IngestSource("FILE_TOO_LARGE")
+                results.add(AheadHash(item, value, null))
+            } catch (e: IngestSource) {
+                results.add(AheadHash(item, null, e))
+            }
+        }
+        return results
+    }
+
+    private fun acceptAhead(rows: List<AheadHash>, trial: Boolean): List<IngestFingerprint> {
+        val prepared = ArrayList<IngestFingerprint>()
+        for (row in rows) {
+            check()
+            val failure = row.failure
+            if (failure != null) settleSourceFailure(row.media, failure, trial)
+            else {
+                val hash = checkNotNull(row.hash)
+                if (row.media.hash == null) db { store.digest(id, row.media.id, hash) }
+                prepared.add(IngestFingerprint(row.media, hash))
+            }
+        }
+        return prepared
+    }
+
     private fun settleSourceFailure(item: IngestMedia, e: IngestSource, trial: Boolean) {
         check()
         if (e.code == "ORIGINAL_PERMISSION" || e.code == "PAIR_CHANGED" ||
             (e.code == "MEDIA_PERMISSION" && !trial && !media.scope().available)) throw e
-        store.settled(id, item.id, "failed", e.code)
+        db { store.settled(id, item.id, "failed", e.code) }
+        perf.add(IngestPerfCounter.DONE)
     }
 
     private fun sendPrepared(api: IngestClient, item: IngestMedia, hash: IngestHash, limits: IngestLimits,
                              trial: Boolean, staged: IngestReceipt?): IngestReceipt =
         IngestPreflightTransfer.send(id, item, hash, limits.chunk, api, staged,
-            { media.stream(item, trial) }, ::check, rate::beginItem) {
-            rate.ack(it, SystemClock.elapsedRealtime())
-            store.progress(id, item.id, it)
+            { media.stream(item, trial) }, ::check, { rate.beginItem(); perf.beginItem() }) {
+            rate.ack(it, SystemClock.elapsedRealtime()); perf.ack(it)
+            db { store.progress(id, item.id, it) }
             notice()
         }
 
     private fun hash(item: IngestMedia, limit: Long, trial: Boolean): IngestHash = try {
-        media.stream(item, trial).use { IngestBytes.hash(it, limit, ::check) }
+        perf.measure(IngestPerfStage.HASH) {
+            media.stream(item, trial).use { IngestBytes.hash(it, limit, ::check) }
+        }.also {
+            perf.add(IngestPerfCounter.HASHED)
+            perf.add(IngestPerfCounter.HASH_BYTES, it.count)
+        }
     } catch (e: IngestSource) { throw e }
     catch (e: InterruptedIOException) { throw e }
     catch (_: IOException) { throw IngestSource("READ_FAILED") }

@@ -37,6 +37,7 @@ import java.util.concurrent.TimeUnit
 
 /** Local media workspace; pending intents are never presented as remote success. */
 class GalleryActivity:Activity(){
+    private val updater by lazy{albumUpdater(this)}
     private data class Item(val observation:MediaObservation,val name:String,val album:String,val date:String,val fallback:Boolean,val video:Boolean,val kind:GalleryTimeline.Kind,val time:Long){
         val key=observation.key()
         val uri get()=Uri.parse(observation.uri)
@@ -277,6 +278,7 @@ class GalleryActivity:Activity(){
             if(show){search.requestFocus();search.post{keyboard?.showSoftInput(search,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)}}
             else {search.text.clear();keyboard?.hideSoftInputFromWindow(search.windowToken,0);search.clearFocus()}
         },LinearLayout.LayoutParams(dp(60),dp(46)).apply{marginEnd=dp(5)})
+        header.addView(toolbarChip("更新"){updater.recordInstalledVersion();updater.checkAndUpdate()}.apply{contentDescription="检查并更新 My Think"},LinearLayout.LayoutParams(dp(48),dp(46)).apply{marginEnd=dp(4)})
         header.addView(toolbarChip("⋯"){showMenu()}.apply{contentDescription="更多相册操作"},LinearLayout.LayoutParams(dp(46),dp(46)))
         root.addView(header)
         val controls=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(0,0,0,dp(6))}
@@ -679,6 +681,7 @@ class GalleryActivity:Activity(){
     }
     override fun onResume(){
         super.onResume()
+        ThinkLastTab.save(this,ThinkLastTab.GALLERY)
         galleryForeground=true
         galleryMeals.refreshDay(mealDay(),false)
         val signature=permissions().joinToString(","){granted(it).toString()}
@@ -1670,3 +1673,4 @@ class GalleryActivity:Activity(){
         galleryMeals.close();worker.execute{journal.close()};worker.shutdown();super.onDestroy()
     }
 }
+

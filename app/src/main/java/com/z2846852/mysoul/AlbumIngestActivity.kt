@@ -24,6 +24,7 @@ import java.util.concurrent.Executors
 class AlbumIngestActivity : Activity() {
     private companion object { const val ACCESS = 4870; const val ORIGINAL = 4871; const val NOTICES = 4872; const val TRIAL = 4873 }
     private val worker = Executors.newSingleThreadExecutor()
+    private val updater by lazy { albumUpdater(this) }
     private val inventoryWorker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { IngestStore.open(this) }
@@ -92,7 +93,14 @@ class AlbumIngestActivity : Activity() {
         fun button(value: String, run: () -> Unit) = Button(this).apply {
             text = value; setAllCaps(false); setOnClickListener { run() }; layout.addView(this)
         }
-        button("‹ 返回电脑相册") { finish() }
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        top.addView(Button(this).apply {
+            text = "‹ 返回"; setAllCaps(false); setOnClickListener { finish() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(Button(this).apply {
+            text = "更新"; setAllCaps(false); setOnClickListener { updater.recordInstalledVersion(); updater.checkAndUpdate() }
+        }, LinearLayout.LayoutParams(-2, -2))
+        layout.addView(top)
         label("手机相册备份", 23f)
         label("只在同一局域网复制到已配对的 Windows，不删除手机原件、不搬动电脑已有文件。隐私相册、未授权与纯云端内容不在范围内。")
         scope = label("")
@@ -108,6 +116,7 @@ class AlbumIngestActivity : Activity() {
         trial = button("先试传照片（最多 5 张）") { chooseTrial() }
         mode = button("看另一批进度") { showingTrial = !showingTrial; render() }
         primary = button("开始备份") { primary() }
+        button("性能诊断 · 最近 30 秒") { showPerformance() }
         retry = button("重试可恢复的失败文件") { dispatch("retry") }
         failures = button("查看未同步文件") { showFailures() }
         replace = button("放弃本机断点，重新盘点") { confirmReplace() }
@@ -139,6 +148,7 @@ class AlbumIngestActivity : Activity() {
     override fun onPostResume() {
         super.onPostResume()
         foreground = true
+        ThinkLastTab.save(this, ThinkLastTab.BACKUP)
         preview.start()
         queueGallery.start()
         render()
@@ -300,9 +310,12 @@ class AlbumIngestActivity : Activity() {
                 .append(" · 待处理 ").append((b.total - b.sent - b.duplicate - b.failed).coerceAtLeast(0))
             if (running && live != null && live.state == "running" && live.bytesPerSecond > 0)
                 append("\n实际传输速度：").append("%.2f MiB/s".format(live.bytesPerSecond / (1024.0 * 1024)))
-            if (b.size > 0 && b.state != "finished") {
+            append("\n本轮已计算指纹：").append(b.fingerprinted).append("/").append(b.total).append(" 项")
+            if (b.preparedPending > 0 && b.state != "finished") {
                 val mb = 1024.0 * 1024
-                append("\n已准备的待处理文件：").append("%.1f / %.1f MiB 已确认".format(b.offset / mb, b.size / mb))
+                append("\n待处理中指纹已就绪：").append(b.preparedPending).append(" 项 · ")
+                    .append("%.1f MiB".format(b.size / mb))
+                append("\n上述待处理文件已确认分块：").append("%.1f MiB".format(b.offset / mb))
             }
             if (b.state == "finished" && b.report.isNotEmpty()) append("\n电脑盘点文件：").append(b.report)
         }
@@ -483,6 +496,42 @@ class AlbumIngestActivity : Activity() {
             }
         }
     }
+    private fun showPerformance() {
+        val selected = batch?.id
+        val output = TextView(this).apply {
+            textSize = 14f
+            setTextIsSelectable(true)
+            setTextColor(SoulColors.text)
+            val pad = (resources.displayMetrics.density * 16).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        val scroller = android.widget.ScrollView(this).apply {
+            setBackgroundColor(SoulColors.bg)
+            addView(output)
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("备份性能诊断")
+            .setView(scroller).setPositiveButton("关闭", null).setNeutralButton("复制", null).create()
+        val tick = object : Runnable {
+            override fun run() {
+                if (!dialog.isShowing || isDestroyed) return
+                val measured = selected?.let(IngestRuntime::performance)
+                val text = measured?.text() ?: "尚无本次运行样本。开始或继续备份后自动采集。旧版 Window 只显示手机阶段。"
+                if (output.text.toString() != text) output.text = text
+                main.postDelayed(this, 1_000L)
+            }
+        }
+        dialog.setOnDismissListener { main.removeCallbacks(tick) }
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("备份性能诊断", output.text))
+                Toast.makeText(this, "性能诊断已复制", Toast.LENGTH_SHORT).show()
+            }
+            tick.run()
+        }
+        dialog.show()
+    }
+
     private fun showFailures() {
         val b = batch ?: return
         worker.execute {

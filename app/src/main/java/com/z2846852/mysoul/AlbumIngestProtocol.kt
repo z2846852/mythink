@@ -150,7 +150,7 @@ internal object IngestItemTransfer {
     }
 }
 
-internal class IngestClient(private val connect: (String) -> HttpsURLConnection) : IngestRemote {
+internal class IngestClient(private val perf: AlbumIngestPerf? = null, private val connect: (String) -> HttpsURLConnection) : IngestRemote {
     private companion object {
         const val BASE = "/v1/album-ingest"
         val ID = Regex("[0-9a-f]{32,64}")
@@ -169,6 +169,8 @@ internal class IngestClient(private val connect: (String) -> HttpsURLConnection)
         }
         if (v.optInt("version") != 1) throw IngestHttp(400, "OLD_RECEIVER")
         if (!v.optBoolean("enabled")) throw IngestHttp(503, "INGEST_DISABLED")
+        perf?.index(v.optString("index_state").takeIf { it.isNotBlank() },
+            v.optLong("index_rows", -1).takeIf { it >= 0 })
         val chunk = v.optInt("max_chunk_bytes"); val file = v.optLong("max_file_bytes")
         if (chunk <= 0 || file <= 0L) throw IngestMalformed()
         return IngestLimits(minOf(chunk, 2 * 1024 * 1024), minOf(file, IngestBytes.MAX_FILE),
@@ -223,6 +225,32 @@ internal class IngestClient(private val connect: (String) -> HttpsURLConnection)
     private fun receipt(v: JSONObject) = IngestReceipt(v.optString("status"), v.optLong("offset", -1))
     private fun post(path: String, data: JSONObject) = call(path, "POST", data.toString().toByteArray(Charsets.UTF_8))
     private fun call(path: String, method: String = "GET", bytes: ByteArray? = null, hash: String? = null): JSONObject {
+        val stage = when {
+            path == "/preflight" -> IngestPerfStage.PREFLIGHT
+            path == "/item" -> IngestPerfStage.OFFER
+            path.startsWith("/chunk/") -> IngestPerfStage.CHUNK
+            path == "/complete" -> IngestPerfStage.COMPLETE
+            else -> IngestPerfStage.CONTROL
+        }
+        val ticket = perf?.begin(stage)
+        var response: JSONObject? = null
+        try {
+            return callMeasured(path, method, bytes, hash).also { response = it }
+        } finally {
+            if (ticket != null) {
+                val v = response?.optJSONObject("perf")?.takeIf { it.optInt("version") == 1 }
+                val pairs = mapOf("server_us" to IngestPerfStage.WINDOW, "body_us" to IngestPerfStage.BODY,
+                    "lock_us" to IngestPerfStage.LOCK, "hash_us" to IngestPerfStage.VERIFY,
+                    "write_us" to IngestPerfStage.WRITE, "fsync_us" to IngestPerfStage.FSYNC,
+                    "sqlite_us" to IngestPerfStage.SQLITE)
+                val timings = v?.let { obj -> pairs.mapNotNull { (key, metric) ->
+                    obj.optLong(key, -1).takeIf { it in 0..1_800_000_000L }?.let { metric to it }
+                }.toMap() }
+                perf?.requestEnd(ticket, response != null, timings, v?.optLong("fsync_count", 0) ?: 0L)
+            }
+        }
+    }
+    private fun callMeasured(path: String, method: String, bytes: ByteArray?, hash: String?): JSONObject {
         if (stopped || Thread.currentThread().isInterrupted) throw InterruptedIOException()
         val conn = connect(BASE + path)
         active = conn
@@ -231,6 +259,7 @@ internal class IngestClient(private val connect: (String) -> HttpsURLConnection)
             conn.readTimeout = if (path in setOf("/complete", "/report", "/item", "/preflight")) 120_000 else 20_000
             conn.requestMethod = method
             conn.setRequestProperty("Accept", "application/json")
+            if (perf != null) conn.setRequestProperty("X-Ingest-Perf", "1")
             if (bytes != null) {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", if (hash == null) "application/json" else "application/octet-stream")
