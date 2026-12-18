@@ -73,11 +73,13 @@ internal object IngestRuntime {
         if (scheduled(c)) return false
         if (Build.VERSION.SDK_INT >= 34) retireLegacy(c)
         val ticket = java.util.UUID.randomUUID().toString()
-        if (AlbumBackupLaunchPolicy.initialLane(Build.VERSION.SDK_INT, trial) == AlbumRunnerLane.UIDT) {
+        if (Build.VERSION.SDK_INT >= 34 &&
+            AlbumBackupLaunchPolicy.initialLane(Build.VERSION.SDK_INT, trial) == AlbumRunnerLane.UIDT) {
             val launched = runCatching {
+                // VPN networks backed by Wi-Fi also advertise TRANSPORT_WIFI. Do not
+                // exclude them at scheduling time; the runner revalidates the actual LAN route.
                 val network = NetworkRequest.Builder().clearCapabilities()
-                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
                 // A scanned album does not yet have lengths for all media; don't give Android
                 // a bogus estimate of the full transfer from only the current checkpoint.
                 val builder = JobInfo.Builder(AlbumBackupLaunchPolicy.LONG_JOB_ID,
@@ -112,7 +114,13 @@ internal object IngestRuntime {
                 else -> AlbumQueueReason.SYSTEM
             }
         }.getOrDefault(AlbumQueueReason.UNDEFINED) else AlbumQueueReason.UNDEFINED
-        val launch = requestedLong?.takeIf { it.id == id && it.ticket == pending.extras.getString(TICKET) }
+        val pendingTicket = pending.extras.getString(TICKET)
+        // After a process restart the OS can still own the job; restore a fresh
+        // foreground wait window only for this already user-requested live batch.
+        val launch = requestedLong?.takeIf { it.id == id && it.ticket == pendingTicket }
+            ?: pendingTicket?.takeIf { foreground && it.isNotBlank() }?.let {
+                LongLaunch(id, it, SystemClock.elapsedRealtime()).also { resumed -> requestedLong = resumed }
+            }
         if (launch != null && launchingService == null && active.get() == null &&
             AlbumBackupLaunchPolicy.bridgeAllowed(SystemClock.elapsedRealtime() - launch.at,
                 wifi, reason, foreground, launch.bridgeAttempted, executing(id))) {
@@ -193,6 +201,7 @@ internal object IngestRuntime {
     private fun retireLegacy(c: Context) {
         scheduler(c).cancel(JOB_ID)
         scheduler(c).cancel(0x5751)
+        scheduler(c).cancel(0x5752) // 194's queued job used the incompatible NOT_VPN constraint.
     }
 
     @Synchronized fun stop(c: Context) {

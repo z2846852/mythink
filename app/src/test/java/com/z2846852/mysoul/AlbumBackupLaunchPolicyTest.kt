@@ -16,6 +16,7 @@ class AlbumBackupLaunchPolicyTest {
     @Test fun upgradeCannotStartStaleJobOrAnOlderTapAfterPauseAndResume() {
         assertFalse(p.acceptsJob(0x5750, "old", "old"))
         assertFalse(p.acceptsJob(0x5751, "old", "old"))
+        assertFalse(p.acceptsJob(0x5752, "old", "old"))
         assertFalse(p.acceptsJob(p.LONG_JOB_ID, null, "tap2"))
         assertFalse(p.acceptsJob(p.LONG_JOB_ID, "tap1", null))
         assertFalse(p.acceptsJob(p.LONG_JOB_ID, "tap1", "tap2"))

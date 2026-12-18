@@ -124,34 +124,48 @@ internal class AlbumDiscovery(
         }
         try {
             return AlbumClient.open(address, id, previous, { url ->
+                if (strictWifi && !validPhysicalLink(link, address)) throw AlbumRouteChanged()
                 link.network.openConnection(url, Proxy.NO_PROXY) as HttpsURLConnection
             }, log)
         } catch (e: Exception) {
             // Retry only anonymous /info. Never replay authenticated requests or relax a certificate.
             // A discovered endpoint still presents the advertised certificate ID and needs first-time confirmation.
-            // Discovery and backup retry via the OS only when the route is the same physical Wi-Fi.
+            // A known paired PC can use the app's VPN default only while its bearer is Wi-Fi.
+            // Explicitly advertised/discovered endpoints never get that exception.
+            val pinnedVpnRoute = strictWifi && previous != null && id == null &&
+                canUseDefault(link, address, allowPinnedVpn = true)
             if (!AlbumConnectPlan.defaultRouteRetry(e, strictWifi, id, previous?.id,
-                    link.defaultNetwork == link.network)) throw e
+                    link.defaultNetwork == link.network, pinnedVpnRoute)) throw e
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
         }
         val route = if (link.defaultNetwork == link.network) "同一 Wi-Fi 的系统默认路由" else "当前系统路由（保留 VPN）"
         log.add("绑定 Wi-Fi 被系统拒绝；仅向同一地址重试 TCP / HTTPS：" + route)
         return AlbumClient.open(address, id, previous, { url ->
             // Check again before every request, including pair, page and thumbnail.
-            if (!canUseDefault(link, address)) throw AlbumRouteChanged()
+            if (!canUseDefault(link, address, allowPinnedVpn = strictWifi && previous != null && id == null))
+                throw AlbumRouteChanged()
             systemOpen(url)
         }, log).also { log.add("系统默认路由：TCP / HTTPS 成功，后续沿用本次路由") }
     }
 
-    private fun canUseDefault(link: Link, address: AlbumAddress): Boolean {
+    private fun canUseDefault(link: Link, address: AlbumAddress, allowPinnedVpn: Boolean = false): Boolean {
         val cm = connectivity ?: return false
         val active = cm.activeNetwork ?: return false
         if (active != link.defaultNetwork || !link.accepts(address)) return false
         val caps = cm.getNetworkCapabilities(active) ?: return false
-        if (strictWifi && active != link.network) return false
-        if (active != link.network && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
-            !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return false
+        val vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        val cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        if (active != link.network && !vpn) return false
+        if (cellular && !wifi) return false
+        if (strictWifi && active != link.network &&
+            (!allowPinnedVpn || !AlbumConnectPlan.allowsPinnedVpnDefault(vpn, wifi, cellular))) return false
+        return validPhysicalLink(link, address)
+    }
+
+    private fun validPhysicalLink(link: Link, address: AlbumAddress): Boolean {
+        val cm = connectivity ?: return false
+        if (!link.accepts(address)) return false
         val physical = cm.getNetworkCapabilities(link.network) ?: return false
         if (!physical.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             !physical.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return false

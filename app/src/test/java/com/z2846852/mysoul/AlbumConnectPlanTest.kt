@@ -83,6 +83,22 @@ class AlbumConnectPlanTest {
         assertTrue(AlbumConnectPlan.defaultRouteRetry(denied, false, null, null, false))
     }
 
+    @Test fun backupVpnFallbackRequiresPinnedRememberedPeerAndWifiOnlyBearer() {
+        val denied = ConnectException("EACCES")
+        fun retry(vpn: Boolean = true, wifi: Boolean = true, cellular: Boolean = false,
+                  saved: String? = "paired", advertised: String? = null, failure: Throwable = denied) =
+            AlbumConnectPlan.defaultRouteRetry(failure, true, advertised, saved, false,
+                pinnedVpnRoute = AlbumConnectPlan.allowsPinnedVpnDefault(vpn, wifi, cellular))
+        assertTrue(retry())
+        assertFalse(retry(vpn = false))
+        assertFalse(retry(wifi = false))
+        assertFalse(retry(wifi = false, cellular = true))
+        assertFalse(retry(cellular = true))
+        assertFalse(retry(saved = null))
+        assertFalse(retry(advertised = "paired"))
+        assertFalse(retry(failure = AlbumPinError()))
+    }
+
     @Test fun trialOnlyAcceptsLimitedDistinctSelectionsAndNeverSupersedesUnfinishedWork() {
         assertTrue(AlbumTrial.acceptsSelection(listOf("one")))
         assertTrue(AlbumTrial.acceptsSelection((1..5).toList()))

@@ -16,11 +16,14 @@ internal object AlbumConnectPlan {
         }
     }
 
-    /** Backup may reuse the system socket route only when it is the same physical Wi-Fi and our PC is pinned. */
+    fun allowsPinnedVpnDefault(vpn: Boolean, wifi: Boolean, cellular: Boolean) =
+        vpn && wifi && !cellular
+
+    /** Non-Wi-Fi default retry is allowed only for a saved, pinned PC on the current Wi-Fi-backed VPN. */
     fun defaultRouteRetry(error: Throwable, strictWifi: Boolean, advertised: String?, saved: String?,
-                          samePhysicalDefault: Boolean): Boolean {
+                          samePhysicalDefault: Boolean, pinnedVpnRoute: Boolean = false): Boolean {
         if (!AlbumDiagnostics.bindingDenied(error)) return false
         if (advertised != null && (!samePhysicalDefault || (saved != null && advertised != saved))) return false
-        return !strictWifi || (saved != null && samePhysicalDefault)
+        return !strictWifi || (saved != null && (samePhysicalDefault || (advertised == null && pinnedVpnRoute)))
     }
 }

@@ -6,7 +6,7 @@ internal enum class AlbumQueueReason { UNDEFINED, CONNECTIVITY, SYSTEM, EXECUTIN
 internal enum class AlbumServiceStart { START, ACK_AND_REMOVE, KEEP_EXISTING }
 
 internal object AlbumBackupLaunchPolicy {
-    const val LONG_JOB_ID = 0x5752
+    const val LONG_JOB_ID = 0x5753
     const val BRIDGE_DELAY_MS = 15_000L
     const val BRIDGE_LIMIT_MS = 10L * 60_000L
 
