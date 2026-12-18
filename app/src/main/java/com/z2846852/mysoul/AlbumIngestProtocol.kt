@@ -329,15 +329,16 @@ internal class IngestClient(
             if (payload.isNotEmpty()) timed(IngestPerfStage.CLIENT_SEND) { conn.outputStream.use { write(it, payload) } }
             val status = timed(IngestPerfStage.CLIENT_ACK) { conn.responseCode }
             if (status != 200) {
-                val code = runCatching { conn.errorStream?.use { readJson(it, 8192).optString("error") } }
+                val code = runCatching { conn.errorStream?.use { parseJson(readJsonBytes(it, 8192)).optString("error") } }
                     .getOrNull().orEmpty()
                 throw IngestHttp(status, code.takeIf(ERROR::matches).orEmpty().uppercase(Locale.ROOT))
             }
             val cap = 128 * 1024
-            if (conn.contentLengthLong > cap) throw IngestMalformed()
-            val body = timed(IngestPerfStage.CLIENT_RECEIPT) { conn.inputStream.use { readJson(it, cap) } }
+            val declared = conn.contentLengthLong
+            if (declared > cap) throw IngestMalformed()
+            val body = readSuccessfulReceipt(conn, cap, declared)
             keep = wantsKeep && !stopped && !Thread.currentThread().isInterrupted &&
-                conn.contentLengthLong in 1..cap.toLong() && conn.getHeaderField("Connection").equals("keep-alive", true)
+                declared in 1..cap.toLong() && conn.getHeaderField("Connection").equals("keep-alive", true)
             retained(keep)
             return body
         } finally {
@@ -363,14 +364,38 @@ internal class IngestClient(
             }
         }
     }
-    private fun readJson(stream: InputStream, cap: Int): JSONObject {
-        val out = ByteArrayOutputStream(); val buf = ByteArray(8192)
-        while (true) {
-            val size = stream.read(buf)
-            if (size < 0) break
+    private fun readSuccessfulReceipt(conn: HttpsURLConnection, cap: Int, declared: Long): JSONObject {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var stream: InputStream? = null
+        try {
+            val first = timed(IngestPerfStage.CLIENT_FIRST_READ) {
+                conn.inputStream.also { stream = it }.read(buf)
+            }
+            // Exactly one owner closes the stream. Any close/read failure still
+            // prevents the outer request from releasing a connection to the pool.
+            val received = stream.also { stream = null } ?: throw IngestMalformed()
+            timed(IngestPerfStage.CLIENT_READ_REST) {
+                received.use { readJsonBytes(it, cap, out, buf, first) }
+            }
+        } finally { stream?.let { runCatching(it::close) } }
+        // Some HTTPS stacks return EOF rather than throwing on a truncated
+        // Content-Length. A syntactically valid prefix is still not a receipt.
+        if (declared >= 0 && out.size().toLong() != declared) throw EOFException("Incomplete ingest response")
+        return timed(IngestPerfStage.CLIENT_PARSE) { parseJson(out) }
+    }
+
+    private fun readJsonBytes(stream: InputStream, cap: Int, out: ByteArrayOutputStream = ByteArrayOutputStream(),
+                              buf: ByteArray = ByteArray(8192), first: Int? = null): ByteArrayOutputStream {
+        var size = first ?: stream.read(buf)
+        while (size >= 0) {
             if (size == 0 || out.size() + size > cap) throw IngestMalformed()
             out.write(buf, 0, size)
+            size = stream.read(buf)
         }
-        return try { JSONObject(out.toString("UTF-8")) } catch (_: org.json.JSONException) { throw IngestMalformed() }
+        return out
     }
+
+    private fun parseJson(out: ByteArrayOutputStream): JSONObject =
+        try { JSONObject(out.toString("UTF-8")) } catch (_: org.json.JSONException) { throw IngestMalformed() }
 }

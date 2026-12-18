@@ -106,6 +106,53 @@ class AlbumIngestExperimentsTest {
         assertTrue(endpoints.isEmpty()) // no silent retry of a mutation.
     }
 
+    @Test fun responseStagesMeasureSeparateReadWaitAndParseWithoutLeakingCapture() {
+        var clock = 0L
+        val perf = AlbumIngestPerf { clock }
+        val bytes = limits(true).toString().toByteArray()
+        var read = 0
+        var closed = 0
+        val socket = Response("/", limits(true), body = {
+            clock += 3_000_000
+            object : ByteArrayInputStream(bytes) {
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    clock += if (read++ == 0) 7_000_000L else 2_000_000L
+                    return super.read(b, off, minOf(len, if (read == 1) 5 else len))
+                }
+                override fun close() { closed++; clock += 3_000_000 }
+            }
+        })
+        val client = IngestClient(perf) { socket }
+        assertEquals(2 * 1024 * 1024, client.limits().chunk)
+        assertEquals(1, closed)
+        val s = perf.snapshot()
+        val first = s.stages[IngestPerfStage.CLIENT_FIRST_READ.ordinal]
+        val rest = s.stages[IngestPerfStage.CLIENT_READ_REST.ordinal]
+        val parse = s.stages[IngestPerfStage.CLIENT_PARSE.ordinal]
+        assertEquals(1L, first.count)
+        assertEquals(10_000_000L, first.ns)
+        assertEquals(7_000_000L, rest.ns)
+        assertEquals(1L, parse.count)
+        assertEquals(0L, parse.ns)
+        assertEquals(17_000_000L, s.stages[IngestPerfStage.CONTROL.ordinal].ns)
+        val text = s.text()
+        assertTrue(text.contains("回执体首批读取（头后）"))
+        assertTrue(text.contains("回执 UTF-8/JSON 解析"))
+        assertTrue(text.contains("不等于链路首字节"))
+        assertFalse(text.contains("example.test"))
+    }
+
+    @Test fun syntacticallyValidButTruncatedReceiptIsNotRetained() {
+        val ready = Response("/", limits(true))
+        val truncated = Response("/batch", JSONObject(), keep = true, declaredBytes = 20L)
+        val endpoints = ArrayDeque(listOf(ready, truncated))
+        val client = IngestClient(AlbumIngestPerf(), AlbumIngestExperiments(keepAlive = true)) { endpoints.removeFirst() }
+        client.limits()
+        assertThrows(java.io.EOFException::class.java) { client.batch(batch) }
+        assertTrue(truncated.disconnected)
+        assertTrue(endpoints.isEmpty())
+    }
+
     @Test fun benchmarkHasExactRawLengthAndRejectsBadCounts() {
         val ready = Response("/", limits(true))
         val okay = Response("/benchmark", JSONObject().put("bytes", 6).put("body_us", 18))
@@ -139,7 +186,8 @@ class AlbumIngestExperimentsTest {
     }
 
     private class Response(path: String, private val reply: JSONObject, private val keep: Boolean = false,
-                           private val status: Int = 200) : HttpsURLConnection(URL("https://example.test$path")) {
+                           private val status: Int = 200, private val body: (() -> java.io.InputStream)? = null,
+                           private val declaredBytes: Long? = null) : HttpsURLConnection(URL("https://example.test$path")) {
         private val raw = reply.toString().toByteArray()
         val written = ByteArrayOutputStream()
         val headersOut = LinkedHashMap<String, String>()
@@ -150,10 +198,10 @@ class AlbumIngestExperimentsTest {
         override fun connect() { connected = true }
         override fun disconnect() { disconnected = true }
         override fun usingProxy() = false
-        override fun getInputStream() = ByteArrayInputStream(raw)
+        override fun getInputStream() = body?.invoke() ?: ByteArrayInputStream(raw)
         override fun getOutputStream() = written
         override fun getResponseCode() = status
-        override fun getContentLengthLong() = raw.size.toLong()
+        override fun getContentLengthLong() = declaredBytes ?: raw.size.toLong()
         override fun getHeaderField(name: String?) = if (name.equals("Connection", true)) {
             if (keep) "Keep-Alive" else "close"
         } else null

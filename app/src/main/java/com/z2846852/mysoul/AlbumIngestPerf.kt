@@ -9,7 +9,8 @@ internal enum class IngestPerfStage(val label: String) {
     MICRO("小照片微批请求"), BENCHMARK("局域网上传测速请求"),
     CLIENT_ROUTE("手机固定路由检查/创建请求"), CLIENT_CONNECT("Android HTTPS connect()"),
     CLIENT_SEND("手机写入请求体"), CLIENT_ACK("等 HTTP 状态/回执头"),
-    CLIENT_RECEIPT("读取并解析回执"), CHUNK_HASH("手机分块 SHA-256"),
+    CLIENT_FIRST_READ("回执体首批读取（头后）"), CLIENT_READ_REST("回执体剩余读取/关闭"),
+    CLIENT_PARSE("回执 UTF-8/JSON 解析"), CHUNK_HASH("手机分块 SHA-256"),
     WINDOW("Window 处理总耗时"), BODY("Window 接收请求体"), LOCK("Window 等锁"),
     VERIFY("Window 文件读取/哈希"), WRITE("Window 数据写入/flush"),
     FSYNC("Window fsync"), SQLITE("Window SQLite 调用/提交"),
@@ -118,6 +119,8 @@ internal data class AlbumIngestPerfSnapshot(
             }
         }
         append("\n\nconnect() 是系统可观察阶段，并非单独 TCP 或 TLS；手机写体与电脑收体可重叠。")
+        if (stages[IngestPerfStage.CLIENT_FIRST_READ.ordinal].count > 0)
+            append("\n回执体首读从 HTTP 头返回后开始（可能已被系统缓冲），不等于链路首字节；剩余读取包含 EOF/关闭。")
         append("\n不含文件名、路径、证书、凭据；不写磁盘。")
     }
 }
