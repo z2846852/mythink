@@ -145,6 +145,24 @@ internal class IngestStore private constructor(context: Context) :
                 if (c.isNull(6)) null else IngestHash(c.getLong(6), c.getString(7), c.getString(8))))
         }
     }
+    // Gallery-only projection; no fingerprint, original bytes, or upload state mutation.
+    // The same rowid order as pendingPage keeps the thumbnails in real queue order.
+    fun pendingPreviewPage(batch: String, offset: Int, limit: Int): List<IngestQueueTile> =
+        readableDatabase.rawQuery("""SELECT rowid,uri,image FROM item
+            WHERE batch=? AND state='pending' ORDER BY rowid LIMIT ? OFFSET ?""",
+            arrayOf(batch, limit.coerceIn(1, AlbumIngestQueueWindow.PAGE_ITEMS).toString(),
+                offset.coerceAtLeast(0).toString())).use { c ->
+            buildList {
+                while (c.moveToNext()) add(IngestQueueTile(c.getLong(0), c.getString(1), c.getInt(2) != 0))
+            }
+        }
+
+    // Preserve the user's approximate browsing row when earlier entries finish.
+    fun pendingPreviewRank(batch: String, rowId: Long): Int =
+        readableDatabase.rawQuery("""SELECT count(*) FROM item
+            WHERE batch=? AND state='pending' AND rowid < ?""",
+            arrayOf(batch, rowId.toString())).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
     fun applyConfirmed(batch: String, confirmed: List<Pair<String, IngestReceipt>>) {
         if (confirmed.isEmpty()) return
         require(confirmed.all { it.second.done })

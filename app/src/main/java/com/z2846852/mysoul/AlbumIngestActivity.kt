@@ -16,7 +16,7 @@ import android.view.WindowInsets
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.ScrollView
+import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import java.util.concurrent.Executors
@@ -60,6 +60,8 @@ class AlbumIngestActivity : Activity() {
     private lateinit var replace: Button
     private lateinit var trial: Button
     private lateinit var mode: Button
+    private lateinit var queueTitle: TextView
+    private lateinit var queueGallery: AlbumIngestQueueGallery
     private val refresh = Runnable { load() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,8 +73,14 @@ class AlbumIngestActivity : Activity() {
         requestedBatch = if (savedInstanceState == null) intent.getStringExtra(INGEST_OPEN_BATCH) else null
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(SoulColors.bg) }
         val pad = (resources.displayMetrics.density * 16).toInt()
-        layout.setPadding(pad, pad, pad, pad)
-        if (Build.VERSION.SDK_INT >= 30) layout.setOnApplyWindowInsetsListener { v, insets ->
+        val list = ListView(this).apply {
+            setBackgroundColor(SoulColors.bg)
+            divider = null
+            setItemsCanFocus(true)
+            setPadding(pad, pad, pad, pad)
+            clipToPadding = true
+        }
+        if (Build.VERSION.SDK_INT >= 30) list.setOnApplyWindowInsetsListener { v, insets ->
             val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             v.setPadding(b.left + pad, b.top + pad, b.right + pad, b.bottom + pad)
             insets
@@ -103,8 +111,13 @@ class AlbumIngestActivity : Activity() {
         retry = button("重试可恢复的失败文件") { dispatch("retry") }
         failures = button("查看未同步文件") { showFailures() }
         replace = button("放弃本机断点，重新盘点") { confirmReplace() }
-        setContentView(ScrollView(this).apply { isFillViewport = true; addView(layout) })
-        layout.requestApplyInsets()
+        queueTitle = label("待传相册", 18f)
+        list.addHeaderView(layout, null, false)
+        queueGallery = AlbumIngestQueueGallery(this, list, store, main) {
+            queueTitle.text = "待传相册 · 读取失败，正在重试"
+        }
+        setContentView(list)
+        list.requestApplyInsets()
         render()
     }
     override fun onSaveInstanceState(outState: Bundle) {
@@ -127,11 +140,13 @@ class AlbumIngestActivity : Activity() {
         super.onPostResume()
         foreground = true
         preview.start()
+        queueGallery.start()
+        render()
         continueAfterPermission()
     }
-    override fun onPause() { foreground = false; preview.stop(); super.onPause() }
+    override fun onPause() { foreground = false; preview.stop(); queueGallery.stop(); super.onPause() }
     override fun onStop() { visible = false; main.removeCallbacks(refresh); super.onStop() }
-    override fun onDestroy() { preview.close(); worker.shutdown(); inventoryWorker.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() { preview.close(); queueGallery.close(); worker.shutdown(); inventoryWorker.shutdownNow(); super.onDestroy() }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == ACCESS) refreshInventory()
@@ -201,6 +216,16 @@ class AlbumIngestActivity : Activity() {
         val live = b?.let { IngestRuntime.currentNotice(it.id) }
         val grant = media.scope()
         val paired = IngestRuntime.pair(this)
+        val queueBatch = b?.takeIf { it.peer == paired?.id && it.scanned &&
+            (showingTrial || grant.available) }
+        val remaining = queueBatch?.let { AlbumIngestQueueWindow.pending(it.total, it.sent, it.duplicate, it.failed) } ?: 0
+        queueTitle.text = when {
+            queueBatch != null && remaining > 0 -> "待传相册 · $remaining 项"
+            queueBatch != null -> "待传相册 · 无待处理项"
+            b?.scanned == false -> "待传相册 · 盘点完成后显示"
+            else -> "待传相册 · 开始备份后显示"
+        }
+        queueGallery.show(queueBatch?.id, remaining, showingTrial, grant)
         notifications.visibility = if (IngestRuntime.noticeVisible(this)) View.GONE else View.VISIBLE
         scope.text = if (showingTrial) "当前：试传 · 只复制手动选的照片，盘点 TXT 标为“手动试传”"
             else "当前：全量备份 · " + grant.label
