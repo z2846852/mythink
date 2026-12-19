@@ -111,10 +111,10 @@ internal object ThinkTabChrome {
     }
 }
 
-/** Interpret the direction of the finger, not the inverse movement of list content. */
+/** Finger up enters immersive mode; finger down restores the controls. */
 internal object ThinkImmersiveGesture {
     fun target(dx: Float, dy: Float, threshold: Float): Boolean? =
-        if (abs(dy) < threshold || abs(dy) <= abs(dx) * 1.3f) null else dy > 0
+        if (abs(dy) < threshold || abs(dy) <= abs(dx) * 1.3f) null else dy < 0
 }
 
 /** A shared fixed header/version and bottom nav around the existing activity content. */

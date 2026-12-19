@@ -12,10 +12,14 @@ class ThinkTabChromeTest {
         assertEquals(ThinkLastTab.BACKUP, ThinkTabChrome.selected(ThinkLastTab.BACKUP))
     }
 
-    @Test fun immersiveDirectionAndNoise() {
-        assertEquals(true, ThinkImmersiveGesture.target(3f, 80f, 44f))
-        assertEquals(false, ThinkImmersiveGesture.target(3f, -80f, 44f))
+    @Test fun fingerUpEntersImmersiveAndFingerDownRestoresControls() {
+        assertEquals(true, ThinkImmersiveGesture.target(3f, -80f, 44f))
+        assertEquals(false, ThinkImmersiveGesture.target(3f, 80f, 44f))
+    }
+
+    @Test fun ignoresShortOrNonVerticalDrags() {
         assertNull(ThinkImmersiveGesture.target(3f, 20f, 44f))
+        assertNull(ThinkImmersiveGesture.target(3f, -20f, 44f))
         assertNull(ThinkImmersiveGesture.target(90f, 50f, 44f))
     }
 }
