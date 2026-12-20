@@ -46,9 +46,10 @@ class AlbumIngestActivity : Activity() {
     private var permissionReady = false
     private var inventory: IngestMediaSource.Inventory? = null
     private var inventoryError = false
-    private var inventoryInFlight = false
-    private var inventoryGeneration = 0
+    private val inventoryRefresh = AlbumPhoneInventoryRefresh()
     private lateinit var phoneCount: TextView
+    private lateinit var phoneInventoryRow: LinearLayout
+    private lateinit var refreshPhoneCount: Button
     private lateinit var state: TextView
     private lateinit var receiverStatus: TextView
     private lateinit var preview: AlbumIngestPreview
@@ -63,7 +64,6 @@ class AlbumIngestActivity : Activity() {
     private lateinit var failures: Button
     private lateinit var retry: Button
     private lateinit var replace: Button
-    private lateinit var trial: Button
     private lateinit var mode: Button
     private lateinit var queueTitle: TextView
     private lateinit var queueGallery: AlbumIngestQueueGallery
@@ -108,7 +108,22 @@ class AlbumIngestActivity : Activity() {
         label("只在同一局域网复制到已配对的 Windows，不删除手机原件、不搬动电脑已有文件。隐私相册、未授权与纯云端内容不在范围内。")
         button("本机存储盘点") { startActivity(Intent(this, StorageInventoryActivity::class.java)) }
         scope = label("")
-        phoneCount = label("")
+        phoneInventoryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        phoneCount = TextView(this).apply {
+            textSize = 15f; setTextColor(SoulColors.text)
+            setPadding(0, pad / 3, pad / 3, pad / 3)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            phoneInventoryRow.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        refreshPhoneCount = Button(this).apply {
+            text = "刷新数量"; setAllCaps(false)
+            setOnClickListener { refreshInventory() }
+            phoneInventoryRow.addView(this, LinearLayout.LayoutParams(-2, -2))
+        }
+        layout.addView(phoneInventoryRow)
         permission = button("授权或更改照片和视频范围") { requestMedia() }
         originals = button("允许原样读取照片") { requestOriginal() }
         notifications = button("开启通知栏备份进度") { allowNotifications() }
@@ -117,7 +132,6 @@ class AlbumIngestActivity : Activity() {
         layout.addView(preview.view)
         counts = label("")
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { layout.addView(this) }
-        trial = button("先试传照片（最多 5 张）") { chooseTrial() }
         mode = button("看另一批进度") { showingTrial = !showingTrial; render() }
         primary = button("开始备份") { primary() }
         autoResume = button("自动续传：关") { chooseAutoResume() }
@@ -161,7 +175,7 @@ class AlbumIngestActivity : Activity() {
         load()
     }
 
-    override fun onStart() { super.onStart(); visible = true; refreshInventory(); load() }
+    override fun onStart() { super.onStart(); visible = true; refreshInventory(renewAfterActive = true); load() }
     override fun onPostResume() {
         super.onPostResume()
         foreground = true
@@ -178,7 +192,7 @@ class AlbumIngestActivity : Activity() {
     override fun onDestroy() { preview.close(); queueGallery.close(); worker.shutdown(); inventoryWorker.shutdownNow(); super.onDestroy() }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == ACCESS) refreshInventory()
+        if (requestCode == ACCESS) refreshInventory(renewAfterActive = true)
         if (requestCode in setOf(ACCESS, ORIGINAL) && pendingAction != null) {
             val allowed = if (requestCode == ACCESS) media.scope().available else media.originals()
             if (allowed) { permissionReady = true; continueAfterPermission() }
@@ -206,16 +220,23 @@ class AlbumIngestActivity : Activity() {
         dispatch(action)
     }
 
-    private fun refreshInventory() {
-        val generation = ++inventoryGeneration
-        inventory = null; inventoryError = false; inventoryInFlight = true
-        if (!media.scope().available) { inventoryInFlight = false; render(); return }
+    private fun refreshInventory(renewAfterActive: Boolean = false) {
+        if (isDestroyed || !inventoryRefresh.begin(renewAfterActive)) return
+        inventory = null
+        inventoryError = false
+        if (!media.scope().available) { inventoryRefresh.complete(); render(); return }
+        render()
         inventoryWorker.execute {
             val result = runCatching { media.count() }
             main.post {
-                if (isDestroyed || generation != inventoryGeneration) return@post
-                inventory = result.getOrNull(); inventoryError = result.isFailure
-                inventoryInFlight = false; render()
+                if (isDestroyed) return@post
+                // A new lifecycle/permission callback may invalidate the old read. Never enqueue
+                // parallel counts or publish an obsolete result over a requested fresh snapshot.
+                if (inventoryRefresh.complete() && visible) { refreshInventory(); return@post }
+                if (!visible) return@post
+                inventory = result.getOrNull()
+                inventoryError = result.isFailure
+                render()
             }
         }
     }
@@ -272,12 +293,14 @@ class AlbumIngestActivity : Activity() {
         notifications.visibility = if (IngestRuntime.noticeVisible(this)) View.GONE else View.VISIBLE
         scope.text = if (showingTrial) "当前：试传 · 只复制手动选的照片，盘点 TXT 标为“手动试传”"
             else "当前：全量备份 · " + grant.label
-        phoneCount.visibility = if (showingTrial) View.GONE else View.VISIBLE
+        phoneInventoryRow.visibility = if (showingTrial) View.GONE else View.VISIBLE
+        refreshPhoneCount.isEnabled = grant.available && !inventoryRefresh.active
+        refreshPhoneCount.text = if (inventoryRefresh.active) "刷新中…" else "刷新数量"
         phoneCount.text = when {
             !grant.available -> "手机照片和视频：未授权，无法统计"
-            inventoryInFlight -> "正在统计手机照片和视频…"
-            inventoryError -> "手机相册统计失败；点击备份仍会重新盘点"
-            inventory?.scope == grant.code -> inventory?.let { "手机可备份：${it.photos} 张照片 · ${it.videos} 段视频（已授权）" }.orEmpty()
+            inventoryRefresh.active -> "正在统计手机照片和视频…"
+            inventoryError -> "手机相册统计失败，可点刷新数量重试"
+            inventory?.scope == grant.code -> inventory?.let { "手机当前可备份：${it.photos} 张照片 · ${it.videos} 段视频（已授权）" }.orEmpty()
             else -> "手机照片和视频：等待统计"
         }
         permission.visibility = if (showingTrial || grant.code == 3) View.GONE else View.VISIBLE
@@ -306,7 +329,7 @@ class AlbumIngestActivity : Activity() {
         }
         primary.text = when {
             running -> if (showingTrial) "暂停试传" else "暂停备份"
-            showingTrial -> if (AlbumTrial.mayStart(b?.state)) "重新选择试传照片（最多 5 张）" else "继续试传"
+            showingTrial -> "继续试传"
             b == null || b.state == "finished" -> "开始新一轮备份"
             else -> "继续备份"
         }
@@ -314,8 +337,7 @@ class AlbumIngestActivity : Activity() {
         if (peerChanged && !busy) state.text = "此批次属于另一台电脑，不会继续向当前电脑传送"
         primary.isEnabled = loaded && !busy && pendingAction == null && !anotherRunning &&
             (running || (paired != null && (!peerChanged || b?.state == "finished")))
-        trial.visibility = if (!showingTrial && AlbumTrial.mayStart(trialBatch?.state)) View.VISIBLE else View.GONE
-        trial.isEnabled = loaded && !busy && pendingAction == null && paired != null && !anyScheduled
+        primary.visibility = if (showingTrial && AlbumTrial.mayStart(b?.state)) View.GONE else View.VISIBLE
         retry.visibility = if (b?.state == "finished" && b.failed > 0 && !peerChanged) View.VISIBLE else View.GONE
         retry.isEnabled = !busy && !anyScheduled
         failures.visibility = if (b != null && b.failed > 0) View.VISIBLE else View.GONE
@@ -365,6 +387,7 @@ class AlbumIngestActivity : Activity() {
                         else if (id == fullBatch?.id) showingTrial = false
                     }
                     requestedBatch = null
+                    if (showingTrial && trialBatch == null) showingTrial = false
                     render()
                     pendingTrial?.let { rows -> pendingTrial = null; dispatch("trial", rows) }
                     continueAfterPermission()
@@ -412,17 +435,6 @@ class AlbumIngestActivity : Activity() {
             Toast.makeText(this, "可在系统设置中允许 My Think 的相册备份通知。", Toast.LENGTH_LONG).show()
         }
     }
-    private fun chooseTrial() {
-        if (!loaded || busy || !AlbumTrial.mayStart(trialBatch?.state) ||
-            IngestRuntime.scheduled(this) || IngestRuntime.pair(this) == null) return
-        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        runCatching { startActivityForResult(pick, TRIAL) }.onFailure {
-            Toast.makeText(this, "无法打开系统照片选择器。", Toast.LENGTH_LONG).show()
-        }
-    }
-
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != TRIAL || resultCode != RESULT_OK || data == null || busy) return
@@ -441,7 +453,7 @@ class AlbumIngestActivity : Activity() {
     private fun primary() {
         val b = batch
         if (b?.live == true && IngestRuntime.scheduled(this, b.id)) dispatch("pause")
-        else if (showingTrial && AlbumTrial.mayStart(b?.state)) chooseTrial()
+        else if (showingTrial && AlbumTrial.mayStart(b?.state)) return
         else if (b == null || b.state == "finished") dispatch("new")
         else dispatch("resume")
     }
