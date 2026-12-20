@@ -24,6 +24,7 @@
             tools:replace="android:screenOrientation"/>
         <activity android:name=".ComputerAlbumActivity" android:exported="false"/>
         <activity android:name=".AlbumIngestActivity" android:exported="false"/>
+        <activity android:name=".StorageInventoryActivity" android:exported="false"/>
         <service android:name=".AlbumIngestJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false"/>
         <service android:name=".AlbumIngestService" android:foregroundServiceType="dataSync" android:exported="false"/>
         <activity android:name=".MainActivity" android:exported="true">

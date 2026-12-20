@@ -106,6 +106,7 @@ class AlbumIngestActivity : Activity() {
             text = value; setAllCaps(false); setOnClickListener { run() }; layout.addView(this)
         }
         label("只在同一局域网复制到已配对的 Windows，不删除手机原件、不搬动电脑已有文件。隐私相册、未授权与纯云端内容不在范围内。")
+        button("本机存储盘点") { startActivity(Intent(this, StorageInventoryActivity::class.java)) }
         scope = label("")
         phoneCount = label("")
         permission = button("授权或更改照片和视频范围") { requestMedia() }
