@@ -3,6 +3,7 @@ package com.z2846852.mysoul
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -11,8 +12,10 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Environment
 import android.os.StatFs
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import android.text.format.Formatter
 import android.view.WindowInsets
 import android.widget.ArrayAdapter
@@ -36,15 +39,18 @@ class StorageInventoryActivity : Activity() {
     private var used = 0L
     private var total = 0L
     private var active = false
+    private var awaitingDeepPermission = false
     private var rowsLimit = 200
     private var sortByFolders = true
     private val mediaPermission = 621
     private val pickTree = 622
     private val saveJson = 623
+    private val deepPermission = 624
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "本机存储盘点"
+        awaitingDeepPermission = savedInstanceState?.getBoolean("awaiting_storage_access") ?: false
         val pad = (resources.displayMetrics.density * 12).toInt()
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -71,6 +77,9 @@ class StorageInventoryActivity : Activity() {
         action(sources, "选择本机文件夹") {
             if (!active) startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), pickTree)
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            action(row(), "一键深度盘点（共享存储）", ::requestDeepScan)
         }
         val commands = row()
         action(commands, "按文件夹 / 大文件") {
@@ -100,6 +109,52 @@ class StorageInventoryActivity : Activity() {
         details.text = "${deviceUsage()}\n盘点只读，不用连电脑。照片与文件夹可能重叠，两次结果不要相加。"
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("awaiting_storage_access", awaitingDeepPermission)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (awaitingDeepPermission && Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
+            consumeDeepPermission()
+        }
+    }
+
+    private fun requestDeepScan() {
+        if (active || awaitingDeepPermission || Build.VERSION.SDK_INT < 30) return
+        if (Environment.isExternalStorageManager()) {
+            scan(null, deep = true)
+            return
+        }
+        val perApp = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+        val allApps = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        awaitingDeepPermission = true
+        try {
+            startActivityForResult(perApp, deepPermission)
+        } catch (_: ActivityNotFoundException) {
+            try {
+                startActivityForResult(allApps, deepPermission)
+            } catch (_: ActivityNotFoundException) {
+                awaitingDeepPermission = false
+                details.text = "${deviceUsage()}\n系统不提供此授权入口，仍可使用照片或单文件夹盘点。"
+            } catch (_: SecurityException) {
+                awaitingDeepPermission = false
+                details.text = "${deviceUsage()}\n系统限制了此授权，仍可使用照片或单文件夹盘点。"
+            }
+        } catch (_: SecurityException) {
+            awaitingDeepPermission = false
+            details.text = "${deviceUsage()}\n系统限制了此授权，仍可使用照片或单文件夹盘点。"
+        }
+    }
+
+    private fun consumeDeepPermission() {
+        if (!awaitingDeepPermission) return
+        awaitingDeepPermission = false
+        if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) scan(null, deep = true)
+        else details.text = "${deviceUsage()}\n未开启所有文件访问，仍可使用照片或单文件夹盘点。"
+    }
+
     private fun size(value: Long) = Formatter.formatFileSize(this, value)
     private fun deviceUsage() = "手机内部存储：已用 ${size(used)} / ${size(total)}"
     private fun path(f: StorageInventory.Folder) = generateSequence(f) { it.parent }.toList().asReversed()
@@ -125,6 +180,7 @@ class StorageInventoryActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
+        if (code == deepPermission) { consumeDeepPermission(); return }
         if (result != RESULT_OK || data?.data == null) return
         val uri = data.data ?: return
         if (code == pickTree) {
@@ -162,7 +218,7 @@ class StorageInventoryActivity : Activity() {
             }.show()
     }
 
-    private fun scan(tree: Uri?) {
+    private fun scan(tree: Uri?, deep: Boolean = false) {
         if (active) return
         active = true
         val token = CancellationSignal()
@@ -173,7 +229,10 @@ class StorageInventoryActivity : Activity() {
         actions = emptyList()
         details.text = "${deviceUsage()}\n正在读取文件大小…"
         worker.execute {
-            val result = runCatching { if (tree == null) readMedia(token) else readTree(tree, token) }
+            val result = runCatching {
+                if (deep && Build.VERSION.SDK_INT >= 30) readSharedStorage(token)
+                else if (tree == null) readMedia(token) else readTree(tree, token)
+            }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 active = false
@@ -189,7 +248,9 @@ class StorageInventoryActivity : Activity() {
                     show(it, it.root)
                 }.onFailure {
                     report = null
-                    details.text = "${deviceUsage()}\n没有完成这次盘点，请检查授权或改选较小文件夹。"
+                    details.text = if (it is DeepPermissionRevoked)
+                        "${deviceUsage()}\n所有文件访问已关闭。未保存半份报告；仍可以用照片或单文件夹盘点。"
+                    else "${deviceUsage()}\n没有完成这次盘点，请检查授权或改选较小文件夹。"
                 }
             }
         }
@@ -197,11 +258,17 @@ class StorageInventoryActivity : Activity() {
 
     private fun show(r: StorageInventory, f: StorageInventory.Folder, expand: Boolean = false) {
         if (!expand) rowsLimit = 200
-        val scope = if (r.source.startsWith("media")) "仅统计系统允许读取的照片/视频；未授权、未索引和云端内容不可见。"
-            else "仅统计本次选中的目录，系统及其他 App 私有文件未列入。"
+        val scope = when {
+            r.source.startsWith("media") -> "仅统计系统允许读取的照片/视频；未授权、未索引和云端内容不可见。"
+            r.source == "shared_storage" -> "共享存储：${r.scannedVolumes} 个盘已列入；不含系统、其他 App 私有目录和云端。"
+            else -> "仅统计本次选中的目录，系统及其他 App 私有文件未列入。"
+        }
         details.text = "${deviceUsage()}\n${path(f)} · ${size(f.bytes)} · ${f.count} 个文件" +
             (if (f.unknown > 0) "（${f.unknown} 个未知大小）" else "") + "\n" + scope +
-            (if (r.errors > 0 || r.limited) "\n结果不完整：有读取失败或到达扫描上限。" else "")
+            (if (r.skippedPaths > 0) "\n已跳过 ${r.skippedPaths} 个受限、链接或重复路径。" else "") +
+            (if (r.errors > 0 || r.limited || r.unavailableVolumes > 0)
+                "\n覆盖不完整：读取失败 ${r.errors}，不可用盘 ${r.unavailableVolumes}" +
+                    (if (r.limited) "，已到扫描上限。" else "。") else "")
         val labels = mutableListOf<String>()
         val click = mutableListOf<(() -> Unit)?>()
         fun line(text: String, action: (() -> Unit)? = null) { labels.add(text); click.add(action) }
@@ -260,6 +327,34 @@ class StorageInventoryActivity : Activity() {
         adapter.clear()
         adapter.addAll(labels)
         if (limit == 200) list.setSelection(0)
+    }
+
+    private class DeepPermissionRevoked : IllegalStateException()
+
+    @android.annotation.TargetApi(30)
+    private fun readSharedStorage(token: CancellationSignal): StorageInventory {
+        if (!Environment.isExternalStorageManager()) throw DeepPermissionRevoked()
+        val manager = getSystemService(StorageManager::class.java) ?: error("No StorageManager")
+        val mapped = manager.storageVolumes.sortedByDescending { it.isPrimary }
+        var unavailable = if (mapped.isEmpty()) 1 else 0
+        var removable = 0
+        val volumes = mapped.mapNotNull { volume ->
+            val directory = volume.directory
+            if (directory == null || volume.state !in setOf(Environment.MEDIA_MOUNTED, Environment.MEDIA_MOUNTED_READ_ONLY)) {
+                unavailable++
+                null
+            } else DeepStorageInventory.Volume(
+                if (volume.isPrimary) "内部共享存储" else "其他共享存储 ${++removable}",
+                directory.toPath()
+            )
+        }
+        var checks = 0
+        val result = DeepStorageInventory.scan(volumes, unavailable) {
+            token.throwIfCanceled()
+            if ((checks++ and 255) == 0 && !Environment.isExternalStorageManager()) throw DeepPermissionRevoked()
+        }
+        if (!Environment.isExternalStorageManager()) throw DeepPermissionRevoked()
+        return result
     }
 
     private fun readMedia(token: CancellationSignal): StorageInventory {

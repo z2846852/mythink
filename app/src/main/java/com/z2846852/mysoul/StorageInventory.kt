@@ -15,6 +15,9 @@ internal class StorageInventory(val source: String, val rootName: String) {
     data class Item(val name: String, val size: Long?, val kind: String, val folder: Folder)
     val root = Folder(rootName)
     var errors = 0
+    var skippedPaths = 0
+    var scannedVolumes = 0
+    var unavailableVolumes = 0
     var limited = false
     val folders = mutableListOf(root)
     private val biggest = java.util.PriorityQueue<Item>(compareBy { it.size ?: 0L })
@@ -62,6 +65,8 @@ internal class StorageInventory(val source: String, val rootName: String) {
         .put("visibleFileCount", root.count).put("visibleKnownBytes", root.bytes)
         .put("unknownSizeCount", root.unknown)
         .put("unreadableQueries", errors).put("scanLimitReached", limited)
+        .put("skippedPaths", skippedPaths).put("scannedVolumes", scannedVolumes)
+        .put("unavailableVolumes", unavailableVolumes)
         .put("confirmedEmptyFolders", emptyFolders.size)
         .put("categories", JSONArray().apply {
             for ((kind, stats) in types) put(JSONObject().put("kind", kind)
@@ -82,7 +87,7 @@ internal class StorageInventory(val source: String, val rootName: String) {
 
     private fun standardCategory(folder: Folder): String {
         val parts = generateSequence(folder) { it.parent }.filter { it.parent != null }.toList().asReversed()
-        val top = parts.getOrNull(if (source == "media_volumes") 1 else 0)?.name
+        val top = parts.getOrNull(if (source == "media_volumes" || source == "shared_storage") 1 else 0)?.name
         val allowed = setOf("DCIM", "Pictures", "Movies", "Music", "Download", "Documents", "Podcasts", "Audiobooks", "Recordings")
         return if (top in allowed) top ?: "Other" else "Other"
     }
