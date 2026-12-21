@@ -295,7 +295,12 @@ class AlbumIngestActivity : Activity() {
         queueGallery.show(queueBatch?.id, remaining, showingTrial, grant)
         notifications.visibility = if (IngestRuntime.noticeVisible(this)) View.GONE else View.VISIBLE
         scope.text = if (showingTrial) "当前：试传 · 只复制手动选的照片，盘点 TXT 标为“手动试传”"
-            else "当前：全量备份 · " + grant.label
+            else {
+                val selected = videoFolders.read().size
+                if (!grant.available) "当前：${grant.label}"
+                else if (selected == 0) "当前：仅备份已授权照片 · 视频未选择"
+                else "当前：照片照旧 · 视频已选 $selected 个文件夹"
+            }
         phoneInventoryRow.visibility = if (showingTrial) View.GONE else View.VISIBLE
         refreshPhoneCount.isEnabled = grant.available && !inventoryRefresh.active
         refreshPhoneCount.text = if (inventoryRefresh.active) "刷新中…" else "刷新数量"
