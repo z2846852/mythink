@@ -129,14 +129,22 @@ filtered list from its first page. Changing folder resets all conditions.
 
 ## Browsing paired previews
 
-- Both **浏览照片** and **按分类看** use a continuous grid. Pinch to choose
-  2–6 columns or drag the right edge to scrub the loaded results. Network
-  cursors still bound requests, not the number of photos you can swipe past.
+- **浏览照片** uses a continuous grid. Pinch to choose 2–6 columns or
+  drag the right edge to scrub the loaded results. Network cursors still
+  bound requests, not the number of photos you can swipe past.
 - Tap a tile to use the phone gallery's full-screen viewer. Pinch up to 8×
   or double tap to zoom, pan while enlarged, and swipe horizontally at
-  fitted size. Back reveals the last viewed tile. A failed read can be retried.
+  fitted size. Back reveals the last viewed tile; **首页** goes directly
+  to the Think timeline. A failed read can be retried.
 - The source is still an authorized in-memory preview, not the PC original.
-  Zoom does not fetch more detail. No automatic file transfer or edit.
+  Zoom does not fetch more detail. No file transfer or edit runs in Think's
+  album. Existing Windows folders and read-only search/filter remain visible.
+
+## Historical management behavior (through v0.1.207)
+
+The following review, classification and export operations describe older
+builds. They are not actions in the new Think read-only album.
+
 - In a classification, open a photo and use **复核** for the existing editor.
   Tapping the image there opens the same viewer without discarding your edits.
   For a batch, tap **多选** or hold a tile, then tap photos to select up to

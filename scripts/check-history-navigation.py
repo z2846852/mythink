@@ -24,6 +24,8 @@ tabs = chrome.split("val tabs = listOf(", 1)[1].split("fun selected(", 1)[0]
 assert re.findall(r'Tab\([^\n]*?, "([^"]+)"', tabs) == ["时间线", "日记", "相册", "认知", "财务"]
 assert 'tap(a, "首页"' in chrome and 'if (target == MainActivity::class.java) intent.putExtra(MAIN_EXTRA, entry)' in chrome
 assert "Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP" in chrome
+for retired in ("AlbumIngestActivity", "AlbumIngestWorker", "AlbumExperimentSettings", "StorageInventoryActivity"):
+    assert not (package / (retired + ".kt")).exists(), retired
 main = source("MainActivity")
 assert "IngestRuntime.resumeOptedIn" not in main and "openBackup()" not in main
 assert "ThinkLastTab.restoredEntry(ThinkLastTab.read(this))" in main
