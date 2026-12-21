@@ -23,14 +23,20 @@ class AlbumFolderPolicyTest {
         assertNull(AlbumFolderKey.of("invalid/volume", "DCIM"))
     }
 
-    @Test fun onlyExplicitlyAskedOrFixedFoldersAreIncluded() {
-        val folders = AlbumFolderInventory(3, listOf("fixed", "selected", "unselected", "blocked", "fresh")
-            .map { AlbumFolderSize(it, 1, 100L, 0) }, 7)
-        val rules = mapOf("fixed" to AlbumFolderRule.Always, "blocked" to AlbumFolderRule.Block)
-        assertEquals(setOf("fixed", "selected"), folders.selected(rules, setOf("selected", "blocked", "vanished")))
-        assertEquals(setOf("fixed"), folders.selected(rules, emptySet()))
-        assertTrue(folders.selected(emptyMap(), emptySet()).isEmpty())
-        assertEquals(AlbumFolderRule.Ask, AlbumFolderRule.read("not a stored mode"))
+    @Test fun selectionsSurviveReopenAndNewFoldersDefaultOff() {
+        val saved = AlbumVideoSelection.saveVisible(emptySet(), setOf("Camera", "x视频"), setOf("Camera"))
+        assertEquals(setOf("Camera"), saved)
+        assertFalse(AlbumVideoSelection.includes(false, "new", saved))
+        assertEquals(emptySet<String>(), AlbumVideoSelection.saveVisible(saved, setOf("Camera", "new"), emptySet()))
+        assertEquals(saved, AlbumVideoSelection.saveVisible(saved, setOf("new"), emptySet()))
+    }
+    @Test fun activePartialIsHeldAndCanBeResumedWithoutChangingCompletedItems() {
+        val folder = "external_primary/Pictures/x视频"
+        assertEquals("video_held", AlbumVideoSelection.reconcile("pending", folder, emptySet(), true))
+        assertEquals("video_held", AlbumVideoSelection.reconcile("pending", null, setOf(folder), true))
+        assertEquals("pending", AlbumVideoSelection.reconcile("video_held", folder, setOf(folder), true))
+        assertEquals("uploaded", AlbumVideoSelection.reconcile("uploaded", folder, emptySet(), true))
+        assertEquals("duplicate", AlbumVideoSelection.reconcile("duplicate", folder, emptySet(), true))
     }
     @Test fun photosNeverDependOnVideoFolderSelection() {
         val camera = "external_primary/DCIM/Camera"
