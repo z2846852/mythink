@@ -30,7 +30,7 @@ class AlbumIngestActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { IngestStore.open(this) }
     private val media by lazy { IngestMediaSource(this) }
-    private val folderRules by lazy { AlbumFolderRules(this) }
+    private val videoFolders by lazy { AlbumVideoFolders(this) }
     private var folderSheet = false
     @Volatile private var visible = false
     @Volatile private var foreground = false
@@ -109,7 +109,7 @@ class AlbumIngestActivity : Activity() {
         }
         label("只在同一局域网复制到已配对的 Windows，不删除手机原件、不搬动电脑已有文件。隐私相册、未授权与纯云端内容不在范围内。")
         button("本机存储盘点") { startActivity(Intent(this, StorageInventoryActivity::class.java)) }
-        if (Build.VERSION.SDK_INT >= 29) button("备份视频文件夹规则") { openFolderRules() }
+        if (Build.VERSION.SDK_INT >= 29) button("选择视频文件夹") { openFolderRules() }
         scope = label("")
         phoneInventoryRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -365,6 +365,7 @@ class AlbumIngestActivity : Activity() {
             append("\n共 ").append(b.total).append(" 项 · 新备份 ").append(b.sent).append(" · 已有相同内容 ")
                 .append(b.duplicate).append(" · 失败 ").append(b.failed)
                 .append(" · 待处理 ").append((b.total - b.sent - b.duplicate - b.failed).coerceAtLeast(0))
+            if (b.heldVideos > 0) append("\n未选文件夹：跳过 ").append(b.heldVideos).append(" 段视频")
             if (running && live != null && live.state == "running" && live.bytesPerSecond > 0)
                 append("\n实际传输速度：").append("%.2f MiB/s".format(live.bytesPerSecond / (1024.0 * 1024)))
             append("\n本轮已计算指纹：").append(b.fingerprinted).append("/").append(b.total).append(" 项")
@@ -527,18 +528,8 @@ class AlbumIngestActivity : Activity() {
             }
         }
         if (action == "new" && folders == null) {
-            if ((!grant.videos && !grant.selected) || Build.VERSION.SDK_INT < 29) {
-                if (Build.VERSION.SDK_INT < 29 && (grant.videos || grant.selected))
-                    Toast.makeText(this, "此 Android 版本无法区分视频文件夹；本批照片照旧，视频不传。", Toast.LENGTH_LONG).show()
-                dispatch("new", folders = emptySet(), reviewedScope = grant.code,
-                    reviewedBatch = existing?.id, reviewedPair = pair)
-                return
-            }
-            readFolderInventory { selection ->
-                if (selection.scope != grant.code || !samePair(IngestRuntime.pair(this), pair) || batch?.id != existing?.id || showingTrial) {
-                    Toast.makeText(this, "授权、配对或批次已变化，请重新确认文件夹。", Toast.LENGTH_LONG).show()
-                } else confirmFolders(selection, existing?.id, pair)
-            }
+            dispatch("new", folders = videoFolders.read(), reviewedScope = grant.code,
+                reviewedBatch = existing?.id, reviewedPair = pair)
             return
         }
         busy = true; render()
@@ -556,7 +547,7 @@ class AlbumIngestActivity : Activity() {
                             }
                             var checked = 0
                             stillAllowed()
-                            media.scanForBackup({ if (++checked % 128 == 0) stillAllowed() }, folders.isNotEmpty(), emit)
+                            media.scanForBackup({ if (++checked % 128 == 0) stillAllowed() }, Build.VERSION.SDK_INT >= 29, emit)
                                 .also { stillAllowed() }
                         }
                     }
@@ -644,77 +635,104 @@ class AlbumIngestActivity : Activity() {
     }
 
     private fun openFolderRules() {
-        readFolderInventory(::showFolderRules)
+        if (IngestRuntime.scheduled(this)) {
+            Toast.makeText(this, "先暂停备份，再调整视频文件夹。", Toast.LENGTH_SHORT).show()
+            return
+        }
+        readFolderInventory(::showVideoFolders)
     }
 
-    private fun showFolderRules(inventory: AlbumFolderInventory) {
-        if (!foreground || isDestroyed || folderSheet || inventory.scope != media.scope().code) return
+    private fun showVideoFolders(inventory: AlbumFolderInventory) {
+        if (Build.VERSION.SDK_INT < 29 || !foreground || isDestroyed || folderSheet || inventory.scope != media.scope().code) return
         if (inventory.folders.isEmpty()) {
-            Toast.makeText(this, "没有找到可区分的已授权视频文件夹。", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "没有可选的视频文件夹。", Toast.LENGTH_SHORT).show()
             return
         }
-        val rules = folderRules.read()
-        val labels = inventory.folders.map { folderHint(it) + " · " + (rules[it.key] ?: AlbumFolderRule.Ask).title }.toTypedArray()
-        folderSheet = true
-        AlertDialog.Builder(this).setTitle("视频文件夹规则（下一批生效）")
-            .setItems(labels) { _, i ->
-                val dir = inventory.folders[i]
-                val values = AlbumFolderRule.entries
-                val current = rules[dir.key] ?: AlbumFolderRule.Ask
-                val edit = AlertDialog.Builder(this).setTitle("下批视频规则： " + AlbumFolderKey.label(dir.key))
-                    .setSingleChoiceItems(values.map { it.title }.toTypedArray(), current.ordinal) { dialog, n ->
-                        val ok = folderRules.save(dir.key, values[n])
-                        dialog.dismiss()
-                        if (!ok) Toast.makeText(this, "规则没有保存。", Toast.LENGTH_SHORT).show()
-                        main.post { showFolderRules(inventory) }
+        val visibleKeys = inventory.folders.mapTo(hashSetOf()) { it.key }
+        val old = videoFolders.read()
+        val chosen = old.toMutableSet()
+        val thumbnails = android.util.LruCache<String, android.graphics.Bitmap>(40)
+        val waiting = hashSetOf<String>()
+        val preview = Executors.newSingleThreadExecutor()
+        val density = resources.displayMetrics.density
+        fun dp(n: Int) = (n * density).toInt()
+        val items = ListView(this)
+        items.adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = inventory.folders.size
+            override fun getItem(position: Int) = inventory.folders[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, recycled: View?, parent: android.view.ViewGroup): View {
+                val row = getItem(position)
+                val cell = (recycled as? LinearLayout) ?: LinearLayout(this@AlbumIngestActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(6), dp(12), dp(6))
+                    addView(android.widget.ImageView(context).apply {
+                        scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }, LinearLayout.LayoutParams(dp(76), dp(54)))
+                    addView(android.widget.CheckBox(context).apply { setPadding(dp(8), 0, 0, 0) },
+                        LinearLayout.LayoutParams(0, -2, 1f))
+                }
+                val image = cell.getChildAt(0) as android.widget.ImageView
+                val check = cell.getChildAt(1) as android.widget.CheckBox
+                image.tag = row.key
+                val bitmap = thumbnails.get(row.key)
+                image.setImageBitmap(bitmap)
+                image.setBackgroundColor(0x22338888)
+                if (bitmap == null) row.previewUri?.let { uri ->
+                    if (waiting.add(row.key)) preview.execute {
+                        val value = runCatching { contentResolver.loadThumbnail(Uri.parse(uri),
+                            android.util.Size(dp(96), dp(68)), null) }.getOrNull()
+                        main.post {
+                            if (value != null) thumbnails.put(row.key, value)
+                            if (value != null && folderSheet && image.tag == row.key) image.setImageBitmap(value)
+                        }
                     }
-                    .setNegativeButton("取消", null).create()
-                edit.show()
+                }
+                check.setOnCheckedChangeListener(null)
+                check.text = folderHint(row)
+                check.isChecked = row.key in chosen
+                check.setOnCheckedChangeListener { _, on -> if (on) chosen.add(row.key) else chosen.remove(row.key) }
+                cell.setOnClickListener { check.toggle() }
+                return cell
             }
-            .setNegativeButton("关闭", null)
-            .setOnDismissListener { folderSheet = false }
-            .show()
-    }
-
-    private fun confirmFolders(inventory: AlbumFolderInventory, previous: String?, pair: AlbumPair) {
-        if (!foreground || isDestroyed || folderSheet) return
-        val rules = folderRules.read()
-        val ask = inventory.folders.filter { (rules[it.key] ?: AlbumFolderRule.Ask) == AlbumFolderRule.Ask }
-        val fixed = inventory.folders.filter { rules[it.key] == AlbumFolderRule.Always }
-        val blocked = inventory.folders.count { rules[it.key] == AlbumFolderRule.Block }
-        val summary = "固定 ${fixed.size}，屏蔽 $blocked。" +
-            if (inventory.unknown == 0) "" else " ${inventory.unknown} 段目录不明，不传。"
-        if (ask.isEmpty()) {
-            if (inventory.unknown != 0)
-                Toast.makeText(this, "${inventory.unknown} 段视频目录不明，不上传；照片照旧。", Toast.LENGTH_LONG).show()
-            dispatch("new", folders = inventory.selected(rules, emptySet()), reviewedScope = inventory.scope,
-                reviewedBatch = previous, reviewedPair = pair)
-            return
         }
-        val onlyNow = mutableSetOf<String>()
         folderSheet = true
-        val dlg = AlertDialog.Builder(this).setTitle("选本次要传的视频 · $summary\n照片照旧，不受勾选影响")
-            .setNegativeButton("取消备份", null)
-            .setPositiveButton("开始备份", null)
-            .setMultiChoiceItems(ask.map(::folderHint).toTypedArray(), BooleanArray(ask.size)) { _, i, selected ->
-                if (selected) onlyNow.add(ask[i].key) else onlyNow.remove(ask[i].key)
-            }.setNeutralButton("规则", null).create()
-        dlg.setOnDismissListener { folderSheet = false }
-        dlg.show()
-        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val chosen = inventory.selected(rules, onlyNow)
-            dlg.dismiss()
-            if (folderRules.read() != rules) {
-                Toast.makeText(this, "规则已变化，请重新选择。", Toast.LENGTH_SHORT).show()
-            } else dispatch("new", folders = chosen, reviewedScope = inventory.scope,
-                reviewedBatch = previous, reviewedPair = pair)
-        }
-        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            dlg.dismiss()
-            main.post { showFolderRules(inventory) }
+        val dialog = AlertDialog.Builder(this).setTitle("选择要备份的视频文件夹")
+            .setView(items).setNegativeButton("取消", null).setPositiveButton("保存选择", null).create()
+        dialog.setOnDismissListener { folderSheet = false; preview.shutdownNow() }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (inventory.scope != media.scope().code || IngestRuntime.scheduled(this)) {
+                Toast.makeText(this, "备份状态已变化，请暂停后重选。", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+                return@setOnClickListener
+            }
+            val selection = AlbumVideoSelection.saveVisible(old, visibleKeys, chosen)
+            val id = fullBatch?.id
+            dialog.dismiss()
+            busy = true
+            render()
+            worker.execute {
+                val saved = runCatching {
+                    check(videoFolders.save(selection))
+                    if (id != null && !IngestRuntime.scheduled(this))
+                        store.applyVideoSelection(id, selection, media::currentVideoFolder) {}
+                }
+                main.post {
+                    busy = false
+                    if (!isDestroyed) {
+                        Toast.makeText(this, if (saved.isSuccess)
+                            "已保存 ${selection.size} 个视频文件夹，照片照旧。"
+                            else "未能刷新队列；继续备份时会重新应用已保存的选择。", Toast.LENGTH_SHORT).show()
+                        render()
+                        load()
+                    }
+                }
+            }
         }
     }
-
     private fun showExperiments() {
         if (IngestRuntime.scheduled(this) || IngestRuntime.benchmarkRunning() || busy) {
             Toast.makeText(this, "先暂停备份或等待测速结束。不会同时运行。", Toast.LENGTH_LONG).show()
