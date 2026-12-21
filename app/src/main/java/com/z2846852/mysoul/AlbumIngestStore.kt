@@ -166,7 +166,7 @@ internal class IngestStore private constructor(context: Context) :
                     s.bindString(1, IngestBytes.sha((id + ":" + row.id).toByteArray(Charsets.UTF_8)).take(32)); s.bindString(2, id); s.bindString(3, row.uri)
                     s.bindString(4, row.name); s.bindString(5, row.source)
                     s.bindLong(6, if (row.image) 1 else 0); s.bindLong(7, row.modified)
-                    s.bindString(8, when { !AlbumVideoSelection.includes(row.image, folder, folders) -> "video_held"; row.name.isEmpty() -> "failed"; else -> "pending" })
+                    s.bindString(8, if (row.name.isEmpty()) "failed" else "pending")
                     s.bindString(9, if (row.name.isEmpty()) "UNSUPPORTED_FORMAT" else "")
                     s.executeInsert()
                 }
