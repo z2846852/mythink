@@ -15,7 +15,7 @@ import javax.net.ssl.HttpsURLConnection
 internal data class IngestHash(val count: Long, val sha: String, val md5: String)
 internal data class IngestFailure(val id: String, val source: String, val reason: String)
 internal data class IngestMedia(val id: String, val uri: String, val name: String, val source: String,
-    val image: Boolean, val modified: Long, val hash: IngestHash? = null)
+    val image: Boolean, val modified: Long, val hash: IngestHash? = null, val folderKey: String? = null, val estimatedBytes: Long? = null)
 internal data class IngestLimits(val chunk: Int, val file: Long,
     val preflightItems: Int = 0, val preflightBytes: Int = 0,
     val experiments: AlbumIngestExperimentCaps? = null)

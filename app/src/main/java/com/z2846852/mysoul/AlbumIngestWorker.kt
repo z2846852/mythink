@@ -741,6 +741,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                             is IngestPreflightOutcome.Rejected -> throw IngestHttp(outcome.httpStatus, outcome.error)
                             else -> Unit
                         }
+                        media.verifyFolder(item)
                         if (known == null) phase("计算文件指纹")
                         val hash = known ?: hash(item, limits.file, trial).also { db { store.digest(id, item.id, it) }; known = it }
                         if (hash.count > limits.file) throw IngestSource("FILE_TOO_LARGE")
@@ -806,6 +807,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
             ensurePair(pair, batch)
             currentItem = preview(item, false)
             try {
+                media.verifyFolder(item)
                 val hash = item.hash ?: hash(item, limits.file, false).also {
                     check(); db { store.digest(id, item.id, it) }; scannedBytes += it.count
                 }
@@ -830,6 +832,7 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
                     SystemClock.elapsedRealtime() - started >= 8_000L)) break
             ensurePair(pair, batch)
             try {
+                media.verifyFolder(item)
                 val value = item.hash ?: hash(item, limits.file, false).also { scannedBytes += it.count }
                 if (value.count > limits.file) throw IngestSource("FILE_TOO_LARGE")
                 results.add(AheadHash(item, value, null))
@@ -847,9 +850,12 @@ internal class IngestRunner(private val c: Context, val id: String, val lane: Al
             val failure = row.failure
             if (failure != null) settleSourceFailure(row.media, failure, trial)
             else {
-                val hash = checkNotNull(row.hash)
-                if (row.media.hash == null) db { store.digest(id, row.media.id, hash) }
-                prepared.add(IngestFingerprint(row.media, hash))
+                try {
+                    media.verifyFolder(row.media)
+                    val hash = checkNotNull(row.hash)
+                    if (row.media.hash == null) db { store.digest(id, row.media.id, hash) }
+                    prepared.add(IngestFingerprint(row.media, hash))
+                } catch (e: IngestSource) { settleSourceFailure(row.media, e, trial) }
             }
         }
         return prepared
@@ -1039,6 +1045,7 @@ internal fun ingestError(code: String) = when (code) {
     "EMPTY_FILE" -> "文件内容为空"
     "READ_FAILED" -> "读取失败"
     "SOURCE_GONE" -> "文件已移动或不可读"
+    "SOURCE_FOLDER_CHANGED" -> "视频文件夹已变化或不可确认，本批未上传"
     "SOURCE_CHANGED" -> "文件在同步期间发生变化，下次新建批次再试"
     "FILE_DIGEST_MISMATCH", "CHUNK_DIGEST_MISMATCH" -> "完整性校验失败"
     "OFFSET_MISMATCH" -> "正在重新核对断点"

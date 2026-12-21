@@ -30,8 +30,10 @@ class AlbumIngestActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { IngestStore.open(this) }
     private val media by lazy { IngestMediaSource(this) }
-    private var visible = false
-    private var foreground = false
+    private val folderRules by lazy { AlbumFolderRules(this) }
+    private var folderSheet = false
+    @Volatile private var visible = false
+    @Volatile private var foreground = false
     private var uploadProbe: AlbumUploadProbe? = null
     private var busy = false
     private var loaded = false
@@ -107,6 +109,7 @@ class AlbumIngestActivity : Activity() {
         }
         label("只在同一局域网复制到已配对的 Windows，不删除手机原件、不搬动电脑已有文件。隐私相册、未授权与纯云端内容不在范围内。")
         button("本机存储盘点") { startActivity(Intent(this, StorageInventoryActivity::class.java)) }
+        if (Build.VERSION.SDK_INT >= 29) button("备份视频文件夹规则") { openFolderRules() }
         scope = label("")
         phoneInventoryRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -355,7 +358,8 @@ class AlbumIngestActivity : Activity() {
                 "正在盘点：已发现 ${live.photos.found} 张照片 · ${live.videos.found} 段视频（总数待扫描完成）"
             else ""
         } else buildString {
-            append("本批范围：").append(IngestMediaSource.Scope.label(b.scope))
+            append("本批范围：").append(if (b.folderFiltered) "照片照旧 / 视频按所选文件夹 · " else "")
+                .append(IngestMediaSource.Scope.label(b.scope))
             append("\n本轮照片 ").append(b.photos.synced).append("/").append(b.photos.found)
                 .append(" · 视频 ").append(b.videos.synced).append("/").append(b.videos.found)
             append("\n共 ").append(b.total).append(" 项 · 新备份 ").append(b.sent).append(" · 已有相同内容 ")
@@ -460,7 +464,7 @@ class AlbumIngestActivity : Activity() {
     private fun maybeResume() {
         IngestRuntime.resumeOptedIn(this) {
             visible && foreground && loaded && !busy && !showingTrial &&
-                pendingAction == null && pendingTrial == null && !isDestroyed
+                pendingAction == null && pendingTrial == null && !folderSheet && !isDestroyed
         }
     }
 
@@ -494,12 +498,21 @@ class AlbumIngestActivity : Activity() {
             .setNegativeButton("取消", null)
             .setPositiveButton(action) { _, _ -> dispatch(if (isTrial) "discard_trial" else "new") }.show()
     }
-    private fun dispatch(action: String, trialPhotos: List<Uri> = emptyList()) {
-        if (busy || !loaded) return
+    private fun samePair(a: AlbumPair?, b: AlbumPair?): Boolean =
+        a != null && b != null && a.id == b.id && a.pin == b.pin && a.token == b.token
+
+    private fun dispatch(action: String, trialPhotos: List<Uri> = emptyList(), folders: Set<String>? = null,
+                         reviewedScope: Int? = null, reviewedBatch: String? = null, reviewedPair: AlbumPair? = null) {
+        if (busy || !loaded || (action == "new" && !foreground)) return
         val existing = if (action == "trial" || action == "discard_trial") trialBatch else batch
         val pair = IngestRuntime.pair(this) ?: return
         val grant = media.scope()
         val trialScope = action == "trial" || (action != "new" && existing?.scope == AlbumTrial.SCOPE)
+        if (action == "new" && folders != null && (grant.code != reviewedScope || !samePair(pair, reviewedPair) ||
+                existing?.id != reviewedBatch || showingTrial)) {
+            Toast.makeText(this, "授权、配对或批次已变化，请重新确认文件夹。", Toast.LENGTH_LONG).show()
+            return
+        }
         if (action == "trial" && !AlbumTrial.mayStart(existing?.state)) {
             Toast.makeText(this, "先完成上一批；试传不会覆盖它的断点。", Toast.LENGTH_LONG).show()
             return
@@ -513,13 +526,39 @@ class AlbumIngestActivity : Activity() {
                 return
             }
         }
+        if (action == "new" && folders == null) {
+            if ((!grant.videos && !grant.selected) || Build.VERSION.SDK_INT < 29) {
+                if (Build.VERSION.SDK_INT < 29 && (grant.videos || grant.selected))
+                    Toast.makeText(this, "此 Android 版本无法区分视频文件夹；本批照片照旧，视频不传。", Toast.LENGTH_LONG).show()
+                dispatch("new", folders = emptySet(), reviewedScope = grant.code,
+                    reviewedBatch = existing?.id, reviewedPair = pair)
+                return
+            }
+            readFolderInventory { selection ->
+                if (selection.scope != grant.code || !samePair(IngestRuntime.pair(this), pair) || batch?.id != existing?.id || showingTrial) {
+                    Toast.makeText(this, "授权、配对或批次已变化，请重新确认文件夹。", Toast.LENGTH_LONG).show()
+                } else confirmFolders(selection, existing?.id, pair)
+            }
+            return
+        }
         busy = true; render()
         worker.execute {
             val saved = runCatching {
                 when (action) {
                     "new" -> {
                         check(!IngestRuntime.scheduled(this))
-                        store.new(pair.id, grant.code.toString(), existing?.id)
+                        check(folders != null)
+                        store.new(pair.id, grant.code.toString(), existing?.id, folders) { emit ->
+                            fun stillAllowed() {
+                                if (!visible || !foreground || !samePair(IngestRuntime.pair(this), pair) ||
+                                    IngestRuntime.scheduled(this) || IngestRuntime.benchmarkRunning())
+                                    throw IngestSource("PAIR_CHANGED")
+                            }
+                            var checked = 0
+                            stillAllowed()
+                            media.scanForBackup({ if (++checked % 128 == 0) stillAllowed() }, folders.isNotEmpty(), emit)
+                                .also { stillAllowed() }
+                        }
                     }
                     "trial" -> {
                         check(!IngestRuntime.scheduled(this))
@@ -567,15 +606,115 @@ class AlbumIngestActivity : Activity() {
                             Thread { runCatching { store.state(id, "blocked", "SCHEDULE_FAILED") } }.start()
                         }
                     }
-                }.onFailure {
-                    if (visible) Toast.makeText(this, if (action == "trial")
-                        "试传未启动。请选择可读的本机照片，且先完成上一批。"
-                        else "未保存操作，请检查手机存储空间。", Toast.LENGTH_LONG).show()
+                }.onFailure { error ->
+                    if (visible) Toast.makeText(this, when {
+                        action == "trial" -> "试传未启动。请选择可读的本机照片，且先完成上一批。"
+                        error is IngestSource && error.code == "NO_SELECTED_FOLDERS" -> "没有可备份的照片或已选视频，未替换原批次。"
+                        action == "new" -> "没有创建新批次；原断点保留，请重新确认文件夹。"
+                        else -> "未保存操作，请检查手机存储空间。"
+                    }, Toast.LENGTH_LONG).show()
                 }
                 if (!isDestroyed) { render(); load() }
             }
         }
     }
+    private fun folderHint(row: AlbumFolderSize): String = buildString {
+        append(AlbumFolderKey.label(row.key)).append(" · ").append(row.videos).append(" 段视频 · ")
+        append(android.text.format.Formatter.formatFileSize(this@AlbumIngestActivity, row.bytes))
+        if (row.unknown != 0) append(" + ").append(row.unknown).append(" 项大小未知")
+    }
+
+    private fun readFolderInventory(done: (AlbumFolderInventory) -> Unit) {
+        if (busy || folderSheet || !foreground) return
+        if (!media.scope().available) { requestMedia(); return }
+        busy = true; render()
+        worker.execute {
+            val value = runCatching { media.folderInventory {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            } }
+            main.post {
+                busy = false
+                if (isDestroyed || !visible || !foreground) return@post
+                render()
+                value.onSuccess(done).onFailure {
+                    Toast.makeText(this, "未能读取视频文件夹清单，当前批次不受影响。", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun openFolderRules() {
+        readFolderInventory(::showFolderRules)
+    }
+
+    private fun showFolderRules(inventory: AlbumFolderInventory) {
+        if (!foreground || isDestroyed || folderSheet || inventory.scope != media.scope().code) return
+        if (inventory.folders.isEmpty()) {
+            Toast.makeText(this, "没有找到可区分的已授权视频文件夹。", Toast.LENGTH_LONG).show()
+            return
+        }
+        val rules = folderRules.read()
+        val labels = inventory.folders.map { folderHint(it) + " · " + (rules[it.key] ?: AlbumFolderRule.Ask).title }.toTypedArray()
+        folderSheet = true
+        AlertDialog.Builder(this).setTitle("视频文件夹规则（下一批生效）")
+            .setItems(labels) { _, i ->
+                val dir = inventory.folders[i]
+                val values = AlbumFolderRule.entries
+                val current = rules[dir.key] ?: AlbumFolderRule.Ask
+                val edit = AlertDialog.Builder(this).setTitle("下批视频规则： " + AlbumFolderKey.label(dir.key))
+                    .setSingleChoiceItems(values.map { it.title }.toTypedArray(), current.ordinal) { dialog, n ->
+                        val ok = folderRules.save(dir.key, values[n])
+                        dialog.dismiss()
+                        if (!ok) Toast.makeText(this, "规则没有保存。", Toast.LENGTH_SHORT).show()
+                        main.post { showFolderRules(inventory) }
+                    }
+                    .setNegativeButton("取消", null).create()
+                edit.show()
+            }
+            .setNegativeButton("关闭", null)
+            .setOnDismissListener { folderSheet = false }
+            .show()
+    }
+
+    private fun confirmFolders(inventory: AlbumFolderInventory, previous: String?, pair: AlbumPair) {
+        if (!foreground || isDestroyed || folderSheet) return
+        val rules = folderRules.read()
+        val ask = inventory.folders.filter { (rules[it.key] ?: AlbumFolderRule.Ask) == AlbumFolderRule.Ask }
+        val fixed = inventory.folders.filter { rules[it.key] == AlbumFolderRule.Always }
+        val blocked = inventory.folders.count { rules[it.key] == AlbumFolderRule.Block }
+        val summary = "固定 ${fixed.size}，屏蔽 $blocked。" +
+            if (inventory.unknown == 0) "" else " ${inventory.unknown} 段目录不明，不传。"
+        if (ask.isEmpty()) {
+            if (inventory.unknown != 0)
+                Toast.makeText(this, "${inventory.unknown} 段视频目录不明，不上传；照片照旧。", Toast.LENGTH_LONG).show()
+            dispatch("new", folders = inventory.selected(rules, emptySet()), reviewedScope = inventory.scope,
+                reviewedBatch = previous, reviewedPair = pair)
+            return
+        }
+        val onlyNow = mutableSetOf<String>()
+        folderSheet = true
+        val dlg = AlertDialog.Builder(this).setTitle("选本次要传的视频 · $summary\n照片照旧，不受勾选影响")
+            .setNegativeButton("取消备份", null)
+            .setPositiveButton("开始备份", null)
+            .setMultiChoiceItems(ask.map(::folderHint).toTypedArray(), BooleanArray(ask.size)) { _, i, selected ->
+                if (selected) onlyNow.add(ask[i].key) else onlyNow.remove(ask[i].key)
+            }.setNeutralButton("规则", null).create()
+        dlg.setOnDismissListener { folderSheet = false }
+        dlg.show()
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val chosen = inventory.selected(rules, onlyNow)
+            dlg.dismiss()
+            if (folderRules.read() != rules) {
+                Toast.makeText(this, "规则已变化，请重新选择。", Toast.LENGTH_SHORT).show()
+            } else dispatch("new", folders = chosen, reviewedScope = inventory.scope,
+                reviewedBatch = previous, reviewedPair = pair)
+        }
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            dlg.dismiss()
+            main.post { showFolderRules(inventory) }
+        }
+    }
+
     private fun showExperiments() {
         if (IngestRuntime.scheduled(this) || IngestRuntime.benchmarkRunning() || busy) {
             Toast.makeText(this, "先暂停备份或等待测速结束。不会同时运行。", Toast.LENGTH_LONG).show()
