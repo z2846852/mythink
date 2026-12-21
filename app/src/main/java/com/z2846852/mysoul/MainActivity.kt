@@ -74,8 +74,9 @@ class MainActivity:Activity() {
         val discardState=bootApp.discardSavedState()
         super.onCreate(if(discardState)null else state)
         val requestedTab=intent.getStringExtra(ThinkTabChrome.MAIN_EXTRA)?.takeIf { it.startsWith("main:") && ThinkLastTab.valid(it) }
+            ?.let(ThinkLastTab::restoredEntry)
         val requestedSettings=intent.getStringExtra(ThinkTabChrome.SETTINGS_EXTRA)?.takeIf(ThinkLastTab::valid)
-        val lastEntry=if(discardState) ThinkLastTab.main(0) else requestedTab ?: if(requestedSettings!=null) ThinkLastTab.main(0) else ThinkLastTab.read(this)
+        val lastEntry=if(discardState) ThinkLastTab.main(0) else requestedTab ?: if(requestedSettings!=null) ThinkLastTab.main(0) else ThinkLastTab.restoredEntry(ThinkLastTab.read(this))
         bootApp.phase="读取更新版本"
         val oldVersionPrefs=getSharedPreferences("mykit-update-z2846852:mysoul",MODE_PRIVATE)
         val nextVersionPrefs=getSharedPreferences("mykit-update-z2846852:mythink",MODE_PRIVATE)
@@ -103,7 +104,6 @@ class MainActivity:Activity() {
                 when(lastEntry){
                     ThinkLastTab.GALLERY->openGallery()
                     ThinkLastTab.COMPUTER->ThinkTabChrome.open(this,ThinkLastTab.COMPUTER)
-                    ThinkLastTab.BACKUP->openBackup()
                 }
             }
             intent.removeExtra(ThinkTabChrome.MAIN_EXTRA)
@@ -138,12 +138,6 @@ class MainActivity:Activity() {
             runCatching{MonthlyReviewReminder.update(this)}
         }
     }
-    override fun onWindowFocusChanged(hasFocus:Boolean){
-        super.onWindowFocusChanged(hasFocus)
-        if(hasFocus && bootUiBuilt){
-            IngestRuntime.resumeOptedIn(this){hasWindowFocus() && !isFinishing && !isDestroyed}
-        }
-    }
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent);setIntent(intent)
         val next=intent.getStringExtra(ThinkTabChrome.MAIN_EXTRA)
@@ -151,10 +145,12 @@ class MainActivity:Activity() {
         intent.removeExtra(ThinkTabChrome.MAIN_EXTRA)
         intent.removeExtra(ThinkTabChrome.SETTINGS_EXTRA)
         if(intent.getBooleanExtra("open_diary",false)&&screen!=2)show(2)
-        else if(next?.startsWith("main:")==true&&ThinkLastTab.valid(next))openFeatureTab(ThinkLastTab.mainIndex(next))
+        else if(next?.startsWith("main:")==true&&ThinkLastTab.valid(next)){
+            val destination=ThinkLastTab.mainIndex(ThinkLastTab.restoredEntry(next))
+            if(destination==0)goHome() else openFeatureTab(destination)
+        }
         if(from!=null)settings(from)
     }
-    private fun openBackup(){ThinkTabChrome.open(this,ThinkLastTab.BACKUP)}
     private fun openGallery(){
         featureUsage.record(ThinkFeature.ALBUM)
         ThinkTabChrome.open(this,ThinkLastTab.GALLERY)
@@ -205,17 +201,19 @@ class MainActivity:Activity() {
         if(n==2){
             val inBook=diaryBook!=null
             if(inBook){
-                header.addView(diaryTap("‹","返回书架",24f){diaryBack()},LinearLayout.LayoutParams(dp(40),dp(48)))
-                val title=diaryText(diaryBook.orEmpty(),22f,colors.text,true).apply{gravity=Gravity.CENTER_VERTICAL}
+                header.addView(diaryTap("‹","返回书架",24f){diaryBack()},LinearLayout.LayoutParams(dp(48),dp(48)))
+                val title=diaryText(diaryBook.orEmpty(),22f,colors.text,true).apply{
+                    gravity=Gravity.CENTER_VERTICAL;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
+                }
                 header.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
+                header.addView(ThinkTabChrome.home(this){goHome()},LinearLayout.LayoutParams(dp(52),dp(48)))
                 root.addView(header)
-            }else root.addView(ThinkTabChrome.header(this,"日记",{settings()},{updater.checkAndUpdate()}))
+            }else root.addView(ThinkTabChrome.header(this,"日记",{settings()},{updater.checkAndUpdate()}){goHome()})
             diaryChrome=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
             root.addView(diaryChrome)
         }else if(n==0){
             val title=diaryText("My Think",21f,colors.text,true).apply{gravity=Gravity.CENTER_VERTICAL}
             header.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
-            header.addView(diaryTap("福利","打开福利清单",14f,colors.purple){openWelfare()},LinearLayout.LayoutParams(dp(48),dp(48)))
             header.addView(diaryTap("设置","设置",14f){settings()},LinearLayout.LayoutParams(dp(52),dp(48)))
             header.addView(diaryTap("更新","检查并更新 My Think",14f){updater.checkAndUpdate()},LinearLayout.LayoutParams(dp(52),dp(48)))
             root.addView(header)
@@ -224,9 +222,8 @@ class MainActivity:Activity() {
             label(heading,when(n){4->"同步";6->"茧房";else->tabs[n]},27f)
             label(heading,if(n==4)"个人记录同步" else "MY THINK / "+listOf("","","DIARY","BRAIN","","FINANCE","EXPLORE")[n],11f)
             header.addView(heading,LinearLayout.LayoutParams(0,-2,1f))
-            val settings=TextView(this).apply{text="设置";textSize=14f;setTextColor(colors.muted);gravity=Gravity.CENTER;setPadding(dp(14),dp(12),dp(14),dp(12));background=shape(colors.panel,14,colors.line);setOnClickListener{settings()}}
-            if(n==3)header.addView(diaryTap("福利清单","打开福利清单",14f,colors.purple){openWelfare()},LinearLayout.LayoutParams(dp(72),dp(48)))
-            header.addView(settings)
+            header.addView(ThinkTabChrome.home(this){goHome()},LinearLayout.LayoutParams(dp(52),dp(48)))
+            header.addView(diaryTap("设置","设置",14f){settings()},LinearLayout.LayoutParams(dp(52),dp(48)))
             header.addView(diaryTap("更新","检查并更新 My Think",14f){updater.checkAndUpdate()},LinearLayout.LayoutParams(dp(52),dp(48)))
             root.addView(header)
         }
@@ -241,7 +238,7 @@ class MainActivity:Activity() {
         val nav=ThinkTabChrome.navigation(this,ThinkLastTab.main(n)){next->
             when(next){
                 ThinkLastTab.GALLERY->openGallery()
-                ThinkLastTab.BACKUP->openBackup()
+                ThinkLastTab.main(0)->goHome()
                 else->openFeatureTab(ThinkLastTab.mainIndex(next))
             }
         }
@@ -258,6 +255,11 @@ class MainActivity:Activity() {
     private fun openFeatureTab(next:Int){
         ThinkFeature.forTabEntry(screen,next)?.let(featureUsage::record)
         show(next)
+    }
+    private fun goHome(){
+        if(diaryFlush?.invoke()==false)return
+        timelineScope="全部日期";timelineKind="全部";timelinePage=0
+        openFeatureTab(0)
     }
     private var timelineScope="全部日期"
     private var timelineKind="全部"
@@ -339,6 +341,7 @@ class MainActivity:Activity() {
             runCatching{
                 for(event in archive.entries("experiment")){
                     val record=ExperimentRecord.parse(event.getJSONObject("payload"))
+                    if(record.phase=="PLAN")continue
                     val date=runCatching{java.time.Instant.parse(event.optString("captured_at")).atZone(java.time.ZoneId.systemDefault()).toLocalDate()}.getOrNull()
                     items.add(SoulTimeline.Item(date,"实验",record.title,record.summary().take(120)){
                         AlertDialog.Builder(this).setTitle(record.title).setMessage(record.detail()).setPositiveButton("关闭",null).show()
@@ -425,8 +428,10 @@ class MainActivity:Activity() {
     @Deprecated("Android activity result API")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
-        if(requestCode!=7102||resultCode!=RESULT_OK)return
+        if(resultCode!=RESULT_OK)return
         val uri=data?.data?:return
+        if(requestCode==7103){saveTodoMigration(uri);return}
+        if(requestCode!=7102)return
         val account=owner
         val snapshot=prefs.all.toMap()
         executor.execute{
@@ -776,7 +781,7 @@ class MainActivity:Activity() {
     private fun financeEvidence(e:FinanceDiary.Evidence){
         AlertDialog.Builder(this).setTitle(e.section).setMessage(
             (e.date?.toString()?:"日期未知")+(if(e.planned)" · 计划" else "")+"\n来源："+e.source+"\n\n"+e.text)
-            .setPositiveButton("关闭",null).show()
+            .setNeutralButton("首页"){_,_->goHome()}.setPositiveButton("关闭",null).show()
     }
 
     private fun financeHistory(page:Int){
@@ -837,6 +842,7 @@ class MainActivity:Activity() {
         button(panel,"检查并更新"){dialog.dismiss();updater.menu()}
         button(panel,"更新与错误日志"){dialog.dismiss();bootApp.showDiagnostics(this)}
         button(panel,"个人记录同步"){dialog.dismiss();show(4)}
+        button(panel,"导出本机工具记录"){dialog.dismiss();exportTodoMigration()}
         button(panel,"功能使用统计"){dialog.dismiss();ThinkUsageSettings.show(this,featureUsage,token)}
         button(panel,"导出旧开发配置与草稿 → My Plan"){dialog.dismiss();exportDevMigration()}
         button(panel,"My Plan 独立应用下载"){dialog.dismiss();link("https://github.com/z2846852/myplan/releases/latest")}
@@ -873,6 +879,52 @@ class MainActivity:Activity() {
                 prefs.edit().putString("owner",owner).apply()
                 dialog.dismiss();show(screen);diaryDaily();returnToTab()
             }catch(e:Exception){toast("无法保存凭据")}
+        }
+    }
+    @Suppress("DEPRECATION")
+    private fun exportTodoMigration(){
+        AlertDialog.Builder(this).setTitle("导出本机工具记录")
+            .setMessage("导出本机茧房、心愿、研究与试验记录，以及视频文件夹规则。不会导出 PAT、配对凭据、传输队列、相册文件、日记或财务。请在本机「下载 / Downloads」等目录保存 MyThink-tool-records.json；不要把文件分享出去。原记录不变。")
+            .setNegativeButton("取消",null).setPositiveButton("选择本机保存位置"){_,_->
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type="application/json"
+                    putExtra(Intent.EXTRA_LOCAL_ONLY,true)
+                    putExtra(Intent.EXTRA_TITLE,"MyThink-tool-records.json")
+                },7103)
+            }.show()
+    }
+    private fun saveTodoMigration(uri:Uri){
+        executor.execute{
+            val result=runCatching{
+                val horizonPrefs=getSharedPreferences("horizon_notes",MODE_PRIVATE)
+                val horizon=HorizonLocal(this)
+                val horizonState=horizon.state()
+                val bytes=TodoMigrationExport.bytes(
+                    notes=HorizonNotes.decode(horizonPrefs.getString("notes","[]")?:"[]"),
+                    events=horizonState.events,
+                    horizonCatalog=horizon.savedCatalog(),
+                    horizonConfirmed=horizonState.confirmed,
+                    horizonRemoteSeen=horizonState.remoteSeen,
+                    selected=WelfareSyncJobs.selected(prefs),
+                    welfareNotes=WelfareSyncJobs.notes(prefs),
+                    welfareCatalog=WelfareHistory.catalog(this,prefs),
+                    welfarePresent=prefs.contains(WelfareSyncJobs.SELECTED)||prefs.contains(WelfareSyncJobs.NOTES)||
+                        prefs.getBoolean(WelfareSyncJobs.DIRTY,false),
+                    welfareBase=WelfareSync(this,prefs,"").migrationBaseline(),
+                    research=ResearchRecords.policies(prefs),
+                    experiments=archive.entries("experiment"),
+                    videoRules=AlbumFolderRules(this).read()
+                )
+                contentResolver.openOutputStream(uri,"wt")?.use{it.write(bytes)}
+                    ?:error("无法写入所选文件")
+            }
+            runOnUiThread{
+                if(!isDestroyed&&!isFinishing)toast(
+                    if(result.isSuccess)"已导出本机工具记录。原记录未改动。"
+                    else "导出未完成；请检查保存位置或本机记录。原记录未改动。"
+                )
+            }
         }
     }
     private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_LONG).show()
@@ -1095,7 +1147,8 @@ class MainActivity:Activity() {
     private fun diaryPanel(title:String,fill:(LinearLayout,AlertDialog)->Unit){
         val p=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(12),dp(8),dp(12),dp(8))}
         val scroll=ScrollView(this).apply{addView(p)}
-        val d=AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("关闭",null).create()
+        val d=AlertDialog.Builder(this).setTitle(title).setView(scroll)
+            .setNeutralButton("首页"){_,_->goHome()}.setPositiveButton("关闭",null).create()
         d.show();fill(p,d)
     }
     private fun diaryChooseBook(title:String,exclude:String?=null,action:(DiaryStore.Book)->Unit){
@@ -1454,6 +1507,8 @@ class MainActivity:Activity() {
         val more=TextView(this).apply{text="⋯";textSize=24f;gravity=Gravity.CENTER;contentDescription="阅读与编辑选项"}
         top.addView(back,LinearLayout.LayoutParams(dp(48),dp(48)))
         top.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
+        val home=ThinkTabChrome.home(this){} // Bound to the same draft-safe close path as Back below.
+        top.addView(home,LinearLayout.LayoutParams(dp(52),dp(48)))
         top.addView(edit,LinearLayout.LayoutParams(dp(52),dp(48)))
         top.addView(more,LinearLayout.LayoutParams(dp(48),dp(48)))
         panel.addView(top)
@@ -1696,11 +1751,14 @@ class MainActivity:Activity() {
             edit.text=if(structured)"编辑" else "只读";applyAppearance();updateStatus()
             readerScroll.post{readerScroll.scrollTo(0,prefs.getInt(readKey,0));updateFast()}
         }
-        fun close(){
+        var closeToHome=false
+        fun close(toHome:Boolean=false){
             if(diaryFlush?.invoke()==false)return
             if(!editing)prefs.edit().putInt(readKey,readerScroll.scrollY).apply()
+            closeToHome=toHome
             keyboard(false);d.dismiss()
         }
+        home.setOnClickListener{close(toHome=true)}
         fun split(){
             if(diaryFlush?.invoke()==false)return
             val offset=input.selectionStart
@@ -1810,6 +1868,7 @@ class MainActivity:Activity() {
             if(!isDestroyed){
                 val next=nextPage
                 if(next!=null){diaryBook=next.first.name;diaryVolume=next.second.volume;editDiary(next.first,next.second,startEditing=nextEditing,returnScreen=returnScreen)}
+                else if(closeToHome)goHome()
                 else if(evidenceAnchor==null)show(returnScreen)
             }
         }
@@ -1959,7 +2018,9 @@ class MainActivity:Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed(){
         if(screen==7&&txtPage?.back()==true)return
-        if(screen in setOf(4,5,6,7))show(0) else if(screen==2&&diaryBook!=null&&diaryFlush==null)diaryBack() else super.onBackPressed()
+        if(screen==2&&diaryBook!=null&&diaryFlush==null)diaryBack()
+        else if(screen!=0)goHome()
+        else super.onBackPressed()
     }
     private fun diaryText(value:String,size:Float,color:Int,bold:Boolean=false)=TextView(this).apply{
         text=value;textSize=size;setTextColor(color)
@@ -2403,16 +2464,9 @@ class MainActivity:Activity() {
         featureUsage.record(ThinkFeature.WELFARE)
         WelfareBoard(this,prefs){if(!isDestroyed&&screen==3)show(3)}.open()
     }
-    private fun welfarePanel(){
-        val selected=WelfareCatalog.decode(prefs.getStringSet("cognition_welfare_selection_v1",emptySet()).orEmpty())
-        actionCard(body,"福利星球 · 已点亮 ${selected.size}/${WelfareCatalog.options.size}",
-            "星图 · 双击点亮 · 编辑可记录实验反馈",colors.purple){
-            openWelfare()
-        }
-    }
 
     private fun openMonthlyReview(){
-        MonthlyReviewDialog(this,token,executor){if(!isDestroyed&&screen==3)show(3)}.open()
+        MonthlyReviewDialog(this,token,executor,::goHome){if(!isDestroyed&&screen==3)show(3)}.open()
     }
     private fun brain(){
         val reviewStore=MonthlyReviewStore(this)
@@ -2420,14 +2474,9 @@ class MainActivity:Activity() {
         actionCard(body,"月度认知复盘",reviewStore.due().toString()+" · "+if(pending>0)"待完成 "+pending+" 期" else "已完成 · 查看历史",if(pending>0)Color.rgb(215,65,65) else colors.green){openMonthlyReview()}
         actionCard(body,"认知星图与模型","星图 · 时间轴 · 模型 · 原文证据",colors.purple){
             featureUsage.record(ThinkFeature.COGNITION_MODELS)
-            CognitionEvidenceDialog.open(this,token,executor)
+            CognitionEvidenceDialog.open(this,token,executor,::goHome)
         }
-        welfarePanel()
-        actionCard(body,"研究资料总览","有效记录 · 批量归类 · 删除与 MD 预览",colors.purple){
-            val catalog=WelfareSync(this,prefs,"").cachedCatalog()?.map{WelfareCatalog.Option(it.id,it.category,it.title,it.keyword?:it.title.take(3))}?:WelfareCatalog.options
-            ResearchOverview.open(this,prefs,catalog){ }
-        }
-        actionCard(body,"现实反馈 · 实验记录","从福利星球记录假设、投入和真实反馈；按时间查看",colors.green){
+        actionCard(body,"历史试验记录","按时间回看有实际结果的试验记录",colors.green){
             timelineKind="实验";timelineScope="全部日期";timelinePage=0;show(0)
         }
         val cached=runCatching{CognitionRun.parse(String(cognitionFile.readFully(),Charsets.UTF_8))}.getOrNull()

@@ -13,6 +13,9 @@ internal object ThinkLastTab {
     private val mainTabs = setOf(0, 2, 3, 4, 5, 6, 7)
     fun main(n: Int) = "main:" + (n.takeIf { it in mainTabs } ?: 0)
     fun mainIndex(tab: String?) = tab?.takeIf { it.startsWith("main:") }?.removePrefix("main:")?.toIntOrNull()?.takeIf { it in mainTabs } ?: 0
+    /** Preserve legacy preference parsing, but route old tools to history instead. */
+    fun restoredEntry(tab: String?): String =
+        if (!valid(tab) || tab == BACKUP || tab == main(6) || tab == main(7)) main(0) else tab!!
     fun valid(tab: String?) = tab in setOf(GALLERY, COMPUTER, BACKUP) ||
         (tab?.startsWith("main:") == true && tab == main(mainIndex(tab)))
     fun read(c: Context): String = c.getSharedPreferences("think_last_tab", Context.MODE_PRIVATE)

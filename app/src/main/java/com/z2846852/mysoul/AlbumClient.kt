@@ -233,7 +233,7 @@ internal class AlbumClient private constructor(
             connection.useCaches = false
             connection.connectTimeout = 3500
             connection.readTimeout = when {
-                path == "/v1/pair" -> 55000
+                path == "/v1/pair" || path == "/v1/pair/think" -> 55000
                 path == "/v1/info" -> 3500
                 else -> 12000
             }
@@ -262,23 +262,35 @@ internal class AlbumClient private constructor(
         }
     }
 
-    fun info(): String {
+    private fun identity(): Pair<String, JSONObject> {
         val body = request("/v1/info")
         val pin = expectedPin ?: checkNotNull(observed)
-        val valid = runCatching {
-            val info = JSONObject(body.toString(Charsets.UTF_8))
-            info.getInt("v") == 1 && info.getString("id") == pin.take(32)
-        }.getOrDefault(false)
+        val info = runCatching { JSONObject(body.toString(Charsets.UTF_8)) }.getOrElse { throw AlbumProtocolError() }
+        val valid = runCatching { info.getInt("v") == 1 && info.getString("id") == pin.take(32) }.getOrDefault(false)
         if (!valid) throw AlbumProtocolError()
-        return pin
+        return pin to info
     }
+
+    fun info(): String = identity().first
 
     fun code(nonce: String): String = AlbumPair.checkCode(checkNotNull(expectedPin), nonce)
 
+    /** Ask for permission to browse only. Older Window versions know only their original single pairing. */
     fun pair(nonce: String): AlbumPair {
         val pin = checkNotNull(expectedPin)
-        val body = JSONObject().put("name", "My Think").put("nonce", nonce).toString().toByteArray()
-        val json = JSONObject(request("/v1/pair", post = body).toString(Charsets.UTF_8))
+        require(nonce.matches(Regex("[a-f0-9]{32}")))
+        // Never trust discovery data for capabilities. Negotiate on the same pinned connection.
+        val advertised = identity().second
+        fun feature(key: String): Boolean? =
+            if (advertised.has(key)) advertised.opt(key) as? Boolean ?: throw AlbumProtocolError() else null
+        val viewer = feature("think_viewer_pairing_v1")
+        val separateManagement = feature("todo_management_pairing_v1")
+        // Once a receiver is role-aware, never fall back to its old roleless grant.
+        if (viewer != true && (viewer != null || separateManagement != null)) throw AlbumProtocolError()
+        val path = if (viewer == true) "/v1/pair/think" else "/v1/pair"
+        val body = JSONObject().put("name", "My Think").put("nonce", nonce).toString().toByteArray(Charsets.UTF_8)
+        val json = JSONObject(request(path, post = body).toString(Charsets.UTF_8))
+        if (viewer == true && json.opt("role") != "think_viewer_v1") throw AlbumProtocolError()
         return AlbumPair(checkNotNull(serverId), pin, json.getString("token"))
     }
 

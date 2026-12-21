@@ -87,7 +87,7 @@ class MonthlyReviewJobService:JobService(){
 }
 
 internal class MonthlyReviewDialog(private val activity:Activity,private val token:String,
-    private val executor:Executor,private val changed:()->Unit){
+    private val executor:Executor,private val home:()->Unit,private val changed:()->Unit){
     private val store=MonthlyReviewStore(activity)
     private fun toast(text:String)=Toast.makeText(activity,text,Toast.LENGTH_LONG).show()
     private fun copy(text:String){
@@ -105,7 +105,7 @@ internal class MonthlyReviewDialog(private val activity:Activity,private val tok
         val layout=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(8),dp(16),dp(12))}
         val scroll=ScrollView(activity).apply{addView(layout)}
         val dialog=AlertDialog.Builder(activity).setTitle("月度认知复盘 · "+month).setView(scroll)
-            .setNegativeButton("关闭",null).create()
+            .setNeutralButton("首页",null).setNegativeButton("关闭",null).create()
         fun text(value:String,size:Float=14f)=TextView(activity).apply{
             text=value;textSize=size;setPadding(0,dp(5),0,dp(5));setTextIsSelectable(true);layout.addView(this)
         }
@@ -226,6 +226,11 @@ internal class MonthlyReviewDialog(private val activity:Activity,private val tok
                 .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,activity.packageName))
         }
         dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).apply{
+            minHeight=dp(48)
+            contentDescription="返回 My Think 首页（时间线）"
+            setOnClickListener{if(submitted||save()){dialog.dismiss();home()}}
+        }
     }
     private fun dp(n:Int)=(n*activity.resources.displayMetrics.density).toInt()
 }

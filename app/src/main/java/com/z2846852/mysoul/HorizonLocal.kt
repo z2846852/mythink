@@ -26,8 +26,11 @@ internal class HorizonLocal(private val context:Context){
             .put("confirmed",JSONObject(HorizonHistory.encode(s.confirmed))).put("seen",s.remoteSeen)
         require(prefs.edit().putString("reaction_state_v1",next.toString()).commit()){"无法保存本机茧房记录"}
     }
+    /** Migration preserves a locally saved catalog's identifiers without copying arbitrary preferences. */
+    fun savedCatalog():List<HorizonFacts.Entry>? =
+        prefs.getString("facts_catalog_v1",null)?.let(HorizonFacts::parse)
     fun catalog():List<HorizonFacts.Entry>{
-        val saved=prefs.getString("facts_catalog_v1",null)?.let{runCatching{HorizonFacts.parse(it)}.getOrNull()}
+        val saved=runCatching{savedCatalog()}.getOrNull()
         return saved?:runCatching{
             context.assets.open("cocoon/facts-v1.json").bufferedReader(Charsets.UTF_8).use{HorizonFacts.parse(it.readText())}
         }.getOrElse{HorizonFacts.entries}

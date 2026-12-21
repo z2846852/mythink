@@ -25,11 +25,8 @@ internal object ThinkTabChrome {
         Tab(ThinkLastTab.main(0), "时间线", "◉"),
         Tab(ThinkLastTab.main(2), "日记", "▤"),
         Tab(ThinkLastTab.GALLERY, "相册", "▧"),
-        Tab(ThinkLastTab.BACKUP, "备份", "⇧"),
         Tab(ThinkLastTab.main(3), "认知", "◇"),
-        Tab(ThinkLastTab.main(6), "茧房", "✧"),
-        Tab(ThinkLastTab.main(5), "财务", "¥"),
-        Tab(ThinkLastTab.main(7), "TXT", "▥")
+        Tab(ThinkLastTab.main(5), "财务", "¥")
     )
     fun selected(entry: String) = if (entry == ThinkLastTab.COMPUTER) ThinkLastTab.GALLERY else entry
     fun dp(a: Activity, value: Int) = (a.resources.displayMetrics.density * value + .5f).toInt()
@@ -51,11 +48,15 @@ internal object ThinkTabChrome {
                 setBackgroundResource(v.resourceId)
             setOnClickListener { action() }
         }
-    fun header(a: Activity, title: String, settings: () -> Unit, update: () -> Unit) =
+    fun home(a: Activity, action: () -> Unit = { toHome(a) }) =
+        tap(a, "首页", "返回 My Think 首页（时间线）", action)
+    fun header(a: Activity, title: String, settings: () -> Unit, update: () -> Unit,
+               openHome: () -> Unit = { toHome(a) }) =
         LinearLayout(a).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(text(a, title, 22f, SoulColors.text, true).apply { gravity = Gravity.CENTER_VERTICAL },
                 LinearLayout.LayoutParams(0, dp(a, 48), 1f))
+            addView(home(a, openHome), LinearLayout.LayoutParams(dp(a, 52), dp(a, 48)))
             addView(tap(a, "设置", "设置", settings), LinearLayout.LayoutParams(dp(a, 52), dp(a, 48)))
             addView(tap(a, "更新", "检查并更新 My Think", update), LinearLayout.LayoutParams(dp(a, 52), dp(a, 48)))
         }
@@ -76,7 +77,9 @@ internal object ThinkTabChrome {
             val item = LinearLayout(a).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
                 setPadding(0, dp(a, 6), 0, dp(a, 6))
-                isFocusable = true; isClickable = true; contentDescription = caption; isSelected = activeTab
+                isFocusable = true; isClickable = true; minimumHeight = dp(a, 48)
+                contentDescription = if (tab.entry == ThinkLastTab.main(0)) "首页（时间线）" else caption
+                isSelected = activeTab
                 if (activeTab) background = shape(a, SoulColors.selected, 16)
                 setOnClickListener { open(tab.entry) }
             }
@@ -90,13 +93,22 @@ internal object ThinkTabChrome {
             addView(item, LinearLayout.LayoutParams(0, -2, 1f))
         }
     }
-    /** Existing native activities retain their permission, viewer and transfer lifecycles. */
+    /** Home leaves the nested task; Back still unwinds the current page. */
+    fun toHome(a: Activity) {
+        val entry = ThinkLastTab.main(0)
+        ThinkLastTab.save(a, entry)
+        a.startActivity(Intent(a, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            .putExtra(MAIN_EXTRA, entry))
+    }
+
+    /** Existing native activities retain their permission and viewer lifecycles. */
     fun open(a: Activity, entry: String) {
-        if (!ThinkLastTab.valid(entry)) return
+        if (!ThinkLastTab.valid(entry) || ThinkLastTab.restoredEntry(entry) != entry) return
+        if (entry == ThinkLastTab.main(0)) { toHome(a); return }
         val target = when (entry) {
             ThinkLastTab.GALLERY -> GalleryActivity::class.java
             ThinkLastTab.COMPUTER -> ComputerAlbumActivity::class.java
-            ThinkLastTab.BACKUP -> AlbumIngestActivity::class.java
             else -> MainActivity::class.java
         }
         val intent = Intent(a, target).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NO_ANIMATION)

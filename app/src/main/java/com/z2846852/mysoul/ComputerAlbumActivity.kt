@@ -40,7 +40,6 @@ class ComputerAlbumActivity : Activity() {
     private val updater by lazy { albumUpdater(this) }
     private lateinit var appChrome: ThinkAlbumChrome
     private companion object { const val SCAN_ADDRESS = 4310 }
-    private var transfer: AlbumTransferPanel? = null
     private var scanning = false
     private val preferences by lazy { getSharedPreferences("computer_album_v1", MODE_PRIVATE) }
     private val control = Executors.newFixedThreadPool(2)
@@ -50,7 +49,6 @@ class ComputerAlbumActivity : Activity() {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
     private lateinit var foldersBar: android.widget.HorizontalScrollView
-    private lateinit var reviewButton: View
     private lateinit var browseActions: LinearLayout
     private lateinit var connectTools: LinearLayout
     private lateinit var searchButton: Button
@@ -85,8 +83,6 @@ class ComputerAlbumActivity : Activity() {
     private var report: AlertDialog? = null
     private var indexPoll: Runnable? = null
     private lateinit var shell: LinearLayout
-    private lateinit var gallery: LinearLayout
-    private var review: AlbumReviewPanel? = null
 
     private fun dp(value: Int) = (resources.displayMetrics.density * value).toInt()
     private fun chip(label: String, onTap: () -> Unit) = Button(this).apply {
@@ -112,7 +108,6 @@ class ComputerAlbumActivity : Activity() {
             setBackgroundColor(SoulColors.bg)
         }
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        gallery = root
         shell.addView(root, LinearLayout.LayoutParams(-1, -1))
         val fixedTools = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(fixedTools)
@@ -144,16 +139,6 @@ class ComputerAlbumActivity : Activity() {
             }
         })
         searchButton = mode(chip("搜照片") { searchComputer() })
-        reviewButton = mode(chip("按分类看") {
-            val current = client ?: return@chip
-            val token = pair ?: return@chip
-            if (folder?.primary != false) openReview(current, token)
-        }, 1.16f)
-        mode(chip("文件互传") {
-            val current = client ?: return@chip
-            val credential = pair ?: return@chip
-            openTransfer(current, credential)
-        }, 1.16f)
         fixedTools.addView(browseActions)
         activeFilters = LinearLayout(this).apply { visibility = View.GONE }
         fixedTools.addView(activeFilters)
@@ -230,7 +215,8 @@ class ComputerAlbumActivity : Activity() {
                     loadPage(it)
                 }
             },
-            total = { maxOf(photos.size, totalPhotos) }
+            total = { maxOf(photos.size, totalPhotos) },
+            home = { ThinkTabChrome.toHome(this) }
         ).also { it.show() }
     }
 
@@ -241,86 +227,27 @@ class ComputerAlbumActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if (!scanning && !busy && review == null && transfer == null) connectionEntry(reconnect = true)
+        if (!scanning && !busy) connectionEntry(reconnect = true)
     }
 
     override fun onResume() {
         super.onResume()
         ThinkLastTab.save(this, ThinkLastTab.COMPUTER)
         if (::appChrome.isInitialized) appChrome.showBars()
-        review?.resumeReview()
     }
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-        if (::appChrome.isInitialized && ::grid.isInitialized) appChrome.observe(event, grid.viewport,
-            review == null && transfer == null)
+        if (::appChrome.isInitialized && ::grid.isInitialized) appChrome.observe(event, grid.viewport)
         return super.dispatchTouchEvent(event)
     }
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (::appChrome.isInitialized && appChrome.immersive) { appChrome.showBars(); return }
-        if (transfer != null) closeTransfer() else review?.goBack() ?: super.onBackPressed()
+        super.onBackPressed()
     }
 
-    private fun openTransfer(current: AlbumClient, credential: AlbumPair) {
-        appChrome.showBars()
-        reset()
-        gallery.visibility = View.GONE
-        val panel = AlbumTransferPanel(this, current, credential, ::closeTransfer)
-        transfer = panel
-        shell.addView(panel.view, LinearLayout.LayoutParams(-1, -1))
-        panel.refresh()
-    }
-
-    private fun closeTransfer() {
-        val panel = transfer ?: return
-        panel.close()
-        shell.removeView(panel.view)
-        transfer = null
-        gallery.visibility = View.VISIBLE
-        startSearch()
-    }
-
-    private fun openReview(current: AlbumClient, credential: AlbumPair, automatic: Boolean = false) {
-        if (review != null) return
-        appChrome.showBars()
-        reset()
-        report?.dismiss()
-        if (!automatic) preferences.edit().putString("albumView", "groups").apply()
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-        gallery.visibility = View.GONE
-        val panel = AlbumReviewPanel(this, current, credential, control, images, ::decode, automatic, {
-            review?.pauseReview()
-            shell.removeView(review)
-            review = null
-            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-            openTransfer(current, credential)
-        }) { exit ->
-            review?.pauseReview()
-            shell.removeView(review)
-            review = null
-            gallery.visibility = View.VISIBLE
-            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-            if (exit == ReviewExit.EXPIRED) {
-                preferences.edit().remove("folder").remove("pair").remove("review").remove("albumView").apply()
-                Toast.makeText(this, "配对已失效，请重新连接。", Toast.LENGTH_LONG).show()
-                startSearch()
-            } else {
-                // An older or ungranted server falls back only for this session.
-                if (exit == ReviewExit.BROWSE) preferences.edit().putString("albumView", "photos").apply()
-                client = current
-                pair = credential
-                connected(current, credential, browse = true)
-            }
-        }
-        review = panel
-        shell.addView(panel, LinearLayout.LayoutParams(-1, -1))
-        panel.resumeReview()
-    }
-
-    private fun connected(current: AlbumClient, credential: AlbumPair, browse: Boolean = false,
-                          revoked: Boolean = false) {
+    private fun connected(current: AlbumClient, credential: AlbumPair, revoked: Boolean = false) {
         work("正在读取已授权目录…", { current.folders(credential) }, { rows ->
             val saved = preferences.getString("folder", null)
             val selected = AlbumFolder.resolve(rows, saved)
@@ -340,7 +267,7 @@ class ComputerAlbumActivity : Activity() {
                             preferences.edit().putString("folder", row.id).putString("albumView", "photos").apply()
                             client = current
                             pair = credential
-                            connected(current, credential, browse = true)
+                            connected(current, credential)
                         }
                     }
                     button.ellipsize = TextUtils.TruncateAt.MIDDLE
@@ -370,10 +297,7 @@ class ComputerAlbumActivity : Activity() {
                 browseActions.visibility = View.VISIBLE
                 connectTools.visibility = View.GONE
                 searchButton.visibility = if (selected == null) View.GONE else View.VISIBLE
-                reviewButton.visibility = if (selected?.primary == false) View.GONE else View.VISIBLE
-                if (browse || rows.size > 1 || preferences.getString("albumView", null) == "photos")
-                    loadPage(null)
-                else openReview(current, credential, automatic = true)
+                loadPage(null)
             }
         }, ::showError)
     }
@@ -415,7 +339,6 @@ class ComputerAlbumActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (transfer?.result(requestCode, resultCode, data) == true) return
         if (requestCode != SCAN_ADDRESS) return
         scanning = false
         if (resultCode == RESULT_OK) {
@@ -434,13 +357,12 @@ class ComputerAlbumActivity : Activity() {
     }
 
     override fun onStop() {
-        if (transfer == null) review?.pauseReview() ?: reset()
+        reset()
         report?.dismiss()
         super.onStop()
     }
 
     override fun onDestroy() {
-        transfer?.close()
         control.shutdownNow()
         images.shutdownNow()
         super.onDestroy()
@@ -527,7 +449,6 @@ class ComputerAlbumActivity : Activity() {
                 else "只清除这台电脑的连接凭据，保留上次地址。下次仍需在电脑核对并允许。")
             .setNegativeButton("取消", null)
             .setPositiveButton(label) { _, _ ->
-                IngestRuntime.stop(this)
                 reset()
                 val editor = preferences.edit().remove("folder").remove("pair").remove("review").remove("albumView")
                 if (forgetAddress) editor.remove("endpoint")
@@ -639,7 +560,7 @@ class ComputerAlbumActivity : Activity() {
             // Never replace the remembered shortcut until the HTTPS identity endpoint has responded.
             remember(found.endpoint)
             when {
-                saved != null -> connected(found, saved, browse = true)
+                saved != null -> connected(found, saved)
                 pairNow && !diagnose -> requestPair(found)
                 else -> status("已找到电脑，首次配对需在电脑上核对。", "开始配对") { requestPair(found) }
             }
@@ -652,15 +573,15 @@ class ComputerAlbumActivity : Activity() {
         val code = found.code(nonce)
         val trace = log
         state.keepScreenOn = true
-        work("核对码  " + code + "\n请在 Windows 相册上核对、选目录并允许（45 秒内）。", {
-            trace.step("POST /v1/pair 申请配对") { found.pair(nonce) }
+        work("核对码  " + code + "\n请在 Windows 相册上核对并允许手机只读查看（45 秒内）。", {
+            trace.step("申请 Windows 相册查看权限") { found.pair(nonce) }
         }, { token ->
             state.keepScreenOn = false
             preferences.edit().remove("folder").putString("pair", token.encode()).putString("endpoint", found.endpoint.toString()).apply()
             pair = token
             trace.add("已配对：手机已收到并保存电脑授权")
             if (!hostInput.hasFocus()) hostInput.setText(found.endpoint.toString())
-            connected(found, token, browse = true)
+            connected(found, token)
         }, ::showError)
     }
 

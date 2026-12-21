@@ -103,7 +103,7 @@ internal object CognitionEvidenceDialog {
             }
         }
     }
-    fun open(activity:Activity,token:String,executor:Executor){
+    fun open(activity:Activity,token:String,executor:Executor,home:()->Unit){
         fun dp(n:Int)=pixels(activity,n)
         val panel=Panel(activity)
         val root=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(base)}
@@ -115,6 +115,8 @@ internal object CognitionEvidenceDialog {
         },LinearLayout.LayoutParams(0,-2,1f))
         val refresh=Button(activity).apply{text="刷新";setTextColor(accent);background=clickable(base,dp(12));minWidth=0;minimumWidth=0;setPadding(dp(10),0,dp(10),0)}
         val close=Button(activity).apply{text="关闭";setTextColor(ink);background=clickable(base,dp(12));minWidth=0;minimumWidth=0;setPadding(dp(10),0,dp(10),0)}
+        val homeButton=ThinkTabChrome.home(activity){}
+        bar.addView(homeButton,LinearLayout.LayoutParams(dp(52),dp(48)))
         bar.addView(refresh,LinearLayout.LayoutParams(-2,dp(48)));bar.addView(close,LinearLayout.LayoutParams(-2,dp(48)))
         root.addView(bar)
         val tabs=LinearLayout(activity).apply{
@@ -131,6 +133,8 @@ internal object CognitionEvidenceDialog {
         val dialog=android.app.Dialog(activity)
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         dialog.setContentView(root)
+        fun leaveForHome(){dialog.dismiss();home()}
+        homeButton.setOnClickListener{leaveForHome()}
         val cache=AtomicFile(File(activity.noBackupFilesDir,"cognition-evidence-v2.json"))
         var data:CognitionEvidenceDocument?=null
         var busy=false
@@ -186,7 +190,7 @@ internal object CognitionEvidenceDialog {
                         panel.action("‹  全部主题"){selectedTheme=null;render()}
                         panel.text(theme,true)
                         groups.getValue(theme).forEach{m->
-                            panel.action(m.title+"\n"+status(m.status)){openModel(activity,d,m)}
+                            panel.action(m.title+"\n"+status(m.status)){openModel(activity,d,m,::leaveForHome)}
                         }
                     }
                 }
@@ -204,7 +208,7 @@ internal object CognitionEvidenceDialog {
                 }
                 2->d.models.groupBy{it.theme}.forEach{(theme,models)->
                     panel.text(theme,true)
-                    models.forEach{m->panel.action(m.title+"\n"+status(m.status)){openModel(activity,d,m)}}
+                    models.forEach{m->panel.action(m.title+"\n"+status(m.status)){openModel(activity,d,m,::leaveForHome)}}
                 }
                 3->{
                     panel.text("已整理证据（不含尚未复核的旧版线索）",true)
@@ -270,8 +274,10 @@ internal object CognitionEvidenceDialog {
             (activity as? MainActivity)?.openCognitionDiary(e.book,e.revision,e.lineStart,e.lineEnd)
         }
     }
-    private fun openModel(activity:Activity,d:CognitionEvidenceDocument,m:CognitionEvidenceModel){
+    private fun openModel(activity:Activity,d:CognitionEvidenceDocument,m:CognitionEvidenceModel,home:()->Unit){
         val panel=Panel(activity)
+        val dialog=AlertDialog.Builder(activity).setTitle(m.title).setView(panel.view).setPositiveButton("返回",null)
+            .setNeutralButton("首页"){_,_->home()}.create()
         fun evidence(ids:List<String>){
             ids.distinct().forEach{id->
                 val e=d.evidence.getValue(id)
@@ -320,10 +326,10 @@ internal object CognitionEvidenceDialog {
         if(relations.isNotEmpty())panel.text("相关模型 · 待复核",true)
         relations.forEach{e->
             val linked=d.models.first{it.id==if(e.from==m.id)e.to else e.from}
-            panel.action(linked.title){openModel(activity,d,linked)}
+            panel.action(linked.title){openModel(activity,d,linked){dialog.dismiss();home()}}
             e.reasons.forEach{panel.text(it)}
         }
         panel.view.setBackgroundColor(base)
-        AlertDialog.Builder(activity).setTitle(m.title).setView(panel.view).setPositiveButton("返回",null).show()
+        dialog.show()
     }
 }

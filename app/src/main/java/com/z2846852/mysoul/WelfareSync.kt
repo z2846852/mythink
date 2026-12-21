@@ -32,6 +32,11 @@ internal class WelfareSync(
 
     fun cachedCatalog(): List<Item>? = runCatching { cache()?.document?.catalog }.getOrNull()
 
+    /** Typed, private read-only snapshot for the explicitly selected device migration file. */
+    fun migrationBaseline(): TodoMigrationExport.WelfareBase? = cache()?.let {
+        TodoMigrationExport.WelfareBase(it.branch, it.exists, it.document.state.selected, it.document.state.notes)
+    }
+
     fun remember(result: Result) {
         prefs.edit().putString(CACHE_KEY, result.baseline).apply()
     }

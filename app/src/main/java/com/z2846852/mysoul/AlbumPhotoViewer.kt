@@ -29,7 +29,8 @@ internal class AlbumPhotoViewer(
     private val hasMore: () -> Boolean = { false },
     private val requestMore: (() -> Unit)? = null,
     private val total: () -> Int = count,
-    private val review: ((Int) -> Unit)? = null
+    private val review: ((Int) -> Unit)? = null,
+    private val home: (() -> Unit)? = null
 ) {
     private val cursor = AlbumViewerCursor(start)
     val position get() = cursor.position
@@ -69,6 +70,8 @@ internal class AlbumPhotoViewer(
         dialog.toolbar.apply {
             addView(button("‹ 返回") { dismiss() }, LinearLayout.LayoutParams(dp(62), dp(48)))
             addView(title, LinearLayout.LayoutParams(0, dp(48), 1f))
+            if (home != null) addView(ThinkTabChrome.home(host) { dismiss(); home.invoke() },
+                LinearLayout.LayoutParams(dp(52), dp(48)))
             if (review != null) addView(button("复核") {
                 val selected = position
                 dismiss()

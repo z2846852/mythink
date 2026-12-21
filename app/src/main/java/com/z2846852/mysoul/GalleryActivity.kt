@@ -281,8 +281,7 @@ class GalleryActivity:Activity(){
             filterToggleButton.setTextColor(if(filtersOpen)SoulColors.blue else SoulColors.text)
             renderDay()
         };chip(filterToggleButton)
-        mealButton=toolbarChip("餐照"){galleryMeals.open(mealDay())};chip(mealButton)
-        updateMealBadge();fixedTools.addView(controls)
+        fixedTools.addView(controls)
         searchPanel=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;visibility=View.GONE}
         search=EditText(this).apply{
             hint="搜索文件名、相册、日期或标签";isSingleLine=true;textSize=14f;setPadding(dp(9),0,dp(9),0)
@@ -305,15 +304,12 @@ class GalleryActivity:Activity(){
             if(labels.isInitialized()&&labels.value.progress.running)labels.value.pause() else startVisualScan(true)
         }
         tagRow.addView(labelScanButton,LinearLayout.LayoutParams(dp(84),dp(44)))
-        filterPanel.addView(tagRow)
         visualStatus=label("标签仅在手机上识别；旧结果会复用").apply{textSize=11f;setTextColor(SoulColors.muted)}
         visualProgress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
             visibility=View.GONE
             progressTintList=android.content.res.ColorStateList.valueOf(SoulColors.blue)
             progressBackgroundTintList=android.content.res.ColorStateList.valueOf(SoulColors.line)
         }
-        filterPanel.addView(visualStatus,LinearLayout.LayoutParams(-1,-2))
-        filterPanel.addView(visualProgress,LinearLayout.LayoutParams(-1,dp(10)))
         fixedTools.addView(filterPanel)
         status=label("").apply{textSize=12f;setTextColor(SoulColors.muted);setPadding(dp(8),dp(5),dp(8),dp(5))}
         fixedTools.addView(status)
@@ -454,7 +450,7 @@ class GalleryActivity:Activity(){
                     val items=visible.subList(spec.start,spec.start+spec.count)
                     val reviewed=items.count{marks[it.key]?.state==GalleryState.REVIEWED}
                     header.text=visible[spec.start].date+" · "+spec.count+" 项 · 已整理 "+reviewed
-                    header.setOnClickListener{selectionMode=true;selected.addAll(items.map{it.key});renderSelection()}
+                    header.setOnClickListener(null)
                     return header
                 }
                 val row=convertView as? LinearLayout?:LinearLayout(this@GalleryActivity).apply{orientation=LinearLayout.HORIZONTAL}
@@ -590,7 +586,7 @@ class GalleryActivity:Activity(){
                 tile.visibility=View.VISIBLE
                 tile.isClickable=true;tile.isFocusable=true
                 tile.setOnClickListener{if(selectionMode){if(!selected.add(key))selected.remove(key);renderSelection()}else preview(item)}
-                tile.setOnLongClickListener{selectionMode=true;selected.add(key);dragSelecting=true;renderSelection();true}
+                tile.setOnLongClickListener(null)
 
         return tile
     }
@@ -626,20 +622,13 @@ class GalleryActivity:Activity(){
     private fun showMenu()=galleryMenu("相册工具",
         "找照片" to {galleryMenu("找照片",
             "搜本机照片描述 · 语义预览" to {findByNote()},
-            "批量找餐照" to {openGalleryBatch()},
             "那年今日" to {showAnniversary()},
             "在日历选起止日期" to {
                 rangePick=true;rangeStart=null;updateCalendarVisibility();returnToTop()
                 toast("依次点选起始和结束日期")
             })},
-        "手机复核箱" to {reviewInbox()},
-        "整理与历史" to {galleryMenu("整理与历史",
-            "进入多选" to {
-                if(scope.active&&visible.isNotEmpty()){selectionMode=true;renderSelection()}else toast("请先选日期范围")
-            },
-            "撤销上次整理" to {undo()},
-            "查看整理历史" to {history()},
-            "整理进度" to {showReviewStats()})},
+        "查看整理历史" to {history()},
+        "查看整理进度" to {showReviewStats()},
         "显示选项" to {galleryMenu("显示选项",
             "每行图片数" to {chooseColumns()},
             (if(showDateOverlay)"隐藏拍摄时间" else "显示拍摄时间") to {
@@ -1399,6 +1388,8 @@ class GalleryActivity:Activity(){
         val toolbar=dialog.toolbar
         toolbar.addView(button("‹"){dialog.dismiss()}.apply{contentDescription="返回相册"},LinearLayout.LayoutParams(dp(48),dp(48)))
         toolbar.addView(label(item.name).apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,dp(48),1f))
+        toolbar.addView(ThinkTabChrome.home(this){dialog.dismiss();ThinkTabChrome.toHome(this)},
+            LinearLayout.LayoutParams(dp(52),dp(48)))
         val media=dialog.media
         val info=label("").apply{textSize=12f;setTextColor(SoulColors.text);setBackgroundColor(SoulColors.bg)}
         var detail=if(item.video)"原视频" else "正在读取原图…"
@@ -1408,21 +1399,13 @@ class GalleryActivity:Activity(){
                 phoneMarks[item.key]?.let { "\n手机复核 · " + it.choice.describe(PhoneReview.names) + if (it.pending) " · 待发" else " · 已发" }.orEmpty()
         }
         val video=if(item.video)VideoView(this) else null
-        toolbar.addView(button("整理"){
-            if(video?.isPlaying==true)video.pause()
-            chooseAction(listOf(item.key)){if(dialog.isShowing)updateInfo()}
-        },LinearLayout.LayoutParams(dp(64),dp(48)))
-        if(!item.video)toolbar.addView(button("记餐"){
-            val date=runCatching { LocalDate.parse(item.date) }.getOrElse { mealDay() }
-            galleryMeals.add(date,item.uri,if(item.fallback)0 else item.time,item.key)
-        },LinearLayout.LayoutParams(dp(58),dp(48)))
+
         toolbar.addView(button("⋯"){
-            AlertDialog.Builder(this).setItems(arrayOf("使用其他应用打开原件","撤销最近整理")){_,i->
-                if(i==0)runCatching{
+            AlertDialog.Builder(this).setItems(arrayOf("使用其他应用打开原件")){_,_->
+                runCatching{
                     if(video?.isPlaying==true)video.pause()
                     startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(item.uri,if(item.video)"video/*" else "image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                 }.onFailure{toast("无法打开原件")}
-                else undo{if(dialog.isShowing)updateInfo()}
             }.show()
         }.apply{contentDescription="原件更多操作"},LinearLayout.LayoutParams(dp(48),dp(48)))
         panel.addView(info,LinearLayout.LayoutParams(-1,-2))
@@ -1643,12 +1626,12 @@ class GalleryActivity:Activity(){
                         entry.state+(if(entry.unavailable>0)" · ⚠ "+entry.unavailable+" 项与当前相册对不上" else "")
                 }
                 val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(15),dp(5),dp(15),dp(5))}
-                panel.addView(label("只记录本机标记，不能撤销其他相册 App 的删改。"+if(stale)"相册有变动，撤销前会重新核对。" else ""))
+                panel.addView(label("只查看历史整理记录，不改动相册。"+if(stale)"相册内容可能已更新。" else ""))
                 val list=ListView(this)
                 list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,lines?.ifEmpty{listOf("暂无操作")}?:listOf("读取失败"))
                 panel.addView(list,LinearLayout.LayoutParams(-1,(resources.displayMetrics.heightPixels*0.54).toInt()))
                 AlertDialog.Builder(this).setTitle("整理历史").setView(panel)
-                    .setNegativeButton("关闭",null).setPositiveButton("撤销上次"){_,_->undo()}.show()
+                    .setPositiveButton("关闭",null).show()
             }}
         }
     }
