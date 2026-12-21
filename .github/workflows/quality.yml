@@ -1,7 +1,7 @@
 name: My Think independent quality
 on:
   push:
-    branches: [main]
+    branches: [main, dot-qa/think-history-20261221]
     paths-ignore: ['data/**']
   pull_request:
     branches: [main]
@@ -37,6 +37,15 @@ jobs:
       - name: Verify bundled Cocoon fact deck
         run: python3 scripts/check-cocoon-catalog.py
       - run: gradle :app:testDebugUnitTest :app:lintDebug :mykit:testDebugUnitTest --no-daemon
+      - name: Assemble branch-only debug APK for emulator inspection
+        if: github.ref == 'refs/heads/dot-qa/think-history-20261221'
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/dot-qa/think-history-20261221'
+        with:
+          name: think-history-qa-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
