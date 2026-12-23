@@ -2418,6 +2418,9 @@ class MainActivity:Activity() {
         val reviewStore=MonthlyReviewStore(this)
         val pending=runCatching{reviewStore.pending().size}.getOrDefault(0)
         actionCard(body,"月度认知复盘",reviewStore.due().toString()+" · "+if(pending>0)"待完成 "+pending+" 期" else "已完成 · 查看历史",if(pending>0)Color.rgb(215,65,65) else colors.green){openMonthlyReview()}
+        actionCard(body,"生活知识库","按专题查记录和出处 · 红色标出知识盲区与信息茧房线索",colors.purple){
+            LifeKnowledgeDialog.open(this,executor)
+        }
         actionCard(body,"认知星图与模型","星图 · 时间轴 · 模型 · 原文证据",colors.purple){
             featureUsage.record(ThinkFeature.COGNITION_MODELS)
             CognitionEvidenceDialog.open(this,token,executor)

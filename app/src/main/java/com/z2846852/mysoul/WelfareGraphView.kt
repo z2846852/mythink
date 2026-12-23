@@ -28,9 +28,10 @@ internal class WelfareGraphView(
     private val persistentSelection: Boolean = onToggle != null,
     private val centerSparse: Boolean = false,
     private val quietOverview: Boolean = false,
+    private val showExplicitOverview: Boolean = false,
     private val onFocusChanged: (Int?) -> Unit
 ) : View(context) {
-    data class Node(val id: Int, val title: String, val category: String, val selected: Boolean, val hasNote: Boolean, val keyword: String)
+    data class Node(val id: Int, val title: String, val category: String, val selected: Boolean, val hasNote: Boolean, val keyword: String, val accent: Int? = null, val warning: Boolean = false)
     private data class Star(val id: Int, val position: PointF, val color: Int, val group: Int)
     private data class Cluster(val name: String, val center: PointF, val color: Int, val members: List<Star>, val glow: RadialGradient)
     private data class Spark(val x: Float, val y: Float, val radius: Float, val alpha: Int)
@@ -41,7 +42,7 @@ internal class WelfareGraphView(
 
     private val density = resources.displayMetrics.density
     private val worldWidth = 1000f
-    private val worldHeight = maxOf(if(explicitRelations==null)1360f else 390f, ((catalog.map { it.category }.distinct().size + 1) / 2) * 267f + 25f)
+    private val worldHeight = if (showExplicitOverview) 620f else maxOf(if(explicitRelations==null)1360f else 390f, ((catalog.map { it.category }.distinct().size + 1) / 2) * 267f + 25f)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     // The tap targets come from the last rendered frame, never from suppressed labels.
@@ -112,17 +113,23 @@ internal class WelfareGraphView(
     }
 
     private fun place(nodes: List<Node>): List<Cluster> {
+        val positions = if (showExplicitOverview) LifeOrbitLayout.place(
+            nodes.map { it.id to it.category }, explicitRelations.orEmpty()
+        ) else emptyMap()
         return nodes.sortedBy { it.id }.groupBy { it.category }.entries.mapIndexed { index, (category, items) ->
             // Freeze the positions from the complete catalog, never from a filter or a selection.
             val (x, y) = if(sparse) WelfareGraphLayout.Point(500f,195f) else WelfareGraphLayout.center(index)
-            val center = PointF(x, y)
+            val xs = items.mapNotNull { positions[it.id] }
+            val center = if (xs.isEmpty()) PointF(x,y) else PointF(
+                xs.map { it.first }.average().toFloat(), xs.map { it.second }.average().toFloat())
             val color = palette[index % palette.size]
             val members = items.mapIndexed { i, node ->
                 val (px, py) = if(sparse) WelfareGraphLayout.Point(x+(i-(items.size-1)/2f)*158f,
                     y+if(i%2==0)24f else -18f) else WelfareGraphLayout.position(index, i, items.size)
-                Star(node.id, PointF(px, py), color, index)
+                val pos = positions[node.id]
+                Star(node.id, if (pos == null) PointF(px,py) else PointF(pos.first,pos.second), node.accent ?: color, index)
             }
-            val glow = RadialGradient(x, y, 175f, intArrayOf(
+            val glow = RadialGradient(center.x, center.y, 175f, intArrayOf(
                 alpha(color, 44), alpha(color, 20), alpha(color, 0)
             ), null, Shader.TileMode.CLAMP)
             Cluster(category, center, color, members, glow)
@@ -207,6 +214,13 @@ internal class WelfareGraphView(
             canvas.drawCircle(x, y, 175f, paint)
             paint.shader = null
         }
+        // These are actual source/model relations, not proximity-generated decoration.
+        if (showExplicitOverview) explicitRelations?.forEach { (from, to) ->
+            if (from in dataById && to in dataById && from != focusedId && to != focusedId) {
+                val a = starsById[from]; val b = starsById[to]
+                if (a != null && b != null) line(canvas, a, b, true, .42f)
+            }
+        }
         litRelations.forEach { edge ->
             val from = starsById.getValue(edge.from)
             val to = starsById.getValue(edge.to)
@@ -226,6 +240,10 @@ internal class WelfareGraphView(
             if (persistentSelection && star.id == focusedId) circle(canvas, p.x, p.y, r + 10f, alpha(Color.WHITE, 210), 1.5f)
             circle(canvas, p.x, p.y, r, alpha(star.color, if (highlighted) 255 else if (persistentSelection) 118 else 222))
             circle(canvas, p.x - 2f, p.y - 2f, r * 0.32f, alpha(Color.WHITE, if (highlighted || !persistentSelection) 194 else 85))
+            if (node.warning) {
+                // A second, non-color signal for red blind-spot and cocoon nodes.
+                circle(canvas, p.x, p.y, r + 5f, alpha(star.color, 225), 2.4f)
+            }
             if (node.hasNote) {
                 circle(canvas, p.x + r + 6f, p.y - r - 5f, 4.2f, Color.rgb(255, 215, 141))
             }
