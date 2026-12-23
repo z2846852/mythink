@@ -30,4 +30,24 @@ class AtlasRawTest {
         }
         assertEquals("z2846852/mydiary",AtlasJournal.REPO)
     }
+    private fun row(id:String)=JSONObject().put("id",id).put("raw","sample-"+id).put("date","2000-01-01")
+    @Test fun appendKeepsRemoteAndIsIdempotent(){
+        val remote=JSONArray().put(row("a").put("status","feedback").put("note","kept"))
+        val local=JSONArray().put(row("a")).put(row("b").put("_sync","pending")).put(row("c"))
+        repeat(2){AtlasQueue.append(remote,local,false)}
+        assertEquals(2,remote.length())
+        assertEquals("kept",remote.getJSONObject(0).getString("note"))
+        assertFalse(remote.getJSONObject(1).has("_sync"))
+        local.put(row("d").put("_sync","pending"))
+        val merged=AtlasQueue.reconcile(local,remote)
+        assertEquals(4,merged.length())
+        assertEquals(1,AtlasQueue.pending(merged))
+        assertEquals("feedback",merged.objects().first{it.getString("id")=="a"}.getString("status"))
+    }
+    @Test fun conflictingTextNeverOverwrites(){
+        val remote=JSONArray().put(row("a"))
+        val local=JSONArray().put(row("a").put("raw","changed").put("_sync","pending"))
+        assertTrue(runCatching{AtlasQueue.append(remote,local,false)}.isFailure)
+        assertEquals("sample-a",remote.getJSONObject(0).getString("raw"))
+    }
 }

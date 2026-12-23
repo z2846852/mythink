@@ -267,7 +267,7 @@ async function pull(){
  }catch(e){if(session===current)lockScreen('连接失败，请确认手机仍在共享并检查配对码。')}
 }
 function compose(){
- modal('向手机提交 Raw','<section><p>多段文字用空行分隔。仅保存到手机，AI 清洗和私仓同步在手机上确认。</p><textarea id="rawText" maxlength="16000" placeholder="粘贴原文…" spellcheck="false"></textarea><button id="submitRaw" class="on">存入手机</button><p id="feedback"></p></section>')
+ modal('向手机提交 Raw','<section><p>多段文字用空行分隔。手机自动上传到私有 My Diary，ChatGPT 从仓库读取并回写。</p><textarea id="rawText" maxlength="16000" placeholder="粘贴原文…" spellcheck="false"></textarea><button id="submitRaw" class="on">保存并同步</button><p id="feedback"></p></section>')
  const input=$('rawText'),submit=$('submitRaw'),msg=$('feedback')
  submit.onclick=async()=>{
   if(!input.value.trim())return

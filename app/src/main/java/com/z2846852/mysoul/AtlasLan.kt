@@ -14,7 +14,7 @@ import java.util.concurrent.*
 import javax.net.ssl.*
 
 /** One in-memory capability per session. Only the current Wi-Fi interface is bound. */
-internal class AtlasLan(private val app:Context,private val journal:AtlasJournal,private val html:String) {
+internal class AtlasLan(private val app:Context,private val journal:AtlasJournal,private val html:String,private val onRaw:()->Unit) {
     private val random=SecureRandom()
     private val pin=(1..12).map{"23456789ABCDEFGHJKLMNPQRSTUVWXYZ"[random.nextInt(32)]}.joinToString("")
     @Volatile private var server:SSLServerSocket?=null
@@ -56,7 +56,7 @@ internal class AtlasLan(private val app:Context,private val journal:AtlasJournal
         ss.enabledProtocols=ss.supportedProtocols.filter{it=="TLSv1.2"||it=="TLSv1.3"}.toTypedArray()
         val host=ip.hostAddress+":"+ss.localPort
         val fp=MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString(":"){"%02X".format(it)}
-        address="https://"+host+"\n配对码  "+pin+"\n\n仅在可信家庭网络使用。首次连接为自签证书，核对电脑证书 SHA-256 后再输入配对码。\n"+fp+"\n\n共享本机图谱及已确认的原文，可提交新原文。关闭图谱即停止，已传给电脑的数据无法撤回。"
+        address="https://"+host+"\n配对码  "+pin+"\n\n仅在可信家庭网络使用。首次连接为自签证书，核对电脑证书 SHA-256 后再输入配对码。\n"+fp+"\n\n共享 My Diary 缓存或本机图谱及已确认的原文，可提交新原文。关闭图谱即停止，已传给电脑的数据无法撤回。"
         server=ss
         Thread({
             try{
@@ -115,7 +115,8 @@ internal class AtlasLan(private val app:Context,private val journal:AtlasJournal
                 if(raw.length !in 1..16000)return reply("400 Bad Request","请输入 1 至 16000 字符")
                 if(server?.isClosed!=false)return
                 journal.add(raw)
-                reply("200 OK","已存手机 Raw，待手机清洗与同步")
+                onRaw()
+                reply("200 OK","已存手机，已请求同步 My Diary。上传状态见手机。")
             }
             else->reply("404 Not Found","未找到")
         }
