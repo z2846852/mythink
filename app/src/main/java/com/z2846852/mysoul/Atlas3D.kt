@@ -211,6 +211,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         n.has("result")||n.optString("status")=="processed"->"已处理"
         else->"待处理"
     }
+    private var revision=0
     private fun refreshNotes(){
         if(!ready || !dialog.isShowing)return
         val ticket=++revision
