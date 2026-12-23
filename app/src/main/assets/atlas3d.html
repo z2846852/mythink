@@ -1,5 +1,5 @@
 <!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <style>
 *{box-sizing:border-box}body{margin:0;background:#0a111d;color:#e5eef9;font:14px system-ui,sans-serif;height:100vh;display:flex;flex-direction:column;overflow:hidden}
 button,input{font:inherit;color:inherit;border:0;background:none;padding:9px;cursor:pointer}button{border-radius:9px}button:active,.on{background:#193a40;color:#7af2da}
@@ -13,6 +13,8 @@ b{font-size:17px}small,p{color:#a4b8d1;line-height:1.6;font-size:12px;margin:5px
 .row{width:100%;border-bottom:1px solid #293a50;text-align:left;padding:11px 2px;justify-content:space-between}
 #modal,#tree{position:absolute;inset:0;background:#0c1523;overflow:auto;padding:14px;overflow-wrap:anywhere}#modal{z-index:4}input{width:100%;background:#1c2d44;border-radius:9px;margin:8px 0}
 .red{color:#ff8991}.mint{color:#67e3d0}#tree{padding:0 6px}svg{display:block;width:100%}pre{font-size:12px;white-space:pre-wrap}#top button{padding:7px 5px}
+section{max-width:680px;margin:10vh auto}textarea{width:100%;height:40vh;display:block;padding:14px;font:inherit;line-height:1.7;color:inherit;background:#142339;border:1px solid #35516a;border-radius:12px;margin:15px 0}
+@media(min-width:850px){#card{position:absolute;right:16px;top:145px;width:320px;max-height:calc(100vh - 170px);border:1px solid #293a50;border-radius:16px}main{margin-right:345px}#modal{padding:28px max(28px,calc(50vw - 390px))}nav{max-width:840px}}
 </style>
 <nav id="nav"></nav><div id="top"></div><div id="filters"></div>
 <main><canvas id="map"></canvas><div id="tools"><button onclick="zoom(1.35)">＋</button><button onclick="zoom(.74)">−</button><button onclick="reset()">◎</button></div><div id="tree" hidden></div></main>
@@ -88,7 +90,7 @@ function refresh(){
  visible=all.filter(n=>(!filter||n.tags.includes(filter))&&(!onlyBad||n.bad))
  let set=new Set(visible);links=edges.filter(([a,b])=>set.has(a)&&set.has(b))
  let count=mode===4?db.commits.length+' 提交':visible.length+' 点 · '+links.length+' 线'
- $('top').innerHTML='<span id="counter">'+esc(db.origin)+' · '+count+'</span>'+button(db===original||!original?'演示':'返回资料','toggleDemo()','mint')+button('搜索','search()')+button('说明','help()')
+ $('top').innerHTML='<span id="counter">'+esc(db.origin)+' · '+count+'</span>'+button(db===original||!original?'演示':'返回资料','toggleDemo()','mint')+button('搜索','search()')+button('说明','help()')+(remote?button('写 Raw','compose()','mint')+button('刷新','pull()')+button('断开','lockScreen()'):'')
  $('filters').style.display=mode===4?'none':'flex'
  $('filters').innerHTML=button('全部','filter="";onlyBad=false;reset()',!filter&&!onlyBad?'on':'')+(all.some(n=>n.bad)?button('冲突 / 过期','onlyBad=!onlyBad;reset()',onlyBad?'on':'red'):'')+groups.map((g,i)=>'<button class="'+(filter===g?'on':'')+'" onclick="choose('+i+')"><i style="background:'+palette[i%7]+'"></i>'+esc(g)+'</button>').join('')
  $('tree').hidden=mode!==4
@@ -240,7 +242,43 @@ function timeline(){
  $('tree').innerHTML=svg+'</svg>'
 }
 function review(i){let c=db.commits[i];modal(c.title,'<p>'+esc([c.branch,c.date,c.id].join(' · '))+'</p><p>父提交　'+esc(c.parent||'未提供')+'<br>移植来源　'+esc(c.from||'未提供')+'</p>'+(c.review?'<p class="red">待核查 · 需确认适用版本及等价修复，尚未进行代码审查。</p>':''))}
+let session=''
+const remote=typeof location!=='undefined'&&location.protocol==='https:'&&location.hostname!=='atlas.invalid'
+async function send(path,body){
+ const res=await fetch(path,{method:'POST',cache:'no-store',credentials:'omit',redirect:'error',headers:{'X-Atlas':session,'Content-Type':'text/plain;charset=UTF-8'},body})
+ const s=await res.text()
+ if(!res.ok)throw Error(s)
+ return s
+}
+function lockScreen(message='请核对手机显示的证书指纹，再输入本次配对码。'){
+ session='';original=null;matches=[];candidates=[];hit=[];labelHits=[];nearby.clear()
+ use(parse({origin:'未连接',nodes:[]}))
+ $('tree').innerHTML=''
+ $('modal').hidden=false
+ $('modal').innerHTML='<section><b>MyThink · 家庭共享</b><p>'+esc(message)+'</p><form id="pair"><input id="pin" type="password" autocomplete="off" maxlength="16" placeholder="手机上的 12 位配对码"><button class="on">连接手机</button></form></section>'
+ $('pair').onsubmit=e=>{e.preventDefault();session=$('pin').value.trim().toUpperCase();pull()}
+}
+async function pull(){
+ const current=session
+ try{
+  const data=await send('/graph','')
+  if(session!==current)return
+  if(!receiveAtlas(data))throw Error('图谱读取失败')
+ }catch(e){if(session===current)lockScreen('连接失败，请确认手机仍在共享并检查配对码。')}
+}
+function compose(){
+ modal('向手机提交 Raw','<section><p>多段文字用空行分隔。仅保存到手机，AI 清洗和私仓同步在手机上确认。</p><textarea id="rawText" maxlength="16000" placeholder="粘贴原文…" spellcheck="false"></textarea><button id="submitRaw" class="on">存入手机</button><p id="feedback"></p></section>')
+ const input=$('rawText'),submit=$('submitRaw'),msg=$('feedback')
+ submit.onclick=async()=>{
+  if(!input.value.trim())return
+  submit.disabled=true;input.readOnly=true
+  try{msg.textContent=await send('/raw',input.value);input.value=''}
+  catch(e){msg.textContent='未确认写入，请保留原文，核对连接后重试。'}
+  finally{submit.disabled=false;input.readOnly=false}
+ }
+}
+
 window.addEventListener('resize',resize)
 if(window.ResizeObserver)new ResizeObserver(resize).observe(canvas)
-use(parse({origin:'本机',nodes:[]}))
+if(remote)lockScreen();else use(parse({origin:'本机',nodes:[]}))
 </script></html>

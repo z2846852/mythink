@@ -2423,7 +2423,7 @@ class MainActivity:Activity() {
         actionCard(body,"3D 知识图谱","全量 · 知识点 · 领域 · 来源 · 版本谱系",colors.green){
             if(atlasViewer==null){
                 runCatching{
-                    val viewer=Atlas3D(this,executor)
+                    val viewer=Atlas3D(this,executor,token)
                     atlasViewer=viewer
                     viewer.show{if(atlasViewer===viewer)atlasViewer=null}
                 }.onFailure{
@@ -2716,6 +2716,6 @@ class MainActivity:Activity() {
             }
         }
     }
-    override fun onDestroy(){txtPage?.close();txtWorker.shutdownNow();generation++;executor.shutdownNow();diaryExecutor.shutdownNow();meaningWorker.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){atlasViewer?.close();txtPage?.close();txtWorker.shutdownNow();generation++;executor.shutdownNow();diaryExecutor.shutdownNow();meaningWorker.shutdownNow();super.onDestroy()}
 }
 
