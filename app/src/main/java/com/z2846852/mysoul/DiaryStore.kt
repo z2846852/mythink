@@ -289,7 +289,7 @@ internal class DiaryRemote(context:Context,private val token:String, private val
         var merged=0
         for(name in DiaryFormat.books){
             val local=store.read(name)
-            val incoming=remote(name,head)
+            val incoming=if(name=="AI日记")remoteFile(path(name),head,optional=true)?:continue else remote(name,head)
             when(diaryPullDecision(local,incoming.sha,incoming.text)){
                 DiaryPullDecision.DOWNLOAD->changes.add(local to DiaryStore.Book(name,incoming.sha,incoming.text,incoming.text))
                 DiaryPullDecision.CONFLICT->{
@@ -332,7 +332,7 @@ internal class DiaryRemote(context:Context,private val token:String, private val
         var financeText:String?=null
         for(name in if(onlyJots)emptyList() else DiaryFormat.books){
             val local=store.read(name)
-            val remote=remote(name,head)
+            val remote=if(name=="AI日记")remoteFile(path(name),head,optional=true)?:continue else remote(name,head)
             if(name=="杂记"&&(refreshFinance||local?.pending==true)){
                 financeText=if(local?.pending==true)local.draft else remote.text
             }

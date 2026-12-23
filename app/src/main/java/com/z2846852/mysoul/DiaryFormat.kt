@@ -4,7 +4,7 @@ import java.time.LocalDate
 
 /** Ranges refer to the unmodified source, including all whitespace and line endings. */
 internal object DiaryFormat {
-    val books=listOf("回忆录","梦","杂记")
+    val books=listOf("回忆录","梦","杂记","AI日记")
     data class Section(val title:String,val volume:Int,val start:Int,val end:Int,val chapter:Boolean,
         val date:String="未知",val bodyStart:Int=start,val kind:String=if(chapter)"日记" else "旧")
     data class Volume(val id:Int,val title:String)

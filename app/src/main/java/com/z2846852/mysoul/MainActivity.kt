@@ -1309,7 +1309,7 @@ class MainActivity:Activity() {
         val f=EditText(this).apply{isSingleLine=true;hint="输入词语或描述一件事"}
         box.addView(f)
         fun scope(title:String,selected:Boolean)=CheckBox(this).apply{text=title;isChecked=selected;box.addView(this)}
-        val books=scope("三本书 · 回忆录、梦、杂记",true)
+        val books=scope("四本书 · 回忆录、梦、杂记、AI日记",true)
         val jots=scope("未归档碎碎念",false)
         val notes=scope("茧房笔记",false)
         label(box,"仅本机。语义预览会有错漏，首次较慢；具体字词请选关键词。",12f)
@@ -1350,12 +1350,11 @@ class MainActivity:Activity() {
         val daily=DiaryIndex.dailyByBook(entries)
         val today=java.time.LocalDate.now()
         val names=DiaryFormat.books
-        val tones=listOf("#71a8e8","#72cda2","#dfaa72")
+        val tones=listOf("#71a8e8","#72cda2","#dfaa72","#b49bea")
         val years=(daily.keys.map{it.year}+today.year).distinct().sortedDescending()
         val ranges=JSONArray(listOf("最近52周")+years.map{it.toString()+"年"})
         val categories=JSONArray()
         names.forEachIndexed{i,name-> categories.put(JSONObject().put("label",name).put("color",tones[i])) }
-        categories.put(JSONObject().put("label","预留").put("color","#283338").put("reserved",true))
         val active=mutableSetOf<Int>()
         var range=0
         var selectedDate:java.time.LocalDate?=null
@@ -1382,14 +1381,14 @@ class MainActivity:Activity() {
             val days=JSONArray()
             daily.forEach{(date,counts)->
                 if(date>=first&&date<=last){
-                    val values=names.map{name->counts[name]?:0}+0
+                    val values=names.map{name->counts[name]?:0}
                     days.put(JSONObject().put("day",date.toString()).put("counts",JSONArray(values)))
                 }
             }
             val options=JSONObject().put("start",first.toString()).put("end",last.toString())
                 .put("ranges",ranges).put("rangeIndex",range).put("unit","字符").put("allowEmpty",true)
                 .put("filterCategories",true).put("activeCategories",JSONArray(active.sorted()))
-                .put("help","颜色深浅＝当日正文字符数，第四格预留。点击图例筛选书籍，点击日期查看下方详情。")
+                .put("help","颜色深浅＝当日正文字符数，第四格为 AI 日记。点击图例筛选书籍，点击日期查看下方详情。")
             calendar.setCalendar("日记日历",categories,days,intArrayOf(99,499,1499),selectedDate?.toString(),focus,options)
             showDate()
         }
@@ -2030,7 +2029,7 @@ class MainActivity:Activity() {
                         "Git 历史" to {diaryHistory()},
                         "回收站" to {diaryTrash()},
                         "字数 / 热力图" to {diaryStats()})
-                    if(books.size==DiaryFormat.books.size)actions.add("三本书统一排版" to {diaryFormatBooks(books)})
+                    if(books.size==DiaryFormat.books.size)actions.add("四本书统一排版" to {diaryFormatBooks(books)})
                     diaryMenu("日记工具",actions)
                 },LinearLayout.LayoutParams(dp(44),dp(44)))
             }
