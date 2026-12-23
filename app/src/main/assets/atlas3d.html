@@ -50,7 +50,7 @@ function parse(data){
   let tags=uniq((n.domains||[n.topic]).filter(x=>typeof x==='string'&&x))
   if(!tags.length)tags=['未分类']
   let refs=(n.sources||[]).map(s=>({label:String(s.label||'未注明'),locator:String(s.locator||''),quote:String(s.quote||''),date:String(s.date||'')}))
-  let a={id:n.id,title:n.title,tags,refs,basis:String(n.basis||''),summary:String(n.summary||''),kind:n.kind,status:n.status,reviewStatus:n.reviewStatus,reviewRequired:n.reviewRequired===true,fresh:n.status==='新事实'&&Date.now()>=Date.parse(n.confirmedAt)&&Date.now()-Date.parse(n.confirmedAt)<604800000,bad:['过期','冲突','疑似过期','待核实'].includes(n.status),i}
+  let a={id:n.id,title:n.title,tags,refs,basis:String(n.basis||''),summary:String(n.summary||''),kind:n.kind,status:n.status,reviewStatus:n.reviewStatus,reviewedAt:n.reviewedAt,conflictAt:n.conflictAt,fresh:n.status==='新事实'&&Date.now()>=Date.parse(n.confirmedAt)&&Date.now()-Date.parse(n.confirmedAt)<604800000,bad:['过期','冲突','疑似过期','待核实'].includes(n.status),i}
   ids.set(n.id,a);return a
  })
  let e=(data.edges||[]).map(x=>{let a=ids.get(x.from??x[0]),b=ids.get(x.to??x[1]);if(!a||!b)throw Error();return [a,b,String(x.label??x[2]??'关联')]})
@@ -60,16 +60,17 @@ function parse(data){
 let queued=new Set(),pendingOnly=false
 const reviewable=n=>n.kind!=='TOPIC'&&n.kind!=='RECORD'
 const reviewState=n=>{
- if(n.reviewStatus==='OK'||n.reviewStatus==='NO')return n.reviewStatus
- return reviewable(n)&&(n.reviewRequired||['新事实','待核实','疑似过期'].includes(n.status))?'PENDING':''
+ if(n.reviewStatus==='NO')return 'NO'
+ if(n.reviewStatus==='OK'&&!(n.status==='冲突'&&Date.parse(n.conflictAt)>Date.parse(n.reviewedAt)))return 'OK'
+ return n.status==='冲突'?'CONFLICT':n.status==='过期'?'EXPIRED':''
 }
 const reviewStats=nodes=>{
- const out={PENDING:0,OK:0,NO:0}
- nodes.forEach(n=>{const state=reviewState(n);if(state)out[state]++})
+ const out={CONFLICT:0,OK:0,NO:0,EXPIRED:0}
+ for(const n of nodes){const state=reviewState(n);if(state)out[state]++}
  return out
 }
-const pulse=n=>n.pending||n.status!=='过期'&&(n.status==='冲突'||reviewState(n)==='PENDING'||(!reviewState(n)&&['疑似过期','待核实'].includes(n.status)))
-const tint=n=>n.pending?'#aab3c0':['冲突','过期'].includes(n.status)?'#ff545f':reviewState(n)==='OK'?'#45e69d':reviewState(n)==='NO'?'#ff545f':reviewState(n)==='PENDING'?'#ffce55':n.pending?'#aab3c0':n.fresh?'#45e69d':n.bad?(n.status==='疑似过期'||n.status==='待核实'?'#ffce55':'#ff545f'):n.col
+const pulse=n=>reviewState(n)==='CONFLICT'
+const tint=n=>pulse(n)?'#ff545f':reviewState(n)==='OK'?'#45e69d':['NO','EXPIRED'].includes(reviewState(n))?'#ff545f':n.pending?'#aab3c0':n.fresh?'#45e69d':n.col
 function markReview(decision){
  if(!focus||remote||db!==original||db.origin!=='My Diary'||!reviewable(focus))return
  if(decision!=='OK'&&decision!=='NO')return
@@ -116,24 +117,19 @@ function refresh(){
  visible=all.filter(n=>(!filter||n.tags.includes(filter))&&(!onlyBad||pulse(n))&&(!pendingOnly||n.pending)&&(!reviewFilter||reviewState(n)===reviewFilter))
  let set=new Set(visible);links=edges.filter(([a,b])=>set.has(a)&&set.has(b))
  let count=mode===4?(db.commits.length?db.commits.length+' 提交':'按记录日期浏览'):visible.length+' 点 · '+links.length+' 线'
- const reviewSummary=mode<2?' · 复核 待确认 '+reviewCounts.PENDING+' / OK '+reviewCounts.OK+' / NO '+reviewCounts.NO:''
+ const reviewSummary=mode<2&&reviewCounts.CONFLICT?' · 冲突 '+reviewCounts.CONFLICT:''
  $('top').innerHTML='<span id="counter">'+esc(db.origin)+' · '+count+esc(reviewSummary)+'</span>'+(db===original?'':button('返回资料','toggleDemo()','mint'))+button('搜索','search()')+button('说明','help()')+(remote?button('刷新','pull()')+button('断开','lockScreen()'):'')
  $('filters').style.display=mode===4?'none':'flex'
- const reviewControls=mode<2
-  ?(reviewCounts.PENDING?button('待确认 '+reviewCounts.PENDING,'setReviewFilter("PENDING")',reviewFilter==='PENDING'?'on amber':'amber'):'')
-   +(reviewCounts.OK?button('OK '+reviewCounts.OK,'setReviewFilter("OK")',reviewFilter==='OK'?'on mint':'mint'):'')
-   +(reviewCounts.NO?button('NO '+reviewCounts.NO,'setReviewFilter("NO")',reviewFilter==='NO'?'on red':'red'):'')
-  :''
- $('filters').innerHTML=(mode<2?button('复核清单','queueList()','mint'):'')+button('全部','clearFilters()',!filter&&!onlyBad&&!pendingOnly&&!reviewFilter?'on':'')+(all.some(pulse)||onlyBad?button('只看闪烁','pendingOnly=false;onlyBad=!onlyBad;reset()',onlyBad?'on':'red'):'')+(all.some(n=>n.pending)?button('备注待处理','onlyBad=false;pendingOnly=!pendingOnly;reset()',pendingOnly?'on':''):'')+reviewControls+groups.map((g,i)=>'<button class="'+(filter===g?'on':'')+'" onclick="choose('+i+')"><i style="background:'+palette[i%7]+'"></i>'+esc(g)+'</button>').join('')
+ const reviewControls=mode<2&&reviewCounts.CONFLICT?button('冲突 '+reviewCounts.CONFLICT,'queueList()','red'):''
+ $('filters').innerHTML=reviewControls+button('全部','clearFilters()',!filter&&!onlyBad&&!pendingOnly&&!reviewFilter?'on':'')+groups.map((g,i)=>'<button class="'+(filter===g?'on':'')+'" onclick="choose('+i+')"><i style="background:'+palette[i%7]+'"></i>'+esc(g)+'</button>').join('')
  $('tree').hidden=mode!==4
  if(mode===4){timeline();return}
  card();resize()
 }
 function toggleDemo(){if(db===original||!original)use(parse(demo()));else use(original)}
 function queueList(){
- const rank=n=>n.pending?0:n.status==='冲突'?1:n.status==='待核实'?2:n.status==='疑似过期'?3:4
- const rows=db.nodes.filter(n=>pulse(n)||reviewState(n)==='PENDING').sort((a,b)=>rank(a)-rank(b))
- modal('复核清单 · '+rows.length,rows.map(n=>button((n.pending?'已备注':n.status||'待确认')+' · '+n.title,'openRecord('+n.i+')','row '+(n.pending?'':n.status==='冲突'||n.status==='过期'?'red':'amber'))).join('')||'<p>暂无待核对的记录</p>')
+ const rows=db.nodes.filter(pulse)
+ modal('冲突记录 · '+rows.length,rows.map(n=>button('冲突 · '+n.title,'openRecord('+n.i+')','row red')).join('')||'<p>没有未处理冲突</p>')
 }
 function clearFilters(){filter='';onlyBad=pendingOnly=false;reviewFilter='';reset()}
 function setReviewFilter(value){reviewFilter=reviewFilter===value?'':value;reset()}
@@ -143,20 +139,20 @@ function card(){
  nearby.clear()
  let n=focus,html=''
  if(!n){
-  html='<b>'+['全部片段与知识','知识网络','领域关系','证据来源'][mode]+'</b><p>'+(!visible.length?'暂无匹配数据，请清除筛选或同步私仓。':mode===3?'连线表示同一节点同时引用两个来源。':mode===2?'连线汇总跨领域关系与多领域归属。':'红闪冲突 · 黄闪待核 · 灰闪已备注 · 红色过期 · 绿色新事实')+'</p>'
+  html='<b>'+['全部片段与知识','知识网络','领域关系','证据来源'][mode]+'</b><p>'+(!visible.length?'暂无匹配数据，请清除筛选或同步私仓。':mode===3?'连线表示同一节点同时引用两个来源。':mode===2?'连线汇总跨领域关系与多领域归属。':'默认采信 · 仅冲突闪烁 · 红色过期 · 绿色已确认或新事实')+'</p>'
   if(db.warnings.length)html+='<p class="red">'+esc(db.warnings.join(' · '))+'</p>'
   if(mode<2)html+='<small>全库 '+db.nodes.length+' 点 / '+db.edges.length+' 线　当前视图按类型和领域筛选</small>'
  }else{
   let rel=[]
   links.forEach(([a,b,t])=>{if(a===n||b===n){let o=a===n?b:a;nearby.add(o);rel.push([o,(a===n?'→ ':'← ')+t+' · '+o.title])}})
   const state=reviewState(n)
-  const reviewLabel=state==='OK'?'已确认 · OK':state==='NO'?'已过期 · NO':state==='PENDING'?'待确认':'未标记'
+  const reviewLabel=state==='OK'?'已确认':state==='NO'||state==='EXPIRED'?'已过期':state==='CONFLICT'?'来源冲突':n.kind==='BLIND_SPOT'||n.status==='待核实'||n.status==='疑似过期'?'保留疑问':reviewable(n)?'默认采信':''
   const canReview=!remote&&db===original&&db.origin==='My Diary'&&reviewable(n)
   const reviewButtons=canReview
-   ?button('确认 · OK','markReview("OK")',state==='OK'?'on mint':'mint')+button('过期 · NO','markReview("NO")',state==='NO'?'on red':'red')
+   ?button('确认','markReview("OK")',state==='OK'?'on mint':'mint')+button('过期','markReview("NO")',state==='NO'?'on red':'red')
    :''
-  html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.pending?'备注待处理':n.status||'')+'</p><p>复核 · '+esc(reviewLabel)+'</p>'+reviewButtons+(!remote&&db===original&&n.id&&db.origin!=='导入'?button('＋ 备注','annotate()','mint'):'')+'<p>'+esc(n.summary)+'</p>'
-  if(canReview)html+=button('复核清单','queueList()','mint')
+  html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.pending?'已备注':'')+'</p><p>'+esc(reviewLabel)+'</p>'+reviewButtons+'<p>'+esc(n.summary)+'</p>'
+
   if(n.basis)html+='<p class="mint">'+esc(n.basis)+'</p>'
   if(n.id&&mode<2){
    const history=chronology(n)
@@ -167,7 +163,7 @@ function card(){
    if(sourceIds.length)html+=button('查看记录 '+sourceIds.length,'topicRecords('+n.i+')','on')
   }
   if(n.members)html+=button('浏览 '+n.members.length+' 个节点','search(true)','on')
-  if(n.refs.length)html+=button('证据 '+n.refs.length,'evidence()','on')
+  if(n.refs.length||(!remote&&db===original&&n.id))html+=button(n.refs.length?'证据 '+n.refs.length:'出处与备注','evidence()','on')
   html+=rel.slice(0,page+24).map(([o,t])=>button(t,'select('+all.indexOf(o)+')','row')).join('')
   if(rel.length>page+24)html+=button('更多关系','page+=24;card()','mint')
  }
@@ -208,7 +204,7 @@ function draw(){
  hit=[];let labels=[]
  for(let n of visible){
   let x=n.px,y=n.py;if(x<0||x>w||y<0||y>h)continue
-  let on=focus===n,near=nearby.has(n),r=n.f*(on?12:mode>=2?14:n.big?9:n.bad||n.pending||n.fresh||reviewState(n)==='PENDING'?4:dense?1.15:4)
+  let on=focus===n,near=nearby.has(n),r=n.f*(on?12:mode>=2?14:n.big?9:n.bad||n.pending||n.fresh||pulse(n)?4:dense?1.15:4)
   n.r=r;hit.push(n);ctx.globalAlpha=focus&&!on&&!near?.17:1
   ctx.fillStyle=tint(n)
   if(r<2&&!on){ctx.fillRect(x-1,y-1,r*1.7,r*1.7);continue}
@@ -268,9 +264,9 @@ function results(limit=60){
  $('out').innerHTML='<p>匹配 '+matches.length+' 项</p>'+matches.slice(0,limit).map((n,i)=>button(n.title,'jump('+i+')','row')).join('')+(matches.length>limit?button('更多','results('+(limit+60)+')'):'')
 }
 function jump(i){let n=matches[i];closeModal();switchTo(n.kind==='RECORD'?0:1);select(all.indexOf(n))}
-function evidence(){modal('原始证据',focus.refs.map(r=>'<div class="row">'+esc(r.label)+' '+esc(r.date)+'</div><p>'+esc(r.locator)+'<br>'+esc(r.quote)+'</p>').join(''))}
+function evidence(){modal('证据与备注',(!remote&&db===original&&focus.id?button('写备注','annotate()','mint'):'')+focus.refs.map(r=>'<div class="row">'+esc(r.label)+' '+esc(r.date)+'</div><p>'+esc(r.locator)+'<br>'+esc(r.quote)+'</p>').join(''))}
 function help(){
- modal('生活知识图谱','<p>私仓同步，离线使用上次缓存。知识点隐藏原始记录，演化按来源日期排列。黄闪表示待确认，红闪表示冲突，灰闪表示备注待处理。手机可提交节点备注、确认或标记过期。共享端只读。</p>')
+ modal('生活知识图谱','<p>私仓同步，离线使用上次缓存。知识点隐藏原始记录，演化按来源日期排列。未操作的记录按原语境采信，不等于本人确认。计划、梦境和推测保留原意。仅冲突红闪，确认或过期后停止。需要补充时点证据写备注。共享端只读。</p>')
 }
 function chronology(n){
  const related=new Set([n])

@@ -188,7 +188,8 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                     pull.isFailure->"读取失败 · "+(if(displayed==null)"无可用图谱" else "保留缓存")
                     pull.getOrNull()==null->"私仓暂无图谱"
                     count>0->"待同步 "+count
-                    else->"私仓已同步 · 备注待处理 "+waiting
+                    waiting>0->"已同步 · 备注待处理 "+waiting
+                    else->"私仓已同步"
                 }
                 pull.getOrNull()?.let{cloud->
                     lan?.graph=cloud
@@ -278,8 +279,8 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                         pending=cloud
                         flush()
                     }
-                    toast(if(decision=="OK")"已确认 OK，状态仅写入 My Diary 私仓"
-                        else "已过期 NO，状态仅写入 My Diary 私仓")
+                    toast(if(decision=="OK")"已确认"
+                        else "已标为过期，保留原记录")
                 }.onFailure{error->
                     toast("复核未写入；原状态保留。"+(error.message?: "请检查连接").take(70))
                 }
