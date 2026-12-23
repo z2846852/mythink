@@ -340,7 +340,11 @@ canvas.onpointerup=e=>{
  let r=canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,best=null,m=Infinity
  hit.forEach(n=>{let d=Math.hypot(n.px-x,n.py-y);if(nearby.has(n))d*=.72;else if(pulse(n))d*=.65;if(d<m&&d<Math.max(14,n.r+6)){best=n;m=d}})
  let label=labelHits.find(b=>Math.abs(b.x-x)<b.l&&Math.abs(b.y-y-5)<10)
- if(label&&(m>7||(emphasis(label.n)>emphasis(best)&&m>3)))best=label.n
+ if(label){
+  // Favor a highlighted name over background dots, even in a dense cloud.
+  const labelDistance=Math.hypot(label.x-x,label.y-y-5)
+  if(emphasis(label.n)>emphasis(best)||m>7||(emphasis(label.n)&&labelDistance<m))best=label.n
+ }
  if(best)select(all.indexOf(best));else{historyStack=[];back()}
 }
 canvas.onwheel=e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.001))}

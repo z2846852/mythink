@@ -98,4 +98,11 @@ assert.equal(alphas[a.px],.5);assert.equal(alphas[d.px],1)
 assert.equal(words.a,.5);assert.equal(words.d,1)
 assert.deepEqual(strokes.map(s=>s[2]),[.5,1,1])
 tapPoint(c);assert(!focus);assert.equal(alphas[a.px],1);assert.equal(words.a,1)
+
+tapPoint(b)
+const target=labelHits.find(box=>box.n===c)
+assert(target)
+d.px=target.x;d.py=target.y-5
+tapPoint(d)
+assert.equal(focus,c,'A lit label must win over a background point')
 `)
