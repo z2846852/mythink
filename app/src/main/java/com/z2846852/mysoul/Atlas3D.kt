@@ -2,6 +2,7 @@ package com.z2846852.mysoul
 
 import android.app.Activity
 import android.app.Dialog
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
