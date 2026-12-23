@@ -102,7 +102,14 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
             javaScriptEnabled=true
         }
         web.webViewClient=object:WebViewClient(){
-            override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest)=true
+            override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean{
+                val uri=request.url
+                if(request.isForMainFrame && request.hasGesture() && uri.scheme=="atlas-note" && uri.host=="node"){
+                    val key=uri.getQueryParameter("id").orEmpty()
+                    if(key.length in 1..500 && key.none{it.isISOControl()})input(key)
+                }
+                return true
+            }
             override fun onPageFinished(view:WebView,url:String){
                 ready=true
                 flush()
@@ -136,7 +143,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         val payload=pending?:return
         pending=null
         web.evaluateJavascript("window.receiveAtlas("+JSONObject.quote(payload)+")"){
-            if(it=="true")displayed=payload
+            if(it=="true" && dialog.isShowing){displayed=payload;refreshNotes()}
             if(it!="true" && dialog.isShowing)toast("数据格式不符，保留原视图。请查看格式说明")
         }
     }
@@ -251,6 +258,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                         flush()
                     }
                 }
+                refreshNotes()
                 if(again){again=false;sync()}
             }
         }
@@ -283,20 +291,41 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
             options("Raw · "+list.size+" 批",actions)
         }
     }
-    private fun input(){
+    private var revision=0
+    private fun refreshNotes(){
+        if(!ready || !dialog.isShowing)return
+        val ticket=++revision
+        worker.execute{
+            val ids=runCatching{
+                val result=JSONArray()
+                for(b in journal.read().objects()){
+                    if(b.has("result") || b.optString("status") in listOf("processed","feedback"))continue
+                    val header=b.optString("raw").substringBefore('\n')
+                    if(header.startsWith("@atlas:"))result.put(header.removePrefix("@atlas:"))
+                }
+                result.toString()
+            }.getOrNull()
+            host.runOnUiThread{
+                if(ids!=null && ticket==revision && dialog.isShowing)
+                    web.evaluateJavascript("window.noteIds("+ids+")",null)
+            }
+        }
+    }
+    private fun input(node:String?=null){
+        val prefix=if(node==null)"" else "@atlas:"+node+"\n"
         val field=EditText(host).apply{hint="多段原文可用空行分隔，最多 16000 字符";minLines=5;maxLines=12}
-        val d=android.app.AlertDialog.Builder(host).setTitle("写 Raw · 自动上传至私有 My Diary").setView(field)
+        val d=android.app.AlertDialog.Builder(host).setTitle(if(node==null)"写 Raw · 自动上传至私有 My Diary" else "节点备注 · My Diary\n"+node.take(60)).setView(field)
             .setPositiveButton("保存并同步",null).setNegativeButton("取消",null).show()
         d.getButton(-1).setOnClickListener{
             val raw=field.text.toString().trim()
-            if(raw.length !in 1..16000){toast("请输入 1 至 16000 字符");return@setOnClickListener}
+            if(raw.isEmpty() || raw.length+prefix.length>16000){toast("请输入 1 至 "+(16000-prefix.length)+" 字符");return@setOnClickListener}
             d.getButton(-1).isEnabled=false
             worker.execute{
-                val saved=runCatching{journal.add(raw)}
+                val saved=runCatching{journal.add(prefix+raw)}
                 host.runOnUiThread{
                     if(d.isShowing){
                         d.getButton(-1).isEnabled=true
-                        saved.onSuccess{d.dismiss();sync()}.onFailure{toast("保存失败，原文仍在输入框中")}
+                        saved.onSuccess{d.dismiss();refreshNotes();sync()}.onFailure{toast("保存失败，原文仍在输入框中")}
                     }
                 }
             }

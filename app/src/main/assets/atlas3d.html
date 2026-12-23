@@ -50,17 +50,27 @@ function parse(data){
   let tags=uniq((n.domains||[n.topic]).filter(x=>typeof x==='string'&&x))
   if(!tags.length)tags=['未分类']
   let refs=(n.sources||[]).map(s=>({label:String(s.label||'未注明'),locator:String(s.locator||''),quote:String(s.quote||''),date:String(s.date||'')}))
-  let a={id:n.id,title:n.title,tags,refs,summary:String(n.summary||''),kind:n.kind,status:n.status,bad:['过期','冲突'].includes(n.status),i}
+  let a={id:n.id,title:n.title,tags,refs,summary:String(n.summary||''),kind:n.kind,status:n.status,fresh:n.status==='新事实'&&Date.now()>=Date.parse(n.confirmedAt)&&Date.now()-Date.parse(n.confirmedAt)<604800000,bad:['过期','冲突','疑似过期','待核实'].includes(n.status),i}
   ids.set(n.id,a);return a
  })
  let e=(data.edges||[]).map(x=>{let a=ids.get(x.from??x[0]),b=ids.get(x.to??x[1]);if(!a||!b)throw Error();return [a,b,String(x.label??x[2]??'关联')]})
  let commits=(data.commits||[]).map(c=>{if(!c||!['id','branch','date','title'].every(f=>typeof c[f]==='string'))throw Error();return c}).sort((a,b)=>a.date.localeCompare(b.date))
  return {nodes,edges:e,origin:data.origin,commits,warnings:(data.warnings||[]).map(String)}
 }
-window.receiveAtlas=raw=>{try{let d=parse(JSON.parse(raw));original=d;use(d);return true}catch(e){return false}}
+let queued=new Set(),pendingOnly=false
+const pulse=n=>n.pending||n.status==='冲突'||n.status==='疑似过期'||n.status==='待核实'
+const tint=n=>n.pending?'#aab3c0':n.fresh?'#45e69d':n.bad?(n.status==='疑似过期'||n.status==='待核实'?'#ffce55':'#ff545f'):n.col
+function annotate(){if(focus&&db===original&&!remote)location.href='atlas-note://node?id='+encodeURIComponent(focus.id)}
+window.noteIds=ids=>{
+ queued=new Set(ids)
+ if(!original)return
+ original.nodes.forEach(n=>n.pending=queued.has(n.id))
+ if(db===original&&mode<2){if(pendingOnly&&!all.some(n=>n.pending))pendingOnly=false;if(focus&&((pendingOnly&&!focus.pending)||(onlyBad&&!pulse(focus))))reset();else refresh()}
+}
+window.receiveAtlas=raw=>{try{let d=parse(JSON.parse(raw));original=d;d.nodes.forEach(n=>n.pending=queued.has(n.id));use(d);return true}catch(e){return false}}
 function use(d){db=d;expanded=false;$('modal').hidden=true;switchTo(d.nodes.some(n=>n.kind!=='RECORD')?1:0)}
 function switchTo(i){
- mode=i;filter='';onlyBad=false;historyStack=[]
+ pendingOnly=false;mode=i;filter='';onlyBad=false;historyStack=[]
  all=db.nodes;edges=db.edges
  if(i===1){all=all.filter(n=>n.kind!=='RECORD');edges=edges.filter(([a,b])=>a.kind!=='RECORD'&&b.kind!=='RECORD')}
  if(i===2||i===3){
@@ -87,30 +97,31 @@ function switchTo(i){
 function reset(){yaw=pitch=0;k=1;focus=null;historyStack=[];refresh()}
 function refresh(){
  $('nav').innerHTML=tabs.map((s,i)=>button(s,'switchTo('+i+')',i===mode?'on':'')).join('')
- visible=all.filter(n=>(!filter||n.tags.includes(filter))&&(!onlyBad||n.bad))
+ visible=all.filter(n=>(!filter||n.tags.includes(filter))&&(!onlyBad||pulse(n))&&(!pendingOnly||n.pending))
  let set=new Set(visible);links=edges.filter(([a,b])=>set.has(a)&&set.has(b))
  let count=mode===4?db.commits.length+' 提交':visible.length+' 点 · '+links.length+' 线'
  $('top').innerHTML='<span id="counter">'+esc(db.origin)+' · '+count+'</span>'+button(db===original||!original?'演示':'返回资料','toggleDemo()','mint')+button('搜索','search()')+button('说明','help()')+(remote?button('写 Raw','compose()','mint')+button('刷新','pull()')+button('断开','lockScreen()'):'')
  $('filters').style.display=mode===4?'none':'flex'
- $('filters').innerHTML=button('全部','filter="";onlyBad=false;reset()',!filter&&!onlyBad?'on':'')+(all.some(n=>n.bad)?button('冲突 / 过期','onlyBad=!onlyBad;reset()',onlyBad?'on':'red'):'')+groups.map((g,i)=>'<button class="'+(filter===g?'on':'')+'" onclick="choose('+i+')"><i style="background:'+palette[i%7]+'"></i>'+esc(g)+'</button>').join('')
+ $('filters').innerHTML=button('全部','clearFilters()',!filter&&!onlyBad&&!pendingOnly?'on':'')+(all.some(pulse)||onlyBad?button('只看闪烁','pendingOnly=false;onlyBad=!onlyBad;reset()',onlyBad?'on':'red'):'')+(all.some(n=>n.pending)?button('待处理','onlyBad=false;pendingOnly=!pendingOnly;reset()',pendingOnly?'on':''):'')+groups.map((g,i)=>'<button class="'+(filter===g?'on':'')+'" onclick="choose('+i+')"><i style="background:'+palette[i%7]+'"></i>'+esc(g)+'</button>').join('')
  $('tree').hidden=mode!==4
  if(mode===4){timeline();return}
  card();resize()
 }
 function toggleDemo(){if(db===original||!original)use(parse(demo()));else use(original)}
+function clearFilters(){filter='';onlyBad=pendingOnly=false;reset()}
 function choose(i){filter=filter===groups[i]?'':groups[i];reset()}
 let nearby=new Set(),page=0
 function card(){
  nearby.clear()
  let n=focus,html=''
  if(!n){
-  html='<b>'+['全部片段与知识','知识网络','领域关系','证据来源'][mode]+'</b><p>'+(!visible.length?'当前没有匹配数据。可切换全量，或试用演示。':mode===3?'连线表示同一节点同时引用两个来源。':mode===2?'连线汇总跨领域关系与多领域归属。':'拖动旋转 · 双指缩放 · 点选查看关系和原文')+'</p>'
+  html='<b>'+['全部片段与知识','知识网络','领域关系','证据来源'][mode]+'</b><p>'+(!visible.length?'当前没有匹配数据。可切换全量，或试用演示。':mode===3?'连线表示同一节点同时引用两个来源。':mode===2?'连线汇总跨领域关系与多领域归属。':'红闪冲突 · 黄闪待核 · 灰闪已备注 · 红色过期 · 绿色新事实')+'</p>'
   if(db.warnings.length)html+='<p class="red">'+esc(db.warnings.join(' · '))+'</p>'
   if(mode<2)html+='<small>全库 '+db.nodes.length+' 点 / '+db.edges.length+' 线　当前视图按类型和领域筛选</small>'
  }else{
   let rel=[]
   links.forEach(([a,b,t])=>{if(a===n||b===n){let o=a===n?b:a;nearby.add(o);rel.push([o,(a===n?'→ ':'← ')+t+' · '+o.title])}})
-  html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.status||'')+'</p><p>'+esc(n.summary)+'</p>'
+  html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.pending?'已备注 · 待处理':n.status||'')+'</p>'+(!remote&&db===original&&n.id&&db.origin!=='导入'?button('＋ RAW 备注','annotate()','mint'):'')+'<p>'+esc(n.summary)+'</p>'
   if(n.members)html+=button('浏览 '+n.members.length+' 个节点','search(true)','on')
   if(n.refs.length)html+=button('证据 '+n.refs.length,'evidence()','on')
   html+=rel.slice(0,page+24).map(([o,t])=>button(t,'select('+all.indexOf(o)+')','row')).join('')
@@ -128,6 +139,8 @@ function resize(){
  let r=canvas.getBoundingClientRect(),d=Math.min(devicePixelRatio,2)
  w=r.width;h=r.height;canvas.width=w*d;canvas.height=h*d;ctx.setTransform(d,0,0,d,0,0);schedule()
 }
+let pulseTimer=0
+window.addEventListener('visibilitychange',()=>{if(!document.hidden)schedule()})
 function schedule(){if(!raf)raf=requestAnimationFrame(draw)}
 function draw(){
  raf=0;if(mode===4||!w)return
@@ -151,16 +164,23 @@ function draw(){
  hit=[];let labels=[]
  for(let n of visible){
   let x=n.px,y=n.py;if(x<0||x>w||y<0||y>h)continue
-  let on=focus===n,near=nearby.has(n),r=n.f*(on?12:mode>=2?14:n.big?9:n.bad?4:dense?1.15:4)
+  let on=focus===n,near=nearby.has(n),r=n.f*(on?12:mode>=2?14:n.big?9:n.bad||n.pending||n.fresh?4:dense?1.15:4)
   n.r=r;hit.push(n);ctx.globalAlpha=focus&&!on&&!near?.17:1
-  ctx.fillStyle=n.col
+  ctx.fillStyle=tint(n)
   if(r<2&&!on){ctx.fillRect(x-1,y-1,r*1.7,r*1.7);continue}
   if((n.big&&!dense)||on){ctx.shadowColor=n.col;ctx.shadowBlur=11}
   ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();ctx.shadowBlur=0
-  if(n.second&&!n.bad){ctx.fillStyle=n.second;ctx.beginPath();ctx.arc(x,y,r,-Math.PI/2,Math.PI/2);ctx.fill()}
+  if(n.second&&!n.bad&&!n.pending&&!n.fresh){ctx.fillStyle=n.second;ctx.beginPath();ctx.arc(x,y,r,-Math.PI/2,Math.PI/2);ctx.fill()}
   if(on){ctx.strokeStyle='#ecffff';ctx.beginPath();ctx.arc(x,y,r+5,0,7);ctx.stroke()}
   if(focus?on||near:n.big||!dense||k>3)labels.push(n)
  }
+ const wave=(1+Math.sin(Date.now()/330))/2
+ let animate=false
+ for(const n of hit)if(pulse(n)){
+  animate=true;ctx.globalAlpha=.45+.55*wave;ctx.strokeStyle=tint(n)
+  ctx.beginPath();ctx.arc(n.px,n.py,n.r+2+wave*4,0,7);ctx.stroke()
+ }
+ if(animate&&!document.hidden&&!pulseTimer)pulseTimer=setTimeout(()=>{pulseTimer=0;schedule()},90)
  ctx.globalAlpha=1;ctx.textAlign='center';let boxes=[]
  labels.sort((a,b)=>(b===focus)-(a===focus)||b.big-a.big||b.f-a.f)
  for(let n of labels){
@@ -188,7 +208,7 @@ canvas.onpointercancel=e=>pts.delete(e.pointerId)
 canvas.onpointerup=e=>{
  pts.delete(e.pointerId);if(drag||pts.size)return
  let r=canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,best=null,m=Infinity
- hit.forEach(n=>{let d=Math.hypot(n.px-x,n.py-y);if(d<m&&d<Math.max(14,n.r+6)){best=n;m=d}})
+ hit.forEach(n=>{let d=Math.hypot(n.px-x,n.py-y);if(pulse(n))d*=.65;if(d<m&&d<Math.max(14,n.r+6)){best=n;m=d}})
  let label=labelHits.find(b=>Math.abs(b.x-x)<b.l&&Math.abs(b.y-y-5)<10)
  if(label&&m>7)best=label.n
  if(best)select(all.indexOf(best));else back()
