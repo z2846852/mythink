@@ -12,16 +12,12 @@ global.fetch=async(path,args)=>{
  assert.equal(args.headers['X-Atlas'],session)
  assert.equal(args.cache,'no-store')
  if(path==='/graph')return {ok:true,text:async()=>JSON.stringify({nodes:[{id:'d',title:'Demo'}]})}
- assert.equal(path,'/raw')
- assert.equal(args.body,'synthetic')
- return {ok:true,text:async()=>'received'}
+ throw Error('Unexpected write')
 }
 await pull()
 assert.equal(db.nodes.length,1)
-compose()
-$('rawText').value='synthetic'
-await $('submitRaw').onclick()
-assert.equal($('feedback').textContent,'received')
+assert.equal(typeof compose,'undefined')
+assert(!$('top').innerHTML.includes('写 Raw'))
 lockScreen()
 assert.equal(db.nodes.length,0)
 assert(!session)

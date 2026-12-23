@@ -2,9 +2,7 @@ package com.z2846852.mysoul
 
 import android.app.Activity
 import android.app.Dialog
-import android.content.Intent
 import android.graphics.Color
-import android.net.Uri
 import android.view.Window
 import android.webkit.*
 import android.widget.*
@@ -13,7 +11,7 @@ import org.json.JSONObject
 import java.util.concurrent.Executor
 
 /** WebView renders graph data and requests actions; native controls private-repo reads and writes. */
-internal class Atlas3D(private val host:Activity,private val worker:Executor,token:String) {
+internal class Atlas3D(private val host:Activity,private val worker:Executor,token:String,private val archive:()->Unit) {
     private val journal=AtlasJournal(host.applicationContext,token)
     private var lan:AtlasLan?=null
     private var starting=false
@@ -23,7 +21,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
     private var syncing=false
     private var reviewing=false
     private var again=false
-    private var preferCloud=true
+    private val preferCloud=true
     private var displayed:String?=null
     private val dialog=Dialog(host)
     private val web=WebView(host)
@@ -57,18 +55,8 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                 setOnClickListener{tap()}
             })
         }
-        button("Raw 记录"){inbox()}
+        button("旧模型"){archive()}
         button("共享"){share()}
-        button("本机"){load(null)}
-        button("私仓"){load(null,true);sync()}
-        button("导入"){
-            runCatching {
-                host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type="*/*"
-                },7314)
-            }.onFailure{toast("无法打开文件选择器")}
-        }
         button("关闭"){dialog.dismiss()}
         col.addView(HorizontalScrollView(host).apply{addView(bar)})
         val strip=LinearLayout(host).apply{
@@ -92,7 +80,6 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
             strip.addView(b)
         }
         compact(retry,"立即同步"){sync()}
-        compact(Button(host),"＋ 写 Raw"){input()}
         col.addView(strip)
         col.addView(web,LinearLayout.LayoutParams(-1,0,1f))
         web.setBackgroundColor(Color.rgb(10,17,29))
@@ -142,7 +129,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         dialog.window?.setLayout(-1,-1)
         val html=host.assets.open("atlas3d.html").bufferedReader().use{it.readText()}
         web.loadDataWithBaseURL("https://atlas.invalid/",html,"text/html","UTF-8",null)
-        load(null,true)
+        loadCache()
         sync()
     }
     private fun toast(message:String)=Toast.makeText(host,message,Toast.LENGTH_LONG).show()
@@ -155,72 +142,17 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
             if(it!="true" && dialog.isShowing)toast("数据格式不符，保留原视图。请查看格式说明")
         }
     }
-    fun load(uri:Uri?,cloud:Boolean=false){
-        preferCloud=cloud
+    private fun loadCache(){
         val id=++generation
-        pending=null
-        status.text="正在读取…"
         worker.execute{
-            val result=runCatching{
-                if(uri==null) (if(cloud)journal.cached()?:local() else local()) else {
-                    val text=host.contentResolver.openInputStream(uri)!!.bufferedReader().use{reader->
-                        val buf=CharArray(8192)
-                        val out=StringBuilder()
-                        while(true){
-                            val count=reader.read(buf)
-                            if(count<0)break
-                            require(out.length+count<=8000000)
-                            out.append(buf,0,count)
-                        }
-                        out.toString()
-                    }
-                    JSONObject(text).put("origin","导入").toString()
-                }
-            }
+            val cached=journal.cached()?:return@execute
             host.runOnUiThread{
-                if(cloud&&id==generation)result.onSuccess{lan?.graph=it}
                 if(id==generation && dialog.isShowing){
-                    status.text="3D 知识图谱"
-                    result.onSuccess{pending=it;flush()}
-                        .onFailure{toast("读取失败，请检查本机资料或 JSON 格式（最多 800 万字符）")}
+                    pending=cached
+                    flush()
                 }
             }
         }
-    }
-    private fun local():String{
-        val g=LifeKnowledgeLocal.load(host.applicationContext)
-        val nodes=JSONArray()
-        val edges=JSONArray()
-        for(n in g.nodes){
-            val refs=JSONArray()
-            for(s in n.sources)refs.put(JSONObject().put("label",s.label).put("locator",s.locator)
-                .put("quote",s.quote.take(200)).put("date",s.date))
-            nodes.put(JSONObject().put("id",n.id).put("title",n.title).put("topic",n.topic)
-                .put("kind",n.kind.name).put("summary",n.summary.take(500)).put("sources",refs))
-        }
-        for(e in g.edges)edges.put(JSONArray().put(e.from).put(e.to).put(e.label))
-        return AtlasRaw.merge(JSONObject().put("origin","本机").put("nodes",nodes).put("edges",edges)
-            .put("warnings",JSONArray(g.warnings)),journal.read()).toString()
-    }
-    private fun <T> job(label:String,task:()->T,done:(T)->Unit){
-        status.text=label
-        worker.execute{
-            val result=runCatching(task)
-            host.runOnUiThread{
-                if(dialog.isShowing&&!host.isDestroyed){
-                    status.text="3D 知识图谱"
-                    result.onSuccess(done).onFailure{
-                        val hint=if(it is IllegalStateException)it.message else null
-                        toast(label+"失败 · "+(hint?:"请检查连接、格式和引用，已保存的本机记录保留"))
-                    }
-                }
-            }
-        }
-    }
-    private fun options(title:String,items:List<Pair<String,()->Unit>>){
-        android.app.AlertDialog.Builder(host).setTitle(title)
-            .setItems(items.map{it.first}.toTypedArray()){_,i->items[i].second()}
-            .setNegativeButton("返回",null).show()
     }
     private fun sync(){
         if(!dialog.isShowing||host.isDestroyed)return
@@ -232,13 +164,13 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         retry.isEnabled=false
         retry.text="同步中"
         network.execute{
-            val before=runCatching{AtlasQueue.pending(journal.read())}.getOrDefault(0)
+            val before=runCatching{AtlasQueue.pendingNotes(journal.read())}.getOrDefault(0)
             host.runOnUiThread{if(dialog.isShowing)syncText.text="正在同步 · 待上传 "+before}
-            val push=runCatching{journal.upload(false)}
+            val push=runCatching{journal.uploadNotes()}
             val pull=runCatching{journal.download()}
             val rows=runCatching{journal.read()}.getOrNull()
-            val count=rows?.let{AtlasQueue.pending(it)}?:0
-            val waiting=rows?.objects()?.count{it.optString("_sync")=="sent" && state(it)=="待处理"}?:0
+            val count=rows?.let{AtlasQueue.pendingNotes(it)}?:0
+            val waiting=rows?.objects()?.count{AtlasQueue.isNote(it) && it.optString("_sync")=="sent" && state(it)=="待处理"}?:0
             host.runOnUiThread{
                 syncing=false
                 if(!dialog.isShowing||host.isDestroyed)return@runOnUiThread
@@ -253,9 +185,10 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                 }
                 syncText.text=when{
                     push.isFailure->"待同步 "+count+" · "+reason
-                    pull.isFailure->"Raw 已同步 · 读图失败"
+                    pull.isFailure->"读取失败 · "+(if(displayed==null)"无可用图谱" else "保留缓存")
+                    pull.getOrNull()==null->"私仓暂无图谱"
                     count>0->"待同步 "+count
-                    else->"已同步 · 待处理 "+waiting
+                    else->"私仓已同步 · 备注待处理 "+waiting
                 }
                 pull.getOrNull()?.let{cloud->
                     lan?.graph=cloud
@@ -278,28 +211,6 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         n.has("result")||n.optString("status")=="processed"->"已处理"
         else->"待处理"
     }
-    private fun inbox(){
-        job("读取原文",{journal.read().objects()}){list->
-            val actions=mutableListOf<Pair<String,()->Unit>>()
-            actions.add("＋ 写 Raw" to {input()})
-            actions.add((if(syncing)"正在同步…" else "立即同步 My Diary") to {sync()})
-            actions.add("查看 My Diary 最新图谱" to {load(null,true);sync()})
-            for(b in list.asReversed().sortedBy{if(it.optString("_sync")=="pending")0 else 1}){
-                val label=state(b)
-                actions.add(("["+label+"]  "+b.getString("raw").take(36)) to {
-                    val d=android.app.AlertDialog.Builder(host).setTitle(label+" · "+b.optString("date"))
-                        .setMessage(b.getString("raw")+"\n\n"+b.optString("note")).setNegativeButton("关闭",null)
-                    if(!b.has("_sync"))d.setPositiveButton("上传"){_,_->
-                        job("加入队列",{journal.add(b.getString("raw"))}){sync()}
-                    }
-                    d.show()
-                    Unit
-                })
-            }
-            options("Raw · "+list.size+" 批",actions)
-        }
-    }
-    private var revision=0
     private fun refreshNotes(){
         if(!ready || !dialog.isShowing)return
         val ticket=++revision
@@ -319,10 +230,12 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
             }
         }
     }
-    private fun input(node:String?=null){
-        val prefix=if(node==null)"" else "@atlas:"+node+"\n"
+    private fun input(node:String){
+        val valid=runCatching{JSONObject(displayed?:return).getJSONArray("nodes").objects().any{it.optString("id")==node}}.getOrDefault(false)
+        if(!valid){toast("请先同步并选择节点");return}
+        val prefix="@atlas:"+node+"\n"
         val field=EditText(host).apply{hint="多段原文可用空行分隔，最多 16000 字符";minLines=5;maxLines=12}
-        val d=android.app.AlertDialog.Builder(host).setTitle(if(node==null)"写 Raw · 自动上传至私有 My Diary" else "节点备注 · My Diary\n"+node.take(60)).setView(field)
+        val d=android.app.AlertDialog.Builder(host).setTitle("节点备注 · My Diary\n"+node.take(60)).setView(field)
             .setPositiveButton("保存并同步",null).setNegativeButton("取消",null).show()
         d.getButton(-1).setOnClickListener{
             val raw=field.text.toString().trim()
@@ -381,7 +294,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         }
         if(starting){toast("正在启动共享");return}
         android.app.AlertDialog.Builder(host).setTitle("家庭 Wi-Fi 共享")
-            .setMessage("配对后电脑可读取 My Diary 缓存图谱（无缓存时读取本机）、证据及已入图原文。电脑提交的 Raw 将自动上传至私有 My Diary。保持图谱打开，关闭即停。请勿转发配对码。")
+            .setMessage("配对后电脑只读 My Diary 缓存图谱和证据。保持图谱打开，关闭即停。请勿转发配对码。")
             .setNegativeButton("取消",null).setPositiveButton("开启 HTTPS"){_,_->
                 if(starting||lan?.address?.isNotBlank()==true)return@setPositiveButton
                 starting=true
@@ -389,9 +302,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                 worker.execute{
                     val result=runCatching{
                         val html=host.assets.open("atlas3d.html").bufferedReader().use{it.readText()}
-                        AtlasLan(host.applicationContext,journal,html){
-                            host.runOnUiThread{sync()}
-                        }.also{it.graph=journal.cached()?:local();it.start()}
+                        AtlasLan(host.applicationContext,html).also{it.graph=journal.cached()?:error("请先同步私仓图谱");it.start()}
                     }
                     host.runOnUiThread{
                         starting=false

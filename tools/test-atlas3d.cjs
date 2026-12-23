@@ -14,5 +14,12 @@ for(let i of [1,0,2,3,4]){
 assert($('tree').innerHTML.includes('个提交'));expanded=true;timeline();review(1)
 search();$('q').value='DFX';results();jump(0);draw();assert(focus.title==='DFX');evidence()
 toggleDemo();assert(db===original);select(0);draw();assert(!$('card').innerHTML.includes('<img'))
+assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
+ {id:'a',kind:'CLAIM',title:'one',reviewRequired:true,status:'冲突',sources:[{date:'2025-04-12'}]},
+ {id:'b',kind:'RECORD',title:'two',sources:[{date:'2024-02-02'}]}],edges:[['a','b','source']]})))
+assert.equal(tint(db.nodes[0]),'#ff545f')
+assert.equal(chronology(db.nodes[0]).length,2)
+switchTo(4);assert($('tree').innerHTML.includes('2025-04-12'))
+openRecord(1);assert.equal(focus.id,'b')
 assert(!receiveAtlas('{"nodes":[{}]}'))
 `)

@@ -432,10 +432,6 @@ class MainActivity:Activity() {
     @Deprecated("Android activity result API")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
-        if(requestCode==7314){
-            if(resultCode==RESULT_OK)data?.data?.let{atlasViewer?.load(it)}
-            return
-        }
         if(requestCode!=7102||resultCode!=RESULT_OK)return
         val uri=data?.data?:return
         val account=owner
@@ -2428,7 +2424,10 @@ class MainActivity:Activity() {
     private fun openAtlasViewer(){
             if(atlasViewer==null){
                 runCatching{
-                    val viewer=Atlas3D(this,executor,token)
+                    val viewer=Atlas3D(this,executor,token){
+                        featureUsage.record(ThinkFeature.COGNITION_MODELS)
+                        CognitionEvidenceDialog.open(this,token,executor)
+                    }
                     atlasViewer=viewer
                     viewer.show{if(atlasViewer===viewer)atlasViewer=null}
                 }.onFailure{
@@ -2468,19 +2467,12 @@ class MainActivity:Activity() {
         }
     }
     private fun brain(){
-        actionCard(body,"3D 知识图谱","全量 · 知识点 · 领域 · 来源 · 版本谱系",colors.green){
+        actionCard(body,"3D 知识图谱","生活知识库 · 证据 · 演化 · 复核",colors.green){
             openAtlasViewer()
         }
         val reviewStore=MonthlyReviewStore(this)
         val pending=runCatching{reviewStore.pending().size}.getOrDefault(0)
         actionCard(body,"月度认知复盘",reviewStore.due().toString()+" · "+if(pending>0)"待完成 "+pending+" 期" else "已完成 · 查看历史",if(pending>0)Color.rgb(215,65,65) else colors.green){openMonthlyReview()}
-        actionCard(body,"生活知识库","按专题查记录和出处 · 红色标出知识盲区与信息茧房线索",colors.purple){
-            LifeKnowledgeDialog.open(this,executor)
-        }
-        actionCard(body,"认知星图与模型","星图 · 时间轴 · 模型 · 原文证据",colors.purple){
-            featureUsage.record(ThinkFeature.COGNITION_MODELS)
-            CognitionEvidenceDialog.open(this,token,executor)
-        }
         welfarePanel()
         actionCard(body,"研究资料总览","有效记录 · 批量归类 · 删除与 MD 预览",colors.purple){
             val catalog=WelfareSync(this,prefs,"").cachedCatalog()?.map{WelfareCatalog.Option(it.id,it.category,it.title,it.keyword?:it.title.take(3))}?:WelfareCatalog.options

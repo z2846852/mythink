@@ -14,7 +14,7 @@ import java.util.concurrent.*
 import javax.net.ssl.*
 
 /** One in-memory capability per session. Only the current Wi-Fi interface is bound. */
-internal class AtlasLan(private val app:Context,private val journal:AtlasJournal,private val html:String,private val onRaw:()->Unit) {
+internal class AtlasLan(private val app:Context,private val html:String) {
     private val random=SecureRandom()
     private val pin=(1..12).map{"23456789ABCDEFGHJKLMNPQRSTUVWXYZ"[random.nextInt(32)]}.joinToString("")
     @Volatile private var server:SSLServerSocket?=null
@@ -106,18 +106,6 @@ internal class AtlasLan(private val app:Context,private val journal:AtlasJournal
             return reply("403 Forbidden","配对码错误或已失效")
         when(first){
             "POST /graph HTTP/1.1"->reply("200 OK",graph,"application/json")
-            "POST /raw HTTP/1.1"->{
-                val n=headers["content-length"]?.toIntOrNull()?:0
-                if(n !in 1..64000)return reply("400 Bad Request","最多 16000 字符")
-                val bytes=ByteArray(n)
-                java.io.DataInputStream(input).readFully(bytes)
-                val raw=String(bytes,Charsets.UTF_8).trim()
-                if(raw.length !in 1..16000)return reply("400 Bad Request","请输入 1 至 16000 字符")
-                if(server?.isClosed!=false)return
-                journal.add(raw)
-                onRaw()
-                reply("200 OK","已存手机，已请求同步 My Diary。上传状态见手机。")
-            }
             else->reply("404 Not Found","未找到")
         }
     }

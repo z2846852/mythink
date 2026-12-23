@@ -244,16 +244,18 @@ internal class AtlasJournal(context:Context,private val token:String) {
         }
         error("复核状态冲突，请刷新后重试")
     }
-    fun upload(includeLegacy:Boolean){
+    fun uploadNotes(){
         verify()
-        val snapshot=read()
+        val snapshot=JSONArray()
+        for(row in read().objects())if(AtlasQueue.isNote(row))snapshot.put(row)
+        if(snapshot.length()==0)return
         val path=ROOT+PATH+"raw.json"
         for(attempt in 1..3){
             val meta=request(path+"?ref=master",token,missing=true)
             val old=if(meta.isEmpty())"" else JSONObject(meta).getString("sha")
             val cloud=if(old.isBlank())JSONArray() else JSONArray(request(path+"?ref=master",token,raw=true))
             val size=cloud.length()
-            AtlasQueue.append(cloud,snapshot,includeLegacy)
+            AtlasQueue.append(cloud,snapshot,false)
             if(cloud.length()!=size){
                 verify()
                 val body=JSONObject().put("message","Append atlas Raw").put("branch","master")
@@ -299,6 +301,13 @@ internal class AtlasJournal(context:Context,private val token:String) {
 
 /** Remote fields belong to the processor. Never upload local state or replace existing entries. */
 internal object AtlasQueue {
+    fun isNote(n:JSONObject):Boolean{
+        val raw=n.optString("raw")
+        val header=raw.substringBefore('\n')
+        return header.startsWith("@atlas:") && header.length in 8..507 &&
+            header.none{it.isISOControl()} && raw.substringAfter('\n',"").isNotBlank()
+    }
+    fun pendingNotes(a:JSONArray)=a.objects().count{isNote(it)&&it.optString("_sync")=="pending"}
     fun pending(a:JSONArray)=a.objects().count{it.optString("_sync")=="pending"}
     fun append(remote:JSONArray,local:JSONArray,legacy:Boolean){
         val ids=remote.objects().associateBy{it.getString("id")}.toMutableMap()
