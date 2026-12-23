@@ -1,0 +1,246 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a111d;color:#e5eef9;font:14px system-ui,sans-serif;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+button,input{font:inherit;color:inherit;border:0;background:none;padding:9px;cursor:pointer}button{border-radius:9px}button:active,.on{background:#193a40;color:#7af2da}
+nav,#top,#filters,.row{display:flex;align-items:center;gap:4px;padding:4px 10px}
+nav{border-bottom:1px solid #203047}nav button{flex:1;padding:10px 0;font-size:13px}
+#top,#filters{color:#9eb2ce;font-size:12px;white-space:nowrap;overflow:auto}#filters{min-height:36px}#filters button{padding:6px 8px}i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+#counter{flex:1;color:#c0d2e9}main{position:relative;flex:1;min-height:80px;background:radial-gradient(ellipse,#132940,#080f1a 75%)}canvas{width:100%;height:100%;touch-action:none;display:block}
+#tools{position:absolute;bottom:9px;right:10px;display:grid;gap:5px}#tools button{background:#1c2c42df;width:37px;height:37px;font-size:18px;padding:0}
+#card{padding:12px 16px 16px;border-top:1px solid #2c4059;border-radius:20px 20px 0 0;background:#111e2f;max-height:34vh;overflow:auto;overflow-wrap:anywhere}
+b{font-size:17px}small,p{color:#a4b8d1;line-height:1.6;font-size:12px;margin:5px 0;white-space:pre-wrap}
+.row{width:100%;border-bottom:1px solid #293a50;text-align:left;padding:11px 2px;justify-content:space-between}
+#modal,#tree{position:absolute;inset:0;background:#0c1523;overflow:auto;padding:14px;overflow-wrap:anywhere}#modal{z-index:4}input{width:100%;background:#1c2d44;border-radius:9px;margin:8px 0}
+.red{color:#ff8991}.mint{color:#67e3d0}#tree{padding:0 6px}svg{display:block;width:100%}pre{font-size:12px;white-space:pre-wrap}#top button{padding:7px 5px}
+</style>
+<nav id="nav"></nav><div id="top"></div><div id="filters"></div>
+<main><canvas id="map"></canvas><div id="tools"><button onclick="zoom(1.35)">＋</button><button onclick="zoom(.74)">−</button><button onclick="reset()">◎</button></div><div id="tree" hidden></div></main>
+<div id="card">正在准备离线图谱…</div><div id="modal" hidden></div>
+<script>
+'use strict'
+const $=id=>document.getElementById(id),canvas=$('map'),ctx=canvas.getContext('2d')
+const palette=['#56acff','#b691ff','#48e1c0','#ffb366','#e887b8','#9edb71','#72cbe3']
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
+const button=(s,fn,cl='')=>'<button class="'+cl+'" onclick="'+fn+'">'+esc(s)+'</button>'
+const uniq=a=>Array.from(new Set(a)),tabs=['全量','知识点','领域','来源','谱系']
+let db,original,mode=1,all=[],edges=[],groups=[],visible=[],links=[],focus,filter='',onlyBad=false,historyStack=[]
+let yaw=0,pitch=0,k=1,w,h,hit=[],raf=0,expanded=false
+function demo(){
+ const areas=['图像','系统','平台','工具开发','测试']
+ const topics=['图像管线 寄存器 中断 帧同步 日志采集 图像驱动','系统 调度 进程通信 异常转储 线程 内存管理','硬件平台 复位 初始化 平台适配 设备树','工具开发 看图工具 日志解析 图像对比 自动化脚本','测试 故障注入 回归测试 稳定性 验证报告']
+ let nodes=[],edges=[]
+ topics.forEach((s,i)=>{let a=s.split(' ');a.forEach((title,j)=>{
+  nodes.push({id:title,title,topic:areas[i],sources:[{label:['飞书','Jira','Gerrit','代码'][j%4],locator:'示例资料 '+(i+1)+'-'+(j+1)}]})
+  if(j)edges.push([a[0],title,'涉及'])
+ })})
+ nodes.push({id:'DFX',title:'DFX',domains:['图像','系统'],summary:'诊断示例 · 查看跨领域关系与证据',sources:['飞书','Jira','Gerrit','代码'].map(label=>({label,locator:'演示 · 故障定位'}))})
+ edges.push(['DFX','日志采集','使用'],['DFX','异常转储','使用'],['DFX','故障注入','验证'],['日志解析','日志采集','分析'],['图像驱动','平台适配','依赖'],['中断','调度','关联'],['看图工具','图像对比','支持'],['复位','回归测试','验证'])
+ for(let i=0;i<20480;i++){let n=nodes[i%27];nodes.push({id:'r'+i,title:n.title+' · 片段 '+(i+1),topic:n.topic||'图像',kind:'RECORD',status:i%997===0?'冲突':i%1091===0?'过期':''});edges.push([n.id,'r'+i,'证据'])}
+ let commits=Array.from('ABCDEFGH').map((id,i)=>({id,date:'2026-01-'+String(2+i*2).padStart(2,'0'),branch:'master',title:['起点','恢复修复','调试开关','驱动更新','文档','配置','测试','主线更新'][i],parent:i?'ABCDEFGH'[i-1]:null,review:[1,2].includes(i)}))
+ commits.push({id:'A1',date:'2026-01-03',branch:'release',parent:'A',title:'拉分支'},{id:'D1',date:'2026-01-10',branch:'release',parent:'A1',from:'D',title:'移植 D'})
+ return {origin:'模拟',nodes,edges,commits}
+}
+function parse(data){
+ if(!Array.isArray(data.nodes)||data.nodes.length>100000)throw Error()
+ let ids=new Map(),nodes=data.nodes.map((n,i)=>{
+  if(typeof n.id!=='string'||!n.id||ids.has(n.id)||typeof n.title!=='string')throw Error()
+  let tags=uniq((n.domains||[n.topic]).filter(x=>typeof x==='string'&&x))
+  if(!tags.length)tags=['未分类']
+  let refs=(n.sources||[]).map(s=>({label:String(s.label||'未注明'),locator:String(s.locator||''),quote:String(s.quote||''),date:String(s.date||'')}))
+  let a={id:n.id,title:n.title,tags,refs,summary:String(n.summary||''),kind:n.kind,status:n.status,bad:['过期','冲突'].includes(n.status),i}
+  ids.set(n.id,a);return a
+ })
+ let e=(data.edges||[]).map(x=>{let a=ids.get(x.from??x[0]),b=ids.get(x.to??x[1]);if(!a||!b)throw Error();return [a,b,String(x.label??x[2]??'关联')]})
+ let commits=(data.commits||[]).map(c=>{if(!c||!['id','branch','date','title'].every(f=>typeof c[f]==='string'))throw Error();return c}).sort((a,b)=>a.date.localeCompare(b.date))
+ return {nodes,edges:e,origin:data.origin,commits,warnings:(data.warnings||[]).map(String)}
+}
+window.receiveAtlas=raw=>{try{let d=parse(JSON.parse(raw));original=d;use(d);return true}catch(e){return false}}
+function use(d){db=d;expanded=false;$('modal').hidden=true;switchTo(d.nodes.some(n=>n.kind!=='RECORD')?1:0)}
+function switchTo(i){
+ mode=i;filter='';onlyBad=false;historyStack=[]
+ all=db.nodes;edges=db.edges
+ if(i===1){all=all.filter(n=>n.kind!=='RECORD');edges=edges.filter(([a,b])=>a.kind!=='RECORD'&&b.kind!=='RECORD')}
+ if(i===2||i===3){
+  let buckets=new Map(),pairs=new Map()
+  const add=t=>{if(!buckets.has(t))buckets.set(t,{title:t,tags:[t],members:[],refs:[]});return buckets.get(t)}
+  function join(a,b){if(a===b)return;let key=JSON.stringify([a.title,b.title].sort());if(!pairs.has(key))pairs.set(key,[a,b,0]);pairs.get(key)[2]++}
+  all.forEach(n=>{let ts=i===2?n.tags:uniq(n.refs.map(r=>r.label));ts.forEach((t,j)=>{let a=add(t);a.members.push(n);for(let z=0;z<j;z++)join(a,add(ts[z]))})})
+  if(i===2)edges.forEach(([a,b])=>join(add(a.tags[0]),add(b.tags[0])))
+  all=Array.from(buckets.values());edges=Array.from(pairs.values()).map(([a,b,c])=>[a,b,c+(i===2?' 条跨域关联或共属':' 条共同引用')])
+ }
+ groups=uniq(all.flatMap(n=>n.tags))
+ let idx=new Map(groups.map((s,i)=>[s,i])),count=new Map()
+ all.forEach(n=>{
+  let g=idx.get(n.tags[0]),j=count.get(g)||0;count.set(g,j+1)
+  let a=g*6.283/groups.length-2.25,r=groups.length===1?0:.61
+  if(i===2||i===3)r=groups.length===1?0:.72
+  let b=j*2.39996,d=j?(.08+.29*((j*.618)%1))*(groups.length===1?2.2:1):0
+  n.x=Math.cos(a)*r+Math.cos(b)*d;n.y=Math.sin(a)*r+Math.sin(b)*d;n.z=.21*Math.sin(a*2)+.28*Math.sin(j*8.12)
+  if(n.tags.length>1){n.x*=.35;n.y*=.35}
+  n.col=n.bad?'#ff646e':palette[g%7];n.second=n.tags.length>1?palette[idx.get(n.tags[1])%7]:null;n.big=!j||!!n.second
+ })
+ reset()
+}
+function reset(){yaw=pitch=0;k=1;focus=null;historyStack=[];refresh()}
+function refresh(){
+ $('nav').innerHTML=tabs.map((s,i)=>button(s,'switchTo('+i+')',i===mode?'on':'')).join('')
+ visible=all.filter(n=>(!filter||n.tags.includes(filter))&&(!onlyBad||n.bad))
+ let set=new Set(visible);links=edges.filter(([a,b])=>set.has(a)&&set.has(b))
+ let count=mode===4?db.commits.length+' 提交':visible.length+' 点 · '+links.length+' 线'
+ $('top').innerHTML='<span id="counter">'+esc(db.origin)+' · '+count+'</span>'+button(db===original||!original?'演示':'返回资料','toggleDemo()','mint')+button('搜索','search()')+button('说明','help()')
+ $('filters').style.display=mode===4?'none':'flex'
+ $('filters').innerHTML=button('全部','filter="";onlyBad=false;reset()',!filter&&!onlyBad?'on':'')+(all.some(n=>n.bad)?button('冲突 / 过期','onlyBad=!onlyBad;reset()',onlyBad?'on':'red'):'')+groups.map((g,i)=>'<button class="'+(filter===g?'on':'')+'" onclick="choose('+i+')"><i style="background:'+palette[i%7]+'"></i>'+esc(g)+'</button>').join('')
+ $('tree').hidden=mode!==4
+ if(mode===4){timeline();return}
+ card();resize()
+}
+function toggleDemo(){if(db===original||!original)use(parse(demo()));else use(original)}
+function choose(i){filter=filter===groups[i]?'':groups[i];reset()}
+let nearby=new Set(),page=0
+function card(){
+ nearby.clear()
+ let n=focus,html=''
+ if(!n){
+  html='<b>'+['全部片段与知识','知识网络','领域关系','证据来源'][mode]+'</b><p>'+(!visible.length?'当前没有匹配数据。可切换全量，或试用演示。':mode===3?'连线表示同一节点同时引用两个来源。':mode===2?'连线汇总跨领域关系与多领域归属。':'拖动旋转 · 双指缩放 · 点选查看关系和原文')+'</p>'
+  if(db.warnings.length)html+='<p class="red">'+esc(db.warnings.join(' · '))+'</p>'
+  if(mode<2)html+='<small>全库 '+db.nodes.length+' 点 / '+db.edges.length+' 线　当前视图按类型和领域筛选</small>'
+ }else{
+  let rel=[]
+  links.forEach(([a,b,t])=>{if(a===n||b===n){let o=a===n?b:a;nearby.add(o);rel.push([o,(a===n?'→ ':'← ')+t+' · '+o.title])}})
+  html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.status||'')+'</p><p>'+esc(n.summary)+'</p>'
+  if(n.members)html+=button('浏览 '+n.members.length+' 个节点','search(true)','on')
+  if(n.refs.length)html+=button('证据 '+n.refs.length,'evidence()','on')
+  html+=rel.slice(0,page+24).map(([o,t])=>button(t,'select('+all.indexOf(o)+')','row')).join('')
+  if(rel.length>page+24)html+=button('更多关系','page+=24;card()','mint')
+ }
+ $('card').innerHTML=html
+}
+function select(i){
+ if(!all[i])return
+ if(focus)historyStack.push([focus,k,yaw,pitch])
+ focus=all[i];page=0;k=Math.max(1.14,Math.min(2,k));card();$('card').scrollTop=0;resize()
+}
+function back(){if(!historyStack.length)return reset();[focus,k,yaw,pitch]=historyStack.pop();page=0;card();resize()}
+function resize(){
+ let r=canvas.getBoundingClientRect(),d=Math.min(devicePixelRatio,2)
+ w=r.width;h=r.height;canvas.width=w*d;canvas.height=h*d;ctx.setTransform(d,0,0,d,0,0);schedule()
+}
+function schedule(){if(!raf)raf=requestAnimationFrame(draw)}
+function draw(){
+ raf=0;if(mode===4||!w)return
+ ctx.clearRect(0,0,w,h)
+ let cy=Math.cos(yaw),sy=Math.sin(yaw),cx=Math.cos(pitch),sx=Math.sin(pitch),u=Math.min(w,h)*.455*k
+ function project(n){
+  let x=n.x*cy+n.z*sy,z=n.z*cy-n.x*sy,y=n.y*cx-z*sx
+  z=z*cx+n.y*sx;let f=4/(4-z)
+  n.px=x*u*f;n.py=y*u*f;n.f=f
+ }
+ visible.forEach(project)
+ let ox=w/2-(focus?focus.px:0),oy=h/2-(focus?focus.py:0)
+ visible.forEach(n=>{n.px+=ox;n.py+=oy})
+ const dense=visible.length>1200
+ ctx.beginPath()
+ for(let [a,b] of links){
+  if(focus&&a!==focus&&b!==focus)continue
+  ctx.moveTo(a.px,a.py);ctx.lineTo(b.px,b.py)
+ }
+ ctx.lineWidth=focus?1.5:.9;ctx.strokeStyle=focus?'#67e5d49a':dense?'#539ad418':'#659dd679';ctx.stroke()
+ hit=[];let labels=[]
+ for(let n of visible){
+  let x=n.px,y=n.py;if(x<0||x>w||y<0||y>h)continue
+  let on=focus===n,near=nearby.has(n),r=n.f*(on?12:mode>=2?14:n.big?9:n.bad?4:dense?1.15:4)
+  n.r=r;hit.push(n);ctx.globalAlpha=focus&&!on&&!near?.17:1
+  ctx.fillStyle=n.col
+  if(r<2&&!on){ctx.fillRect(x-1,y-1,r*1.7,r*1.7);continue}
+  if((n.big&&!dense)||on){ctx.shadowColor=n.col;ctx.shadowBlur=11}
+  ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();ctx.shadowBlur=0
+  if(n.second&&!n.bad){ctx.fillStyle=n.second;ctx.beginPath();ctx.arc(x,y,r,-Math.PI/2,Math.PI/2);ctx.fill()}
+  if(on){ctx.strokeStyle='#ecffff';ctx.beginPath();ctx.arc(x,y,r+5,0,7);ctx.stroke()}
+  if(focus?on||near:n.big||!dense||k>3)labels.push(n)
+ }
+ ctx.globalAlpha=1;ctx.textAlign='center';let boxes=[]
+ labels.sort((a,b)=>(b===focus)-(a===focus)||b.big-a.big||b.f-a.f)
+ for(let n of labels){
+  let x=n.px,y=n.py+n.r+16,t=n.title.length>12?n.title.slice(0,11)+'…':n.title
+  ctx.font=n.big||n===focus?'bold 14px sans-serif':'12px sans-serif'
+  let l=ctx.measureText(t).width/2+4;x=Math.max(l,Math.min(w-l,x));y=Math.min(y,h-5)
+  if(boxes.some(b=>Math.abs(b.x-x)<b.l+l&&Math.abs(b.y-y)<19))continue
+  boxes.push({x,y,l,n});ctx.lineWidth=4;ctx.strokeStyle='#0a1324';ctx.strokeText(t,x,y);ctx.fillStyle='#e8f3ff';ctx.fillText(t,x,y)
+  if(boxes.length>=35)break
+ }
+ labelHits=boxes
+}
+let labelHits=[],pts=new Map(),drag=false,dist=0,start
+function zoom(s){k=Math.min(16,Math.max(.36,k*s));schedule()}
+function gap(){let [a,b]=pts.values();return Math.hypot(a.x-b.x,a.y-b.y)}
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);pts.set(e.pointerId,e);if(pts.size===1){drag=false;start=e}else{drag=true;dist=gap()}}
+canvas.onpointermove=e=>{
+ let a=pts.get(e.pointerId);if(!a)return
+ pts.set(e.pointerId,e)
+ if(pts.size>1){let d=gap();if(dist)zoom(d/dist);dist=d;return}
+ if(Math.hypot(e.x-start.x,e.y-start.y)>5)drag=true
+ if(drag){yaw+=(e.x-a.x)*.009;pitch-=(e.y-a.y)*.009;schedule()}
+}
+canvas.onpointercancel=e=>pts.delete(e.pointerId)
+canvas.onpointerup=e=>{
+ pts.delete(e.pointerId);if(drag||pts.size)return
+ let r=canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,best=null,m=Infinity
+ hit.forEach(n=>{let d=Math.hypot(n.px-x,n.py-y);if(d<m&&d<Math.max(14,n.r+6)){best=n;m=d}})
+ let label=labelHits.find(b=>Math.abs(b.x-x)<b.l&&Math.abs(b.y-y-5)<10)
+ if(label&&m>7)best=label.n
+ if(best)select(all.indexOf(best));else back()
+}
+canvas.onwheel=e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.001))}
+function modal(t,html){$('modal').innerHTML='<div class="row"><b>'+esc(t)+'</b>'+button('关闭','closeModal()','mint')+'</div>'+html;$('modal').hidden=false;$('modal').scrollTop=0}
+function closeModal(){$('modal').hidden=true}
+let candidates=[],matches=[]
+function search(members=false){candidates=members?focus.members:db.nodes;modal('查找知识与出处','<input id="q" placeholder="标题、摘要、出处" oninput="results()"><div id="out"></div>');results();$('q').focus()}
+function results(limit=60){
+ let q=$('q').value.trim().toLowerCase()
+ matches=candidates.filter(n=>!q||[n.title,n.summary,...n.tags,...n.refs.map(r=>r.label+r.locator+r.quote)].join(' ').toLowerCase().includes(q))
+ $('out').innerHTML='<p>匹配 '+matches.length+' 项</p>'+matches.slice(0,limit).map((n,i)=>button(n.title,'jump('+i+')','row')).join('')+(matches.length>limit?button('更多','results('+(limit+60)+')'):'')
+}
+function jump(i){let n=matches[i];closeModal();switchTo(n.kind==='RECORD'?0:1);select(all.indexOf(n))}
+function evidence(){modal('原始证据',focus.refs.map(r=>'<div class="row">'+esc(r.label)+' '+esc(r.date)+'</div><p>'+esc(r.locator)+'<br>'+esc(r.quote)+'</p>').join(''))}
+function help(){
+ modal('离线图谱 · 试用版','<p>本机只读，演示数据独立。导入仅当次有效，支持 UTF-8 JSON。知识点隐藏 RECORD，来源按引用标签聚合。双色代表前两个领域，红点仅标记明确冲突或过期。位置用于分组，不代表关系强度。谱系仅读取明确的父提交和移植记录。</p><pre>'+esc(JSON.stringify({nodes:[{id:'a',title:'图像',domains:['图像','系统'],sources:[{label:'代码',locator:'文件名'}]},{id:'b',title:'记录',kind:'RECORD',status:'过期'}],edges:[['a','b','引用']],commits:[{id:'A',branch:'main',date:'2026-01-01',title:'起点'},{id:'B',branch:'main',date:'2026-01-02',title:'修复',parent:'A',review:true}]},null,2))+'</pre><p>移植记录用 from 指向原提交 ID。review 为待核查标记，不代表已经漏修。</p>')
+}
+function timeline(){
+ let cs=db.commits,branches=uniq(cs.map(c=>c.branch)),pending=cs.filter(c=>c.review)
+ $('card').innerHTML='<b>版本谱系</b><p>'+(cs.length?'时间向下 · 实线为父提交，虚线为移植。待核查 '+pending.length+' 项。':'当前数据没有提交历史，不根据日期猜测分支关系。')+'</p>'+(cs.length?button(expanded?'折叠中间提交':'展开全部提交','expanded=!expanded;timeline()','on'):button('查看演示谱系','use(parse(demo()));switchTo(4)','on'))+pending.map(c=>button(c.id+' · '+c.title,'review('+cs.indexOf(c)+')','row red')).join('')
+ const ids=new Map(cs.map((c,i)=>[c.id,i])),keep=new Set()
+ cs.forEach((c,i)=>{
+  let p=ids.get(c.parent),src=ids.get(c.from)
+  if(expanded||c.review||p===undefined||cs[p].branch!==c.branch||src!==undefined||!cs[i+1]||cs[i+1].parent!==c.id){
+   keep.add(i);if(p!==undefined&&cs[p].branch!==c.branch)keep.add(p);if(src!==undefined)keep.add(src)
+  }
+ })
+ let rows=[],ys=[],skipped=0
+ cs.forEach((c,i)=>{if(!keep.has(i)){if(!skipped)rows.push({count:0});rows[rows.length-1].count++;skipped++;return}
+ skipped=0;ys[i]=rows.length*56+60;rows.push({i})})
+ let x=i=>110+branches.indexOf(cs[i].branch)*140
+ let svg='<svg xmlns="http://www.w3.org/2000/svg" style="min-width:'+Math.max(330,branches.length*140+95)+'px" height="'+(rows.length*56+60)+'">'
+ branches.forEach((b,j)=>svg+='<text x="'+(92+j*140)+'" y="22" fill="'+palette[j%7]+'">'+esc(b.slice(0,15))+'</text>')
+ rows.forEach(({i})=>{
+  if(i===undefined)return
+  for(let key of ['parent','from']){
+   let j=ids.get(cs[i][key]),seen=new Set()
+   while(j!==undefined&&!keep.has(j)&&!seen.has(j)){seen.add(j);j=ids.get(cs[j].parent)}
+   if(j===undefined||!keep.has(j))continue
+   svg+='<path d="M'+x(j)+' '+ys[j]+' L'+x(i)+' '+ys[i]+'" stroke="'+(key==='from'?'#6bddbf':'#5784b7')+'" stroke-width="2" '+(key==='from'?'stroke-dasharray="4 4"':'')+'/>'
+  }
+ })
+ rows.forEach(({i,count},r)=>{
+  let y=60+r*56
+  if(count){svg+='<text x="130" y="'+y+'" fill="#92b6dc" onclick="expanded=true;timeline()">＋ '+count+' 个提交</text>';return}
+  let c=cs[i],col=c.review?'#ffac67':palette[branches.indexOf(c.branch)%7]
+  svg+='<g onclick="review('+i+')"><rect width="100%" height="48" y="'+(y-22)+'" fill="transparent"/><text x="3" y="'+(y+4)+'" fill="#92aac4" font-size="12">'+esc(c.date.slice(0,10))+'</text><circle cx="'+x(i)+'" cy="'+y+'" r="7" fill="'+col+'"/><text x="'+(x(i)+12)+'" y="'+y+'" fill="'+col+'">'+esc(c.id.slice(0,9))+'</text><text x="'+(x(i)+12)+'" y="'+(y+17)+'" font-size="11" fill="#b9cde5">'+esc(c.title.slice(0,9))+'</text></g>'
+ })
+ $('tree').innerHTML=svg+'</svg>'
+}
+function review(i){let c=db.commits[i];modal(c.title,'<p>'+esc([c.branch,c.date,c.id].join(' · '))+'</p><p>父提交　'+esc(c.parent||'未提供')+'<br>移植来源　'+esc(c.from||'未提供')+'</p>'+(c.review?'<p class="red">待核查 · 需确认适用版本及等价修复，尚未进行代码审查。</p>':''))}
+window.addEventListener('resize',resize)
+if(window.ResizeObserver)new ResizeObserver(resize).observe(canvas)
+use(parse({origin:'本机',nodes:[]}))
+</script></html>

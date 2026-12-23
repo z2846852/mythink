@@ -425,6 +425,10 @@ class MainActivity:Activity() {
     @Deprecated("Android activity result API")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==7314){
+            if(resultCode==RESULT_OK)data?.data?.let{atlasViewer?.load(it)}
+            return
+        }
         if(requestCode!=7102||resultCode!=RESULT_OK)return
         val uri=data?.data?:return
         val account=owner
@@ -2414,7 +2418,20 @@ class MainActivity:Activity() {
     private fun openMonthlyReview(){
         MonthlyReviewDialog(this,token,executor){if(!isDestroyed&&screen==3)show(3)}.open()
     }
+    private var atlasViewer:Atlas3D?=null
     private fun brain(){
+        actionCard(body,"3D 知识图谱","全量 · 知识点 · 领域 · 来源 · 版本谱系",colors.green){
+            if(atlasViewer==null){
+                runCatching{
+                    val viewer=Atlas3D(this,executor)
+                    atlasViewer=viewer
+                    viewer.show{if(atlasViewer===viewer)atlasViewer=null}
+                }.onFailure{
+                    atlasViewer=null
+                    android.widget.Toast.makeText(this,"图谱启动失败，请检查系统 WebView",android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         val reviewStore=MonthlyReviewStore(this)
         val pending=runCatching{reviewStore.pending().size}.getOrDefault(0)
         actionCard(body,"月度认知复盘",reviewStore.due().toString()+" · "+if(pending>0)"待完成 "+pending+" 期" else "已完成 · 查看历史",if(pending>0)Color.rgb(215,65,65) else colors.green){openMonthlyReview()}
