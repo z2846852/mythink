@@ -7,10 +7,72 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URL
+import java.time.Instant
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 
 internal fun JSONArray.objects()=(0 until length()).map{getJSONObject(it)}
+
+internal data class AtlasReviewMark(val status:String,val reviewedAt:String)
+internal data class AtlasReviewLedger(val baselineNodeIds:Set<String>,val records:Map<String,AtlasReviewMark>)
+internal data class AtlasReviewSnapshot(val sha:String?,val ledger:AtlasReviewLedger)
+
+internal object AtlasReviewDocument {
+    const val PATH="review.json"
+    private const val MAX_BYTES=8_000_000
+    private const val MAX_IDS=100_000
+    private fun validId(id:String)=id.length in 1..500&&id.none{it.isISOControl()}
+    fun empty(baselineNodeIds:Set<String> = emptySet())=encode(baselineNodeIds,emptyMap())
+    fun parse(raw:String):AtlasReviewLedger{
+        require(raw.toByteArray(Charsets.UTF_8).size<=MAX_BYTES)
+        val doc=JSONObject(raw)
+        require(doc.getInt("schema_version")==1)
+        val baselineRows=doc.getJSONArray("baseline_node_ids")
+        require(baselineRows.length()<=MAX_IDS)
+        val baseline=linkedSetOf<String>()
+        for(i in 0 until baselineRows.length()){
+            val id=baselineRows.getString(i)
+            require(validId(id)&&baseline.add(id))
+        }
+        val rows=doc.getJSONArray("records")
+        require(rows.length()<=MAX_IDS)
+        val result=linkedMapOf<String,AtlasReviewMark>()
+        for(row in rows.objects()){
+            val id=row.getString("node_id")
+            val status=row.getString("status")
+            val reviewedAt=row.getString("reviewed_at")
+            require(validId(id))
+            require(status=="OK"||status=="NO")
+            Instant.parse(reviewedAt)
+            require(result.put(id,AtlasReviewMark(status,reviewedAt))==null)
+        }
+        return AtlasReviewLedger(baseline,result)
+    }
+    fun encode(baselineNodeIds:Set<String>,records:Map<String,AtlasReviewMark>):String{
+        require(baselineNodeIds.size<=MAX_IDS&&records.size<=MAX_IDS)
+        val baseline=JSONArray()
+        baselineNodeIds.sorted().forEach{id->require(validId(id));baseline.put(id)}
+        val rows=JSONArray()
+        records.toSortedMap().forEach{(id,mark)->
+            require(validId(id))
+            require(mark.status=="OK"||mark.status=="NO")
+            Instant.parse(mark.reviewedAt)
+            rows.put(JSONObject().put("node_id",id).put("status",mark.status).put("reviewed_at",mark.reviewedAt))
+        }
+        return JSONObject().put("schema_version",1).put("baseline_node_ids",baseline)
+            .put("records",rows).toString(2)+"\n"
+    }
+    fun decorate(graph:JSONObject,ledger:AtlasReviewLedger):JSONObject{
+        for(node in graph.getJSONArray("nodes").objects()){
+            val id=node.getString("id")
+            node.remove("reviewStatus")
+            node.remove("reviewedAt")
+            if(id !in ledger.baselineNodeIds)node.put("reviewRequired",true)
+            ledger.records[id]?.let{node.put("reviewStatus",it.status).put("reviewedAt",it.reviewedAt)}
+        }
+        return graph
+    }
+}
 
 internal object AtlasRaw {
     fun checked(raw:String,text:String):JSONObject{
@@ -121,7 +183,7 @@ internal class AtlasJournal(context:Context,private val token:String) {
             c.setRequestProperty("Accept",if(raw)"application/vnd.github.raw+json" else "application/json")
             c.setRequestProperty("User-Agent","MyThink-Atlas")
             if(body!=null){
-                require(url==ROOT+PATH+"raw.json")
+                require(url==ROOT+PATH+"raw.json"||url==ROOT+PATH+AtlasReviewDocument.PATH)
                 c.requestMethod="PUT"
                 c.doOutput=true
                 c.setRequestProperty("Content-Type","application/json")
@@ -142,6 +204,45 @@ internal class AtlasJournal(context:Context,private val token:String) {
     }
     fun cached():String?=synchronized(lock){
         try{String(cache.readFully(),Charsets.UTF_8)}catch(_:java.io.IOException){null}
+    }
+    private fun reviewSnapshot():AtlasReviewSnapshot{
+        val path=ROOT+PATH+AtlasReviewDocument.PATH
+        val meta=request(path+"?ref=master",token,missing=true)
+        if(meta.isBlank())return AtlasReviewSnapshot(null,AtlasReviewDocument.parse(AtlasReviewDocument.empty()))
+        val info=JSONObject(meta)
+        require(info.optString("type")=="file")
+        val sha=info.getString("sha")
+        require(sha.matches(Regex("[a-f0-9]{40}")))
+        val raw=request(path+"?ref=master",token,raw=true)
+        return AtlasReviewSnapshot(sha,AtlasReviewDocument.parse(raw))
+    }
+    fun markReviewed(nodeId:String,decision:String):String{
+        require(nodeId.length in 1..500&&nodeId.none{it.isISOControl()})
+        require(decision=="OK"||decision=="NO")
+        verify()
+        val graphRaw=request(ROOT+PATH+"graph.json?ref=master",token,raw=true,missing=true)
+        check(graphRaw.isNotBlank()){"私仓图谱不存在"}
+        val node=JSONObject(graphRaw).getJSONArray("nodes").objects().firstOrNull{it.optString("id")==nodeId}
+        require(node!=null&&node.optString("kind")!="TOPIC"&&node.optString("kind")!="RECORD"){"只能复核 My Diary 中的知识点"}
+        for(attempt in 1..3){
+            verify()
+            val remote=reviewSnapshot()
+            if(remote.ledger.records[nodeId]?.status==decision)return download()?:error("图谱文件不存在")
+            val next=LinkedHashMap(remote.ledger.records)
+            next[nodeId]=AtlasReviewMark(decision,Instant.now().toString())
+            val body=JSONObject().put("message","data: review atlas node").put("branch","master")
+                .put("content",Base64.encodeToString(AtlasReviewDocument.encode(remote.ledger.baselineNodeIds,next).toByteArray(Charsets.UTF_8),Base64.NO_WRAP))
+            remote.sha?.let{body.put("sha",it)}
+            try{request(ROOT+PATH+AtlasReviewDocument.PATH,token,body)}
+            catch(e:IllegalStateException){
+                if(attempt<3&&e.message in listOf("HTTP 409","HTTP 422"))continue
+                throw e
+            }
+            val verified=reviewSnapshot()
+            check(verified.ledger.records[nodeId]?.status==decision){"复核状态回读不一致"}
+            return download()?:error("图谱文件不存在")
+        }
+        error("复核状态冲突，请刷新后重试")
     }
     fun upload(includeLegacy:Boolean){
         verify()
@@ -185,6 +286,7 @@ internal class AtlasJournal(context:Context,private val token:String) {
             val b=pair?.getString(1)?:links.getJSONObject(i).getString("to")
             require(a in ids&&b in ids)
         }
+        AtlasReviewDocument.decorate(obj,reviewSnapshot().ledger)
         val text=obj.put("origin","My Diary").toString()
         synchronized(lock){
             val stream=cache.startWrite()

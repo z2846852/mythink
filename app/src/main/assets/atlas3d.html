@@ -12,7 +12,7 @@ nav{border-bottom:1px solid #203047}nav button{flex:1;padding:10px 0;font-size:1
 b{font-size:17px}small,p{color:#a4b8d1;line-height:1.6;font-size:12px;margin:5px 0;white-space:pre-wrap}
 .row{width:100%;border-bottom:1px solid #293a50;text-align:left;padding:11px 2px;justify-content:space-between}
 #modal,#tree{position:absolute;inset:0;background:#0c1523;overflow:auto;padding:14px;overflow-wrap:anywhere}#modal{z-index:4}input{width:100%;background:#1c2d44;border-radius:9px;margin:8px 0}
-.red{color:#ff8991}.mint{color:#67e3d0}#tree{padding:0 6px}svg{display:block;width:100%}pre{font-size:12px;white-space:pre-wrap}#top button{padding:7px 5px}
+.red{color:#ff8991}.mint{color:#67e3d0}.amber{color:#ffce55}#tree{padding:0 6px}svg{display:block;width:100%}pre{font-size:12px;white-space:pre-wrap}#top button{padding:7px 5px}
 section{max-width:680px;margin:10vh auto}textarea{width:100%;height:40vh;display:block;padding:14px;font:inherit;line-height:1.7;color:inherit;background:#142339;border:1px solid #35516a;border-radius:12px;margin:15px 0}
 @media(min-width:850px){#card{position:absolute;right:16px;top:145px;width:320px;max-height:calc(100vh - 170px);border:1px solid #293a50;border-radius:16px}main{margin-right:345px}#modal{padding:28px max(28px,calc(50vw - 390px))}nav{max-width:840px}}
 </style>
@@ -26,7 +26,7 @@ const palette=['#56acff','#b691ff','#48e1c0','#ffb366','#e887b8','#9edb71','#72c
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
 const button=(s,fn,cl='')=>'<button class="'+cl+'" onclick="'+fn+'">'+esc(s)+'</button>'
 const uniq=a=>Array.from(new Set(a)),tabs=['全量','知识点','领域','来源','谱系']
-let db,original,mode=1,all=[],edges=[],groups=[],visible=[],links=[],focus,filter='',onlyBad=false,historyStack=[]
+let db,original,mode=1,all=[],edges=[],groups=[],visible=[],links=[],focus,filter='',onlyBad=false,reviewFilter='',historyStack=[]
 let yaw=0,pitch=0,k=1,w,h,hit=[],raf=0,expanded=false
 function demo(){
  const areas=['图像','系统','平台','工具开发','测试']
@@ -50,7 +50,7 @@ function parse(data){
   let tags=uniq((n.domains||[n.topic]).filter(x=>typeof x==='string'&&x))
   if(!tags.length)tags=['未分类']
   let refs=(n.sources||[]).map(s=>({label:String(s.label||'未注明'),locator:String(s.locator||''),quote:String(s.quote||''),date:String(s.date||'')}))
-  let a={id:n.id,title:n.title,tags,refs,summary:String(n.summary||''),kind:n.kind,status:n.status,fresh:n.status==='新事实'&&Date.now()>=Date.parse(n.confirmedAt)&&Date.now()-Date.parse(n.confirmedAt)<604800000,bad:['过期','冲突','疑似过期','待核实'].includes(n.status),i}
+  let a={id:n.id,title:n.title,tags,refs,summary:String(n.summary||''),kind:n.kind,status:n.status,reviewStatus:n.reviewStatus,reviewRequired:n.reviewRequired===true,fresh:n.status==='新事实'&&Date.now()>=Date.parse(n.confirmedAt)&&Date.now()-Date.parse(n.confirmedAt)<604800000,bad:['过期','冲突','疑似过期','待核实'].includes(n.status),i}
   ids.set(n.id,a);return a
  })
  let e=(data.edges||[]).map(x=>{let a=ids.get(x.from??x[0]),b=ids.get(x.to??x[1]);if(!a||!b)throw Error();return [a,b,String(x.label??x[2]??'关联')]})
@@ -58,8 +58,23 @@ function parse(data){
  return {nodes,edges:e,origin:data.origin,commits,warnings:(data.warnings||[]).map(String)}
 }
 let queued=new Set(),pendingOnly=false
-const pulse=n=>n.pending||n.status==='冲突'||n.status==='疑似过期'||n.status==='待核实'
-const tint=n=>n.pending?'#aab3c0':n.fresh?'#45e69d':n.bad?(n.status==='疑似过期'||n.status==='待核实'?'#ffce55':'#ff545f'):n.col
+const reviewable=n=>n.kind!=='TOPIC'&&n.kind!=='RECORD'
+const reviewState=n=>{
+ if(n.reviewStatus==='OK'||n.reviewStatus==='NO')return n.reviewStatus
+ return reviewable(n)&&(n.reviewRequired||['新事实','待核实','疑似过期'].includes(n.status))?'PENDING':''
+}
+const reviewStats=nodes=>{
+ const out={PENDING:0,OK:0,NO:0}
+ nodes.forEach(n=>{const state=reviewState(n);if(state)out[state]++})
+ return out
+}
+const pulse=n=>n.pending||reviewState(n)==='PENDING'||n.status==='冲突'||n.status==='疑似过期'||n.status==='待核实'
+const tint=n=>reviewState(n)==='OK'?'#45e69d':reviewState(n)==='NO'?'#ff545f':reviewState(n)==='PENDING'?'#ffce55':n.pending?'#aab3c0':n.fresh?'#45e69d':n.bad?(n.status==='疑似过期'||n.status==='待核实'?'#ffce55':'#ff545f'):n.col
+function markReview(decision){
+ if(!focus||remote||db!==original||db.origin!=='My Diary'||!reviewable(focus))return
+ if(decision!=='OK'&&decision!=='NO')return
+ location.href='atlas-review://node?id='+encodeURIComponent(focus.id)+'&decision='+decision
+}
 function annotate(){if(focus&&db===original&&!remote)location.href='atlas-note://node?id='+encodeURIComponent(focus.id)}
 window.noteIds=ids=>{
  queued=new Set(ids)
@@ -70,7 +85,7 @@ window.noteIds=ids=>{
 window.receiveAtlas=raw=>{try{let d=parse(JSON.parse(raw));original=d;d.nodes.forEach(n=>n.pending=queued.has(n.id));use(d);return true}catch(e){return false}}
 function use(d){db=d;expanded=false;$('modal').hidden=true;switchTo(d.nodes.some(n=>n.kind!=='RECORD')?1:0)}
 function switchTo(i){
- pendingOnly=false;mode=i;filter='';onlyBad=false;historyStack=[]
+ pendingOnly=false;reviewFilter='';mode=i;filter='';onlyBad=false;historyStack=[]
  all=db.nodes;edges=db.edges
  if(i===1){all=all.filter(n=>n.kind!=='RECORD');edges=edges.filter(([a,b])=>a.kind!=='RECORD'&&b.kind!=='RECORD')}
  if(i===2||i===3){
@@ -97,18 +112,26 @@ function switchTo(i){
 function reset(){yaw=pitch=0;k=1;focus=null;historyStack=[];refresh()}
 function refresh(){
  $('nav').innerHTML=tabs.map((s,i)=>button(s,'switchTo('+i+')',i===mode?'on':'')).join('')
- visible=all.filter(n=>(!filter||n.tags.includes(filter))&&(!onlyBad||pulse(n))&&(!pendingOnly||n.pending))
+ const reviewCounts=reviewStats(all)
+ visible=all.filter(n=>(!filter||n.tags.includes(filter))&&(!onlyBad||pulse(n))&&(!pendingOnly||n.pending)&&(!reviewFilter||reviewState(n)===reviewFilter))
  let set=new Set(visible);links=edges.filter(([a,b])=>set.has(a)&&set.has(b))
  let count=mode===4?db.commits.length+' 提交':visible.length+' 点 · '+links.length+' 线'
- $('top').innerHTML='<span id="counter">'+esc(db.origin)+' · '+count+'</span>'+button(db===original||!original?'演示':'返回资料','toggleDemo()','mint')+button('搜索','search()')+button('说明','help()')+(remote?button('写 Raw','compose()','mint')+button('刷新','pull()')+button('断开','lockScreen()'):'')
+ const reviewSummary=mode<2?' · 复核 待确认 '+reviewCounts.PENDING+' / OK '+reviewCounts.OK+' / NO '+reviewCounts.NO:''
+ $('top').innerHTML='<span id="counter">'+esc(db.origin)+' · '+count+esc(reviewSummary)+'</span>'+button(db===original||!original?'演示':'返回资料','toggleDemo()','mint')+button('搜索','search()')+button('说明','help()')+(remote?button('写 Raw','compose()','mint')+button('刷新','pull()')+button('断开','lockScreen()'):'')
  $('filters').style.display=mode===4?'none':'flex'
- $('filters').innerHTML=button('全部','clearFilters()',!filter&&!onlyBad&&!pendingOnly?'on':'')+(all.some(pulse)||onlyBad?button('只看闪烁','pendingOnly=false;onlyBad=!onlyBad;reset()',onlyBad?'on':'red'):'')+(all.some(n=>n.pending)?button('待处理','onlyBad=false;pendingOnly=!pendingOnly;reset()',pendingOnly?'on':''):'')+groups.map((g,i)=>'<button class="'+(filter===g?'on':'')+'" onclick="choose('+i+')"><i style="background:'+palette[i%7]+'"></i>'+esc(g)+'</button>').join('')
+ const reviewControls=mode<2
+  ?(reviewCounts.PENDING?button('待确认 '+reviewCounts.PENDING,'setReviewFilter("PENDING")',reviewFilter==='PENDING'?'on amber':'amber'):'')
+   +(reviewCounts.OK?button('OK '+reviewCounts.OK,'setReviewFilter("OK")',reviewFilter==='OK'?'on mint':'mint'):'')
+   +(reviewCounts.NO?button('NO '+reviewCounts.NO,'setReviewFilter("NO")',reviewFilter==='NO'?'on red':'red'):'')
+  :''
+ $('filters').innerHTML=button('全部','clearFilters()',!filter&&!onlyBad&&!pendingOnly&&!reviewFilter?'on':'')+(all.some(pulse)||onlyBad?button('只看闪烁','pendingOnly=false;onlyBad=!onlyBad;reset()',onlyBad?'on':'red'):'')+(all.some(n=>n.pending)?button('Raw 待处理','onlyBad=false;pendingOnly=!pendingOnly;reset()',pendingOnly?'on':''):'')+reviewControls+groups.map((g,i)=>'<button class="'+(filter===g?'on':'')+'" onclick="choose('+i+')"><i style="background:'+palette[i%7]+'"></i>'+esc(g)+'</button>').join('')
  $('tree').hidden=mode!==4
  if(mode===4){timeline();return}
  card();resize()
 }
 function toggleDemo(){if(db===original||!original)use(parse(demo()));else use(original)}
-function clearFilters(){filter='';onlyBad=pendingOnly=false;reset()}
+function clearFilters(){filter='';onlyBad=pendingOnly=false;reviewFilter='';reset()}
+function setReviewFilter(value){reviewFilter=reviewFilter===value?'':value;reset()}
 function choose(i){filter=filter===groups[i]?'':groups[i];reset()}
 let nearby=new Set(),page=0
 function card(){
@@ -121,7 +144,13 @@ function card(){
  }else{
   let rel=[]
   links.forEach(([a,b,t])=>{if(a===n||b===n){let o=a===n?b:a;nearby.add(o);rel.push([o,(a===n?'→ ':'← ')+t+' · '+o.title])}})
-  html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.pending?'已备注 · 待处理':n.status||'')+'</p>'+(!remote&&db===original&&n.id&&db.origin!=='导入'?button('＋ RAW 备注','annotate()','mint'):'')+'<p>'+esc(n.summary)+'</p>'
+  const state=reviewState(n)
+  const reviewLabel=state==='OK'?'已确认 · OK':state==='NO'?'已过期 · NO':state==='PENDING'?'待确认':'未标记'
+  const canReview=!remote&&db===original&&db.origin==='My Diary'&&reviewable(n)
+  const reviewButtons=canReview
+   ?button('确认 · OK','markReview("OK")',state==='OK'?'on mint':'mint')+button('过期 · NO','markReview("NO")',state==='NO'?'on red':'red')
+   :''
+  html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.pending?'Raw 待处理':n.status||'')+'</p><p>复核 · '+esc(reviewLabel)+'</p>'+reviewButtons+(!remote&&db===original&&n.id&&db.origin!=='导入'?button('＋ RAW 备注','annotate()','mint'):'')+'<p>'+esc(n.summary)+'</p>'
   if(n.members)html+=button('浏览 '+n.members.length+' 个节点','search(true)','on')
   if(n.refs.length)html+=button('证据 '+n.refs.length,'evidence()','on')
   html+=rel.slice(0,page+24).map(([o,t])=>button(t,'select('+all.indexOf(o)+')','row')).join('')
@@ -164,13 +193,13 @@ function draw(){
  hit=[];let labels=[]
  for(let n of visible){
   let x=n.px,y=n.py;if(x<0||x>w||y<0||y>h)continue
-  let on=focus===n,near=nearby.has(n),r=n.f*(on?12:mode>=2?14:n.big?9:n.bad||n.pending||n.fresh?4:dense?1.15:4)
+  let on=focus===n,near=nearby.has(n),r=n.f*(on?12:mode>=2?14:n.big?9:n.bad||n.pending||n.fresh||reviewState(n)==='PENDING'?4:dense?1.15:4)
   n.r=r;hit.push(n);ctx.globalAlpha=focus&&!on&&!near?.17:1
   ctx.fillStyle=tint(n)
   if(r<2&&!on){ctx.fillRect(x-1,y-1,r*1.7,r*1.7);continue}
   if((n.big&&!dense)||on){ctx.shadowColor=n.col;ctx.shadowBlur=11}
   ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();ctx.shadowBlur=0
-  if(n.second&&!n.bad&&!n.pending&&!n.fresh){ctx.fillStyle=n.second;ctx.beginPath();ctx.arc(x,y,r,-Math.PI/2,Math.PI/2);ctx.fill()}
+  if(n.second&&!n.bad&&!n.pending&&!n.fresh&&!reviewState(n)){ctx.fillStyle=n.second;ctx.beginPath();ctx.arc(x,y,r,-Math.PI/2,Math.PI/2);ctx.fill()}
   if(on){ctx.strokeStyle='#ecffff';ctx.beginPath();ctx.arc(x,y,r+5,0,7);ctx.stroke()}
   if(focus?on||near:n.big||!dense||k>3)labels.push(n)
  }
@@ -226,7 +255,7 @@ function results(limit=60){
 function jump(i){let n=matches[i];closeModal();switchTo(n.kind==='RECORD'?0:1);select(all.indexOf(n))}
 function evidence(){modal('原始证据',focus.refs.map(r=>'<div class="row">'+esc(r.label)+' '+esc(r.date)+'</div><p>'+esc(r.locator)+'<br>'+esc(r.quote)+'</p>').join(''))}
 function help(){
- modal('离线图谱 · 试用版','<p>本机只读，演示数据独立。导入仅当次有效，支持 UTF-8 JSON。知识点隐藏 RECORD，来源按引用标签聚合。双色代表前两个领域，红点仅标记明确冲突或过期。位置用于分组，不代表关系强度。谱系仅读取明确的父提交和移植记录。</p><pre>'+esc(JSON.stringify({nodes:[{id:'a',title:'图像',domains:['图像','系统'],sources:[{label:'代码',locator:'文件名'}]},{id:'b',title:'记录',kind:'RECORD',status:'过期'}],edges:[['a','b','引用']],commits:[{id:'A',branch:'main',date:'2026-01-01',title:'起点'},{id:'B',branch:'main',date:'2026-01-02',title:'修复',parent:'A',review:true}]},null,2))+'</pre><p>移植记录用 from 指向原提交 ID。review 为待核查标记，不代表已经漏修。</p>')
+ modal('离线图谱 · 试用版','<p>图谱正文只读；My Diary 节点复核的 OK / NO 状态单独写入私仓 review.json。演示数据独立，导入仅当次有效，支持 UTF-8 JSON。知识点隐藏 RECORD，来源按引用标签聚合。复核状态绿色为 OK、红色为 NO、黄色为待确认。位置用于分组，不代表关系强度。谱系仅读取明确的父提交和移植记录。</p><pre>'+esc(JSON.stringify({nodes:[{id:'a',title:'图像',domains:['图像','系统'],sources:[{label:'代码',locator:'文件名'}]},{id:'b',title:'记录',kind:'RECORD',status:'过期'}],edges:[['a','b','引用']],commits:[{id:'A',branch:'main',date:'2026-01-01',title:'起点'},{id:'B',branch:'main',date:'2026-01-02',title:'修复',parent:'A',review:true}]},null,2))+'</pre><p>移植记录用 from 指向原提交 ID。review 为待核查标记，不代表已经漏修。</p>')
 }
 function timeline(){
  let cs=db.commits,branches=uniq(cs.map(c=>c.branch)),pending=cs.filter(c=>c.review)

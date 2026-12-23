@@ -12,7 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executor
 
-/** WebView receives read-only data. Native controls own imports, sharing and sync. */
+/** WebView renders graph data and requests actions; native controls private-repo reads and writes. */
 internal class Atlas3D(private val host:Activity,private val worker:Executor,token:String) {
     private val journal=AtlasJournal(host.applicationContext,token)
     private var lan:AtlasLan?=null
@@ -21,6 +21,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
     private val syncText=TextView(host)
     private val retry=Button(host)
     private var syncing=false
+    private var reviewing=false
     private var again=false
     private var preferCloud=true
     private var displayed:String?=null
@@ -104,9 +105,16 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         web.webViewClient=object:WebViewClient(){
             override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean{
                 val uri=request.url
-                if(request.isForMainFrame && request.hasGesture() && uri.scheme=="atlas-note" && uri.host=="node"){
-                    val key=uri.getQueryParameter("id").orEmpty()
-                    if(key.length in 1..500 && key.none{it.isISOControl()})input(key)
+                if(request.isForMainFrame&&request.hasGesture()){
+                    if(uri.scheme=="atlas-note"&&uri.host=="node"){
+                        val key=uri.getQueryParameter("id").orEmpty()
+                        if(key.length in 1..500&&key.none{it.isISOControl()})input(key)
+                    }else if(uri.scheme=="atlas-review"&&uri.host=="node"){
+                        val key=uri.getQueryParameter("id").orEmpty()
+                        val decision=uri.getQueryParameter("decision").orEmpty()
+                        if(key.length in 1..500&&key.none{it.isISOControl()}&&decision in setOf("OK","NO"))
+                            reviewNode(key,decision)
+                    }
                 }
                 return true
             }
@@ -327,6 +335,39 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                         d.getButton(-1).isEnabled=true
                         saved.onSuccess{d.dismiss();refreshNotes();sync()}.onFailure{toast("保存失败，原文仍在输入框中")}
                     }
+                }
+            }
+        }
+    }
+    private fun reviewNode(nodeId:String,decision:String){
+        val payload=displayed?:return
+        val graph=runCatching{JSONObject(payload)}.getOrNull()?:return
+        if(graph.optString("origin")!="My Diary"){toast("请在 AI 日记的 My Diary 私仓图谱中复核");return}
+        val nodes=runCatching{graph.getJSONArray("nodes").objects()}.getOrNull().orEmpty()
+        val node=nodes.firstOrNull{it.optString("id")==nodeId}
+        if(node==null||node.optString("kind")=="TOPIC"||node.optString("kind")=="RECORD"){
+            toast("只能复核知识点");return
+        }
+        if(reviewing){toast("复核状态正在保存");return}
+        reviewing=true
+        status.text="正在保存复核状态…"
+        network.execute{
+            val result=runCatching{journal.markReviewed(nodeId,decision)}
+            host.runOnUiThread{
+                reviewing=false
+                if(!dialog.isShowing||host.isDestroyed)return@runOnUiThread
+                status.text="3D 知识图谱"
+                result.onSuccess{cloud->
+                    lan?.graph=cloud
+                    if(preferCloud){
+                        generation++
+                        pending=cloud
+                        flush()
+                    }
+                    toast(if(decision=="OK")"已确认 OK，状态仅写入 My Diary 私仓"
+                        else "已过期 NO，状态仅写入 My Diary 私仓")
+                }.onFailure{error->
+                    toast("复核未写入；原状态保留。"+(error.message?: "请检查连接").take(70))
                 }
             }
         }
