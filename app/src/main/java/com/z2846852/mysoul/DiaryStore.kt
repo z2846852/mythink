@@ -246,6 +246,12 @@ internal class DiaryRemote(context:Context,private val token:String, private val
         val inbox=remoteFile("/contents/"+enc("碎碎念.txt"),head,optional=true)?.text.orEmpty()
         store.acceptRemoteJots(DiaryJotInbox.parse(inbox,jotReceipts(head)))
     }
+    /** AI diary is read-only and never enters the three-book upload queue. */
+    fun pullAiDiary():String? {
+        val branch=checkPrivate()
+        val head=checkedSha(jsonRequest("GET","/git/ref/heads/"+enc(branch)).getJSONObject("object").getString("sha"))
+        return remoteFile("/contents/"+enc("AI日记.txt"),head,optional=true)?.text
+    }
     /** Read historical content at an immutable commit, not the current branch. */
     fun historicalBook(name:String,commit:String):String{
         checkPrivate();require(commit.matches(Regex("[0-9a-f]{40}")))

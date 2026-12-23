@@ -2024,13 +2024,6 @@ class MainActivity:Activity() {
                     isEnabled=!diaryRunning;isClickable=!diaryRunning
                 },LinearLayout.LayoutParams(dp(46),dp(44)))
                 row.addView(diaryTap("搜索","全局搜索",14f){diaryGlobalSearch()},LinearLayout.LayoutParams(dp(46),dp(44)))
-                val jotUnfiled=runCatching{diaryStore.jots().count{!it.filed}}.getOrNull()
-                row.addView(diaryTap("碎碎念"+(jotUnfiled?.takeIf{it>0}?.let{" "+it}?:""),"碎碎念，未分类 "+(jotUnfiled?.toString()?:"未知"),12f,colors.purple){
-                    featureUsage.record(ThinkFeature.JOTS)
-                    val credential=token
-                    val pull:(()->Unit)?=if(credential.isBlank())null else { { DiaryRemote(applicationContext,credential).pullJots(diaryStore) } }
-                    DiaryJotDialog.open(this,diaryStore,diaryExecutor,pull){if(!isDestroyed&&screen==2)show(2)}
-                },LinearLayout.LayoutParams(dp(76),dp(44)))
                 row.addView(diaryTap("⋯","更多日记功能",24f){
                     val actions=mutableListOf<Pair<String,()->Unit>>(
                         "时间轴 / 那年今日" to {diaryTimeline()},
@@ -2048,8 +2041,15 @@ class MainActivity:Activity() {
                 maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(4),0,dp(4))
                 setOnClickListener{diaryDiff("同步详情",statusCaption)};body.addView(this)
             }
-            actionCard(body,"我的餐桌","想试 · 做过 · 口味偏好",colors.purple){
-                MealBoard(this,token,diaryExecutor).open()
+            diaryToolbar(body){row->
+                val jotUnfiled=runCatching{diaryStore.jots().count{!it.filed}}.getOrNull()
+                row.addView(diaryTap("碎碎念"+(jotUnfiled?.takeIf{it>0}?.let{" "+it}?:""),"碎碎念，未分类 "+(jotUnfiled?.toString()?:"未知"),12f,colors.purple){
+                    featureUsage.record(ThinkFeature.JOTS)
+                    val credential=token
+                    val pull:(()->Unit)?=if(credential.isBlank())null else { { DiaryRemote(applicationContext,credential).pullJots(diaryStore) } }
+                    DiaryJotDialog.open(this,diaryStore,diaryExecutor,pull){if(!isDestroyed&&screen==2)show(2)}
+                },LinearLayout.LayoutParams(0,dp(48),1f))
+                row.addView(diaryTap("AI 日记","查看 AI 日记和知识图谱",14f,colors.purple){openAiDiary()},LinearLayout.LayoutParams(0,dp(48),1f))
             }
             if(books.isNotEmpty())diaryHeatmap(body,DiaryIndex.entries(books.associate{it.name to it.draft}))
             for(n in DiaryFormat.books){
@@ -2426,8 +2426,7 @@ class MainActivity:Activity() {
         MonthlyReviewDialog(this,token,executor){if(!isDestroyed&&screen==3)show(3)}.open()
     }
     private var atlasViewer:Atlas3D?=null
-    private fun brain(){
-        actionCard(body,"3D 知识图谱","全量 · 知识点 · 领域 · 来源 · 版本谱系",colors.green){
+    private fun openAtlasViewer(){
             if(atlasViewer==null){
                 runCatching{
                     val viewer=Atlas3D(this,executor,token)
@@ -2438,6 +2437,40 @@ class MainActivity:Activity() {
                     android.widget.Toast.makeText(this,"图谱启动失败，请检查系统 WebView",android.widget.Toast.LENGTH_LONG).show()
                 }
             }
+    }
+    private fun openAiDiary(){
+        diaryPanel("AI 日记"){p,d->
+            button(p,"3D 知识图谱"){d.dismiss();openAtlasViewer()}
+            val status=label(p,"正在从私有日记仓库读取…",14f)
+            val credential=token
+            if(credential.isBlank()){status.text="请先配置日记仓库 PAT";return@diaryPanel}
+            diaryExecutor.execute{
+                val result=runCatching{DiaryRemote(applicationContext,credential).pullAiDiary()}
+                runOnUiThread{
+                    if(isDestroyed||!d.isShowing)return@runOnUiThread
+                    result.onSuccess{raw->
+                        if(raw==null){status.text="暂无 AI 日记。请先通过 AI 聊天整理上传。"}
+                        else {
+                            val entries=DiaryIndex.entries(mapOf("AI日记" to raw)).sortedByDescending{it.section.date}
+                            status.text="私仓 · "+entries.size+" 篇 · 只读"
+                            if(entries.isEmpty())label(p,raw,15f)
+                            else entries.forEach{e->
+                                button(p,e.section.date+" · "+e.title){
+                                    diaryPanel(e.title){content,_->
+                                        label(content,e.section.date,12f)
+                                        label(content,e.body,16f)
+                                    }
+                                }
+                            }
+                        }
+                    }.onFailure{status.text="AI 日记读取失败，请检查网络及私仓权限。"}
+                }
+            }
+        }
+    }
+    private fun brain(){
+        actionCard(body,"3D 知识图谱","全量 · 知识点 · 领域 · 来源 · 版本谱系",colors.green){
+            openAtlasViewer()
         }
         val reviewStore=MonthlyReviewStore(this)
         val pending=runCatching{reviewStore.pending().size}.getOrDefault(0)
