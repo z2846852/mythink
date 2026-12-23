@@ -88,6 +88,7 @@ class MainActivity:Activity() {
         bootApp.phase="恢复后台任务"
         WelfareSyncJobs.restore(this)
         MonthlyReviewReminder.schedule(this)
+        runCatching{DiaryReminder.schedule(this)}
         bootApp.phase="读取本机设置"
         owner=prefs.getString("owner","z2846852")?:"z2846852"
         diaryRepo=prefs.getString("diary_repo","")?:""
@@ -136,6 +137,12 @@ class MainActivity:Activity() {
                     .setNegativeButton("稍后",null).show()
             }
             runCatching{MonthlyReviewReminder.update(this)}
+            if(android.os.Build.VERSION.SDK_INT>=33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                !prefs.getBoolean("diary_notification_requested",false)){
+                prefs.edit().putBoolean("diary_notification_requested",true).apply()
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),9286)
+            }
         }
     }
     override fun onWindowFocusChanged(hasFocus:Boolean){
