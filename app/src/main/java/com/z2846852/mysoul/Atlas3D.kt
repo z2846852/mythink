@@ -131,8 +131,8 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         dialog.window?.setLayout(-1,-1)
         val html=host.assets.open("atlas3d.html").bufferedReader().use{it.readText()}
         web.loadDataWithBaseURL("https://atlas.invalid/",html,"text/html","UTF-8",null)
+        syncText.text="正在读取缓存…"
         loadCache()
-        sync()
     }
     private fun toast(message:String)=Toast.makeText(host,message,Toast.LENGTH_LONG).show()
     private fun flush(){
@@ -147,11 +147,15 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
     private fun loadCache(){
         val id=++generation
         worker.execute{
-            val cached=journal.cached()?:return@execute
+            val cached=runCatching{journal.cached()}.getOrNull()
             host.runOnUiThread{
-                if(id==generation && dialog.isShowing){
-                    pending=cached
-                    flush()
+                if(id==generation && dialog.isShowing && !syncing){
+                    if(cached.isNullOrBlank())sync()
+                    else{
+                        syncText.text="本地图谱缓存"
+                        pending=cached
+                        flush()
+                    }
                 }
             }
         }

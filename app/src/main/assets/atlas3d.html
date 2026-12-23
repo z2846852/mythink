@@ -15,7 +15,8 @@ b{font-size:17px}small,p{color:#a4b8d1;line-height:1.6;font-size:12px;margin:5px
 .red{color:#ff8991}.mint{color:#67e3d0}.amber{color:#ffce55}#tree{padding:0 6px}svg{display:block;width:100%}pre{font-size:12px;white-space:pre-wrap}#top button{padding:7px 5px}
 section{max-width:680px;margin:10vh auto}textarea{width:100%;height:40vh;display:block;padding:14px;font:inherit;line-height:1.7;color:inherit;background:#142339;border:1px solid #35516a;border-radius:12px;margin:15px 0}
 @media(min-width:850px){#card{position:absolute;right:16px;top:145px;width:320px;max-height:calc(100vh - 170px);border:1px solid #293a50;border-radius:16px}main{margin-right:345px}#modal{padding:28px max(28px,calc(50vw - 390px))}nav{max-width:840px}}
-#card.dispute{max-height:62vh}
+@media(max-width:849px){#card{flex:0 0 clamp(140px,26vh,224px);height:clamp(140px,26vh,224px);max-height:none}}
+#card #noteBody{height:5em;margin:6px 0}
 .dispute blockquote{border-left:3px solid #548596;margin:6px 0;padding:6px 9px;background:#182a40;white-space:pre-wrap;font-size:13px}
 #noteBody{width:100%;padding:9px;border-radius:9px;border:1px solid #53877f;background:#091623;color:#fff;font:16px system-ui;resize:vertical}
 </style>
@@ -207,10 +208,11 @@ function card(){
 }
 function select(i){
  if(!all[i])return
- if(focus)historyStack.push([focus,k,yaw,pitch])
- focus=all[i];page=0;k=Math.max(1.14,Math.min(2,k));card();$('card').scrollTop=0;resize()
+ if(focus===all[i]){focus=null;historyStack=[];page=0;card();schedule();return}
+ if(focus)historyStack.push(focus)
+ focus=all[i];page=0;card();$('card').scrollTop=0;schedule()
 }
-function back(){if(!historyStack.length)return reset();[focus,k,yaw,pitch]=historyStack.pop();page=0;card();resize()}
+function back(){focus=historyStack.pop()||null;page=0;card();$('card').scrollTop=0;schedule()}
 function resize(){
  let r=canvas.getBoundingClientRect(),d=Math.min(devicePixelRatio,2)
  w=r.width;h=r.height;canvas.width=w*d;canvas.height=h*d;ctx.setTransform(d,0,0,d,0,0);schedule()
@@ -228,27 +230,25 @@ function draw(){
   n.px=x*u*f;n.py=y*u*f;n.f=f
  }
  visible.forEach(project)
- let ox=w/2-(focus?focus.px:0),oy=h/2-(focus?focus.py:0)
+ let ox=w/2,oy=h/2
  visible.forEach(n=>{n.px+=ox;n.py+=oy})
  const dense=visible.length>1200
  ctx.beginPath()
  for(let [a,b] of links){
-  if(focus&&a!==focus&&b!==focus)continue
   ctx.moveTo(a.px,a.py);ctx.lineTo(b.px,b.py)
  }
- ctx.lineWidth=focus?1.5:.9;ctx.strokeStyle=focus?'#67e5d49a':dense?'#539ad418':'#659dd679';ctx.stroke()
+ ctx.lineWidth=.9;ctx.strokeStyle=dense?'#539ad418':'#659dd679';ctx.stroke()
  hit=[];let labels=[]
  for(let n of visible){
   let x=n.px,y=n.py;if(x<0||x>w||y<0||y>h)continue
-  let on=focus===n,near=nearby.has(n),r=n.f*(on?12:mode>=2?14:n.big?9:n.bad||n.pending||n.fresh||pulse(n)?4:dense?1.15:4)
-  n.r=r;hit.push(n);ctx.globalAlpha=focus&&!on&&!near?.17:1
+  let on=focus===n,r=n.f*(mode>=2?14:n.big?9:n.bad||n.pending||n.fresh||pulse(n)?4:dense?1.15:4)
+  n.r=r;hit.push(n);ctx.globalAlpha=1
   ctx.fillStyle=tint(n)
   if(r<2&&!on){ctx.fillRect(x-1,y-1,r*1.7,r*1.7);continue}
   if((n.big&&!dense)||on){ctx.shadowColor=n.col;ctx.shadowBlur=11}
   ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();ctx.shadowBlur=0
   if(n.second&&!n.bad&&!n.pending&&!n.fresh&&!reviewState(n)){ctx.fillStyle=n.second;ctx.beginPath();ctx.arc(x,y,r,-Math.PI/2,Math.PI/2);ctx.fill()}
-  if(on){ctx.strokeStyle='#ecffff';ctx.beginPath();ctx.arc(x,y,r+5,0,7);ctx.stroke()}
-  if(focus?on||near:n.big||!dense||k>3)labels.push(n)
+  if(n.big||!dense||k>3)labels.push(n)
  }
  const wave=(1+Math.sin(Date.now()/330))/2
  let animate=false
@@ -258,14 +258,20 @@ function draw(){
  }
  if(animate&&!document.hidden&&!pulseTimer)pulseTimer=setTimeout(()=>{pulseTimer=0;schedule()},90)
  ctx.globalAlpha=1;ctx.textAlign='center';let boxes=[]
- labels.sort((a,b)=>(b===focus)-(a===focus)||b.big-a.big||b.f-a.f)
+ labels.sort((a,b)=>b.big-a.big||b.f-a.f)
  for(let n of labels){
   let x=n.px,y=n.py+n.r+16,t=n.title.length>12?n.title.slice(0,11)+'…':n.title
-  ctx.font=n.big||n===focus?'bold 14px sans-serif':'12px sans-serif'
+  ctx.font=n.big?'bold 14px sans-serif':'12px sans-serif'
   let l=ctx.measureText(t).width/2+4;x=Math.max(l,Math.min(w-l,x));y=Math.min(y,h-5)
   if(boxes.some(b=>Math.abs(b.x-x)<b.l+l&&Math.abs(b.y-y)<19))continue
-  boxes.push({x,y,l,n});ctx.lineWidth=4;ctx.strokeStyle='#0a1324';ctx.strokeText(t,x,y);ctx.fillStyle='#e8f3ff';ctx.fillText(t,x,y)
+  boxes.push({x,y,l,n});ctx.lineWidth=4;ctx.strokeStyle='#0a1324';ctx.strokeText(t,x,y);ctx.fillStyle=n===focus?'#7affec':'#e8f3ff';ctx.fillText(t,x,y)
   if(boxes.length>=35)break
+ }
+ if(focus&&hit.includes(focus)){
+  const {px,py,r}=focus
+  ctx.beginPath();ctx.arc(px,py,Math.max(7,r+4),0,Math.PI*2)
+  ctx.lineWidth=4;ctx.strokeStyle='#082033';ctx.stroke()
+  ctx.lineWidth=2;ctx.strokeStyle='#ecffff';ctx.stroke()
  }
  labelHits=boxes
 }
@@ -287,7 +293,7 @@ canvas.onpointerup=e=>{
  hit.forEach(n=>{let d=Math.hypot(n.px-x,n.py-y);if(pulse(n))d*=.65;if(d<m&&d<Math.max(14,n.r+6)){best=n;m=d}})
  let label=labelHits.find(b=>Math.abs(b.x-x)<b.l&&Math.abs(b.y-y-5)<10)
  if(label&&m>7)best=label.n
- if(best)select(all.indexOf(best));else back()
+ if(best)select(all.indexOf(best));else{historyStack=[];back()}
 }
 canvas.onwheel=e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.001))}
 function modal(t,html){$('modal').innerHTML='<div class="row"><b>'+esc(t)+'</b>'+button('关闭','closeModal()','mint')+'</div>'+html;$('modal').hidden=false;$('modal').scrollTop=0}

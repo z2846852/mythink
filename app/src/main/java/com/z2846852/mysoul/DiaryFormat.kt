@@ -5,13 +5,19 @@ import java.time.LocalDate
 /** Ranges refer to the unmodified source, including all whitespace and line endings. */
 internal object DiaryFormat {
     val books=listOf("回忆录","梦","杂记","AI日记")
+    fun canEdit(name:String,text:String)=name!="AI日记"&&isStructured(text)
     data class Section(val title:String,val volume:Int,val start:Int,val end:Int,val chapter:Boolean,
         val date:String="未知",val bodyStart:Int=start,val kind:String=if(chapter)"日记" else "旧")
     data class Volume(val id:Int,val title:String)
     data class Parsed(val volumes:List<Volume>,val sections:List<Section>)
     private val heading=Regex("(?m)^[\\t \\u3000\\uFEFF]*第\\s*(\\d+)\\s*([卷章])[^\\r\\n]*")
     fun parse(text:String):Parsed {
+        // A generated index precedes the first year. Keep all offsets in the original buffer.
         if(isStructured(text))return parseStructured(text)
+        if(text.trimStart{it.isWhitespace()||it=='\uFEFF'}.startsWith("【回填索引")){
+            val first=marker.find(text)
+            if(first!=null&&first.groupValues[1]=="卷")return parseStructured(text,first.range.first)
+        }
         val hits=heading.findAll(text).toList()
         val volumes=mutableListOf(Volume(0,"未分卷 / 卷前内容"))
         val sections=mutableListOf<Section>()
@@ -30,10 +36,11 @@ internal object DiaryFormat {
     private val marker=Regex("(?m)^【(?:(卷|序)｜([^｜\\r\\n]*)|日记｜(无|未知|\\d{8}|\\d{4}-\\d{2}-\\d{2})｜([^｜\\r\\n]*))】(?:\\r?\\n|$)")
     private val literalMarker=Regex("(?m)^([\\\\]*)(【(?:(?:卷|序)｜[^｜\\r\\n]*|日记｜(?:无|未知|\\d{8}|\\d{4}-\\d{2}-\\d{2})｜[^｜\\r\\n]*)】)(?=\\r?$)")
     fun isStructured(text:String)=marker.find(text)?.let{it.range.first==0&&it.groupValues[1]=="卷"}==true
-    private fun parseStructured(text:String):Parsed{
+    private fun parseStructured(text:String,preamble:Int=0):Parsed{
         val hits=marker.findAll(text).toList()
         val volumes=mutableListOf<Volume>()
         val sections=mutableListOf<Section>()
+        if(preamble>0)sections.add(Section("回填索引",0,0,preamble,false,kind="索引"))
         var volume=0
         hits.forEachIndexed{i,h->
             val kind=h.groupValues[1].ifEmpty{"日记"}

@@ -33,7 +33,7 @@ internal object DiaryIndex {
     }
     fun entries(books:Map<String,String>):List<Entry> = books.flatMap{(book,text)->
         val p=DiaryFormat.parse(text)
-        p.sections.filter{it.chapter||DiaryFormat.displayBody(text,it).isNotBlank()}.map{s->
+        p.sections.filter{it.kind!="索引"&&(it.chapter||DiaryFormat.displayBody(text,it).isNotBlank())}.map{s->
             Entry(book,p.volumes.firstOrNull{it.id==s.volume}?.title.orEmpty(),s,DiaryFormat.displayBody(text,s))
         }
     }

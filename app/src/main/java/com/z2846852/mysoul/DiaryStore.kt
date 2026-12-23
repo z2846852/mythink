@@ -99,6 +99,7 @@ internal class DiaryStore(context:Context) {
     }
     @Synchronized fun editTogether(changes:List<Pair<Book,String>>,reason:String,force:Boolean=true):List<Book>{
         val s=load()
+        require(changes.none{it.first.name=="AI日记"}){"AI 日记由私仓维护"}
         require(changes.map{it.first.name}.distinct().size==changes.size)
         check(changes.all{(old,_)->s.books.firstOrNull{it.name==old.name}==old}){"本地日记已变化，请重试"}
         val results=changes.map{(old,next)->if(old.draft!=next){checkpoint(old,reason,force);old.copy(draft=next)}else old}
@@ -106,6 +107,7 @@ internal class DiaryStore(context:Context) {
         return results
     }
     @Synchronized fun deleteToTrash(book:Book,section:DiaryFormat.Section?,volume:Int){
+        require(book.name!="AI日记")
         val s=load();check(s.books.firstOrNull{it.name==book.name}==book){"本地日记已变化"}
         val p=DiaryFormat.parse(book.draft)
         val vol=p.volumes.first{it.id==volume}
@@ -118,6 +120,7 @@ internal class DiaryStore(context:Context) {
         save(s.copy(books=s.books.map{if(it.name==book.name)it.copy(draft=next)else it},trash=s.trash+item))
     }
     @Synchronized fun restoreTrash(item:Trash,target:Book,volume:Int){
+        require(target.name!="AI日记")
         val s=load();check(item in s.trash&&s.books.firstOrNull{it.name==target.name}==target){"回收站或日记已变化"}
         val next=DiaryFormat.restoreBlock(target.draft,volume,item.block,item.wholeVolume)
         checkpoint(target,"恢复回收站前")
@@ -246,12 +249,6 @@ internal class DiaryRemote(context:Context,private val token:String, private val
         val inbox=remoteFile("/contents/"+enc("碎碎念.txt"),head,optional=true)?.text.orEmpty()
         store.acceptRemoteJots(DiaryJotInbox.parse(inbox,jotReceipts(head)))
     }
-    /** AI diary is read-only and never enters the three-book upload queue. */
-    fun pullAiDiary():String? {
-        val branch=checkPrivate()
-        val head=checkedSha(jsonRequest("GET","/git/ref/heads/"+enc(branch)).getJSONObject("object").getString("sha"))
-        return remoteFile("/contents/"+enc("AI日记.txt"),head,optional=true)?.text
-    }
     /** Read historical content at an immutable commit, not the current branch. */
     fun historicalBook(name:String,commit:String):String{
         checkPrivate();require(commit.matches(Regex("[0-9a-f]{40}")))
@@ -275,7 +272,7 @@ internal class DiaryRemote(context:Context,private val token:String, private val
     private fun checkedSha(s:String):String=s.also{check(it.matches(Regex("[0-9a-f]{40}"))){"无效 Git SHA"}}
     private fun validateUpload(book:DiaryStore.Book):ByteArray{
         check(!book.draft.contains(token)&&!Regex("(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})").containsMatchIn(book.draft)){"检测到疑似 GitHub 凭据，已阻止上传"}
-        check(DiaryFormat.isStructured(book.draft)){"旧格式草稿保留；请先解决结构迁移冲突"}
+        check(DiaryFormat.canEdit(book.name,book.draft)){"旧格式草稿保留；请先解决结构迁移冲突"}
         return book.draft.toByteArray(Charsets.UTF_8).also{check(it.size<=MAX_GIT_FILE_BYTES){"超过 GitHub 单文件上限"}}
     }
     data class PullConflict(val expected:DiaryStore.Book,val incoming:RemoteBook,val plan:DiaryPullMerge.Plan)

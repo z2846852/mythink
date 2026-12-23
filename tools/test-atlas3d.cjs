@@ -52,4 +52,24 @@ assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[{id:'c',kind:'CLAIM
 select(0);clickAction('card','确认');assert(location.href.endsWith('decision=OK'))
 clickAction('card','过期');assert(location.href.endsWith('decision=NO'))
 assert(!receiveAtlas('{"nodes":[{}]}'))
+assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
+ {id:'x',title:'Dream',topic:'A',kind:'CLAIM'},
+ {id:'y',title:'Garden',topic:'B',kind:'CLAIM'},
+ {id:'z',title:'Cloud',topic:'C',kind:'CLAIM'}],edges:[['y','z','link']]})))
+for(const view of [0,1,2]){
+ switchTo(view);k=.76;yaw=.27;pitch=-.18;draw()
+ const coords=()=>visible.map(n=>[n.px,n.py,n.r])
+ const before=coords(),labelsBefore=labelHits.map(b=>b.n.title)
+ const alpha=[],lines=[]
+ ctx.lineTo=(x,y)=>lines.push([x,y])
+ ctx.fill=()=>alpha.push(ctx.globalAlpha)
+ select(0);draw()
+ assert.equal(focus,all[0]);assert.deepEqual(coords(),before)
+ assert.equal(lines.length,links.length);assert(alpha.every(v=>v===1))
+ assert.deepEqual(labelHits.map(b=>b.n.title),labelsBefore)
+ select(1);draw();back();draw();assert.equal(focus,all[0])
+ assert.deepEqual(coords(),before)
+ select(0);assert(!focus);back()
+ assert.deepEqual([mode,k,yaw,pitch],[view,.76,.27,-.18])
+}
 `)

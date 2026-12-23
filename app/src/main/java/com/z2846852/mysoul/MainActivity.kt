@@ -1106,7 +1106,7 @@ class MainActivity:Activity() {
         d.show();fill(p,d)
     }
     private fun diaryChooseBook(title:String,exclude:String?=null,action:(DiaryStore.Book)->Unit){
-        val bs=diaryStore.books().filter{it.name!=exclude&&DiaryFormat.isStructured(it.draft)}
+        val bs=diaryStore.books().filter{it.name!=exclude&&DiaryFormat.canEdit(it.name,it.draft)}
         if(bs.isEmpty()){toast("没有可用作品，请先同步");return}
         AlertDialog.Builder(this).setTitle(title).setItems(bs.map{it.name}.toTypedArray()){_,i->action(bs[i])}.show()
     }
@@ -1445,7 +1445,7 @@ class MainActivity:Activity() {
     private fun editDiary(book:DiaryStore.Book,section:DiaryFormat.Section,resumeCursor:Int=-1,resumeScroll:Int=0,startEditing:Boolean=true,returnScreen:Int=2,evidenceAnchor:String?=null){
         if(diaryRunning||diaryFlush!=null)return
         if(diaryStore.read(book.name)!=book||section !in DiaryFormat.parse(book.draft).sections){toast("日记已变化，请重新打开章节");return}
-        val structured=DiaryFormat.isStructured(book.draft)
+        val structured=DiaryFormat.canEdit(book.name,book.draft)
         val original=DiaryFormat.displayBody(book.draft,section)
         val undo=DiaryUndo(original)
         val originalSections=DiaryFormat.parse(book.draft).sections
@@ -1688,6 +1688,7 @@ class MainActivity:Activity() {
             else manager.hideSoftInputFromWindow(input.windowToken,0)
         }
         fun enterEdit(showKeyboard:Boolean=true){
+            if(book.name=="AI日记")return
             if(!structured){toast("旧格式只读，请先同步新版结构");return}
             prefs.edit().putInt(readKey,readerScroll.scrollY).apply()
             editing=true;readerScroll.visibility=View.GONE;editScroll.visibility=View.VISIBLE;edit.text="完成"
@@ -1759,6 +1760,7 @@ class MainActivity:Activity() {
         prevButton.setOnClickListener{adjacent(-1)}
         nextButton.setOnClickListener{adjacent(1)}
         back.setOnClickListener{close()}
+        if(book.name=="AI日记")edit.visibility=View.GONE
         edit.isEnabled=structured;edit.text=if(structured)"编辑" else "只读"
         edit.setOnClickListener{if(editing)enterRead()else enterEdit()}
         more.setOnClickListener{
@@ -1845,7 +1847,7 @@ class MainActivity:Activity() {
     }
     private fun diaryApply(book:DiaryStore.Book,change:(String)->String,after:(DiaryStore.Book)->Unit={show(2)}){
         if(diaryRunning||diaryFlush!=null){toast("正在同步或编辑");return}
-        if(!DiaryFormat.isStructured(book.draft)){toast("旧格式只读，请先同步新版结构");return}
+        if(!DiaryFormat.canEdit(book.name,book.draft)){toast("旧格式只读，请先同步新版结构");return}
         try{val next=diaryStore.edit(book.name,book.draft,change(book.draft),"章节/卷操作",true);after(next)}
         catch(e:Exception){toast(e.message?:"日记修改失败，原文保留")}
     }
@@ -1882,7 +1884,7 @@ class MainActivity:Activity() {
         }
     }
     private fun diaryChapterMenu(book:DiaryStore.Book,p:DiaryFormat.Parsed,s:DiaryFormat.Section){
-        if(!DiaryFormat.isStructured(book.draft)||diaryRunning)return
+        if(!DiaryFormat.canEdit(book.name,book.draft)||diaryRunning)return
         val sections=p.sections.filter{it.volume==s.volume&&it.chapter}
         val index=sections.indexOf(s)
         val actions=mutableListOf<Pair<String,()->Unit>>()
@@ -1925,7 +1927,7 @@ class MainActivity:Activity() {
         AlertDialog.Builder(this).setTitle(s.title.ifBlank{s.date}).setItems(actions.map{it.first}.toTypedArray()){_,i->actions[i].second()}.show()
     }
     private fun diaryVolumeMenu(book:DiaryStore.Book,p:DiaryFormat.Parsed,volume:DiaryFormat.Volume){
-        if(!DiaryFormat.isStructured(book.draft)||diaryRunning)return
+        if(!DiaryFormat.canEdit(book.name,book.draft)||diaryRunning)return
         val index=p.volumes.indexOf(volume)
         val actions=mutableListOf<Pair<String,()->Unit>>()
         actions.add("修改卷名" to {diaryTitleDialog("卷名",volume.title){name->diaryApply(book,{DiaryFormat.renameVolume(it,volume.id,name)})}})
@@ -1940,7 +1942,7 @@ class MainActivity:Activity() {
     }
     private fun diaryFormatBooks(books:List<DiaryStore.Book>){
         if(diaryRunning||diaryFlush!=null){toast("正在同步或编辑");return}
-        if(books.isEmpty()||books.any{!DiaryFormat.isStructured(it.draft)}){toast("请先同步新格式日记");return}
+        if(books.isEmpty()||books.any{!DiaryFormat.canEdit(it.name,it.draft)}){toast("请先同步新格式日记");return}
         val changes=try{books.map{it to DiaryFormat.formatBook(it.draft)}}catch(e:Exception){toast("格式化校验失败，原文保留");return}
         val modified=changes.filter{it.first.draft!=it.second}
         if(modified.isEmpty()){toast("排版已经统一");return}
@@ -2025,7 +2027,8 @@ class MainActivity:Activity() {
                         "Git 历史" to {diaryHistory()},
                         "回收站" to {diaryTrash()},
                         "字数 / 热力图" to {diaryStats()})
-                    if(books.size==DiaryFormat.books.size)actions.add("四本书统一排版" to {diaryFormatBooks(books)})
+                    val editable=books.filter{it.name!="AI日记"}
+                    if(editable.size==3)actions.add("三本书统一排版" to {diaryFormatBooks(editable)})
                     diaryMenu("日记工具",actions)
                 },LinearLayout.LayoutParams(dp(44),dp(44)))
             }
@@ -2044,7 +2047,7 @@ class MainActivity:Activity() {
                     val pull:(()->Unit)?=if(credential.isBlank())null else { { DiaryRemote(applicationContext,credential).pullJots(diaryStore) } }
                     DiaryJotDialog.open(this,diaryStore,diaryExecutor,pull){if(!isDestroyed&&screen==2)show(2)}
                 },LinearLayout.LayoutParams(0,dp(48),1f))
-                row.addView(diaryTap("AI 日记","查看 AI 日记和知识图谱",14f,colors.purple){openAiDiary()},LinearLayout.LayoutParams(0,dp(48),1f))
+                row.addView(diaryTap("知识图谱","直接打开生活知识图谱",14f,colors.purple){openAtlasViewer()},LinearLayout.LayoutParams(0,dp(48),1f))
             }
             if(books.isNotEmpty())diaryHeatmap(body,DiaryIndex.entries(books.associate{it.name to it.draft}))
             for(n in DiaryFormat.books){
@@ -2059,6 +2062,11 @@ class MainActivity:Activity() {
                 row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
                 info.isClickable=true;info.isFocusable=true;info.contentDescription=n+" 作品管理"
                 info.setOnClickListener{if(b!=null){diaryBook=n;diaryVolume=null;diaryQuery="";show(2)}else toast("请先同步")}
+                if(n=="AI日记"){
+                    row.addView(diaryTap("阅读 ›","阅读 AI 日记",14f){info.performClick()},LinearLayout.LayoutParams(dp(80),dp(48)))
+                    body.addView(row);diaryLine(body)
+                    continue
+                }
                 val canWrite=b!=null&&!diaryRunning
                 val latestVolume=p?.volumes?.lastOrNull()
                 row.addView(diaryTap("续写","继续编辑 "+n,14f,if(canWrite)colors.blue else colors.muted){if(b!=null)diaryContinue(b)}.apply{
@@ -2073,16 +2081,16 @@ class MainActivity:Activity() {
             }
             return
         }
-        val structured=DiaryFormat.isStructured(book.draft)
+        val structured=DiaryFormat.canEdit(book.name,book.draft)
         val p=DiaryFormat.parse(book.draft)
         var volume=p.volumes.firstOrNull{it.id==diaryVolume}?:p.volumes.lastOrNull()?:return
         diaryVolume=volume.id
         val newestFirst=prefs.getBoolean("diary_directory_reverse",true)
-        val expansionKey="diary/expanded/"+book.name
+        val expansionKey="diary/expanded/"+book.name+if(book.name=="AI日记")"/years" else ""
         fun groupKey(v:DiaryFormat.Volume)=v.id.toString()+":"+v.title
         val expanded=prefs.getStringSet(expansionKey,null)?.toMutableSet()?:mutableSetOf(groupKey(volume))
         val searching=diaryQuery.isNotBlank()
-        val title=diaryText("目录",17f,colors.text,true).apply{gravity=Gravity.CENTER_VERTICAL}
+        val title=diaryText(if(book.name=="AI日记")"AI 日记" else "目录",17f,colors.text,true).apply{gravity=Gravity.CENTER_VERTICAL}
         diaryToolbar(chrome){row->
             row.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
             if(structured)row.addView(diaryTap("新增一章","新建章节（当前分卷）",14f,if(diaryRunning)colors.muted else colors.blue){
@@ -2091,7 +2099,6 @@ class MainActivity:Activity() {
             row.addView(diaryTap("⌕","搜索本书",25f){diarySearchBook()},LinearLayout.LayoutParams(dp(48),dp(48)))
             row.addView(diaryTap("⋯","作品更多操作",24f){
                 val actions=mutableListOf<Pair<String,()->Unit>>(
-                    "继续编辑" to {diaryContinue(book)},
                     (if(newestFirst)"目录改为正序" else "目录改为倒序") to {
                         prefs.edit().putBoolean("diary_directory_reverse",!newestFirst).apply();show(2)
                     },
@@ -2099,6 +2106,12 @@ class MainActivity:Activity() {
                     "本地 Diff" to {diaryDiff(book.name+" · 未上传差异",DiaryFormat.diff(book.baseline,book.draft))},
                     "Git 历史" to {diaryHistory()},
                     "回收站" to {diaryTrash()})
+                if(book.name=="AI日记"){
+                    actions.removeAll{it.first in setOf("本地历史","本地 Diff","回收站")}
+                    p.sections.firstOrNull{it.kind=="索引"}?.let{index->
+                        actions.add(0,"回填索引" to {editDiary(book,index,startEditing=false)})
+                    }
+                }else actions.add(0,"继续编辑" to {diaryContinue(book)})
                 if(structured){
                     actions.add("全本排版" to {diaryFormatBooks(listOf(book))})
                     actions.add("卷管理 · "+volume.title to {diaryVolumeMenu(book,p,volume)})
@@ -2128,7 +2141,7 @@ class MainActivity:Activity() {
         diaryToolbar(chrome){row->
             val summary=if(searching)"搜索："+diaryQuery else p.volumes.size.toString()+" 卷 · "+p.sections.count{it.chapter}+" 章"+(if(book.pending)" · 待上传" else "")
             row.addView(diaryText(summary,12f,colors.muted).apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
-            row.addView(diaryTap(if(searching)"清除" else "续写","继续编辑或清除搜索",13f){
+            if(searching||book.name!="AI日记")row.addView(diaryTap(if(searching)"清除" else "续写","继续编辑或清除搜索",13f){
                 if(searching){diaryQuery="";show(2)}else diaryContinue(book)
             },LinearLayout.LayoutParams(dp(48),dp(40)))
             if(!searching)row.addView(diaryTap("折叠","折叠所有分卷",12f){
@@ -2137,9 +2150,9 @@ class MainActivity:Activity() {
             },LinearLayout.LayoutParams(dp(48),dp(40)))
         }
         diaryLine(chrome)
-        if(!structured)diaryText("旧格式只读，请先同步新版结构。",13f,colors.amber).apply{setPadding(0,dp(8),0,dp(8));body.addView(this)}
+        if(!structured&&book.name!="AI日记")diaryText("旧格式只读，请先同步新版结构。",13f,colors.amber).apply{setPadding(0,dp(8),0,dp(8));body.addView(this)}
         if(groups.isEmpty())label(body,"暂无内容")
-        val scrollKey="diary/directory-scroll/"+book.name
+        val scrollKey="diary/directory-scroll/"+book.name+if(book.name=="AI日记")"/years" else ""
         val directoryScroll=body.parent as? ScrollView
         for(v in groups){
             val contents=DiaryDirectory.order(sections.filter{it.volume==v.id},newestFirst)
@@ -2435,36 +2448,6 @@ class MainActivity:Activity() {
                     android.widget.Toast.makeText(this,"图谱启动失败，请检查系统 WebView",android.widget.Toast.LENGTH_LONG).show()
                 }
             }
-    }
-    private fun openAiDiary(){
-        diaryPanel("AI 日记"){p,d->
-            button(p,"3D 知识图谱"){d.dismiss();openAtlasViewer()}
-            val status=label(p,"正在从私有日记仓库读取…",14f)
-            val credential=token
-            if(credential.isBlank()){status.text="请先配置日记仓库 PAT";return@diaryPanel}
-            diaryExecutor.execute{
-                val result=runCatching{DiaryRemote(applicationContext,credential).pullAiDiary()}
-                runOnUiThread{
-                    if(isDestroyed||!d.isShowing)return@runOnUiThread
-                    result.onSuccess{raw->
-                        if(raw==null){status.text="暂无 AI 日记。请先通过 AI 聊天整理上传。"}
-                        else {
-                            val entries=DiaryIndex.entries(mapOf("AI日记" to raw)).sortedByDescending{it.section.date}
-                            status.text="私仓 · "+entries.size+" 篇 · 只读"
-                            if(entries.isEmpty())label(p,raw,15f)
-                            else entries.forEach{e->
-                                button(p,e.section.date+" · "+e.title){
-                                    diaryPanel(e.title){content,_->
-                                        label(content,e.section.date,12f)
-                                        label(content,e.body,16f)
-                                    }
-                                }
-                            }
-                        }
-                    }.onFailure{status.text="AI 日记读取失败，请检查网络及私仓权限。"}
-                }
-            }
-        }
     }
     private fun brain(){
         actionCard(body,"3D 知识图谱","生活知识库 · 证据 · 演化 · 复核",colors.green){
