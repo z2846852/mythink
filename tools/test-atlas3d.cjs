@@ -17,6 +17,18 @@ toggleDemo();assert(db===original);select(0);draw();assert(!$('card').innerHTML.
 assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
  {id:'a',kind:'CLAIM',title:'one',reviewRequired:true,status:'冲突',sources:[{date:'2025-04-12'}]},
  {id:'b',kind:'RECORD',title:'two',sources:[{date:'2024-02-02'}]}],edges:[['a','b','source']]})))
+select(0)
+assert($('card').innerHTML.includes('markReview(&#34;OK&#34;)'))
+const clickAction=(id,label)=>{
+ const markup=$(id).innerHTML.split('</button>').find(s=>s.endsWith('>'+label))
+ const action=markup.split('onclick="')[1].split('"')[0].replaceAll('&#34;','"')
+ eval(action)
+}
+global.location={href:''}
+clickAction('card','确认 · OK');assert(location.href.endsWith('decision=OK'))
+clickAction('card','过期 · NO');assert(location.href.endsWith('decision=NO'))
+clickAction('filters','待确认 1');assert.equal(reviewFilter,'PENDING')
+queueList();assert($('modal').innerHTML.includes('冲突 · one'))
 assert.equal(tint(db.nodes[0]),'#ff545f')
 assert.equal(chronology(db.nodes[0]).length,2)
 switchTo(4);assert($('tree').innerHTML.includes('2025-04-12'))

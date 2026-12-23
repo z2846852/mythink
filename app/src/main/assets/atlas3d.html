@@ -24,7 +24,7 @@ section{max-width:680px;margin:10vh auto}textarea{width:100%;height:40vh;display
 const $=id=>document.getElementById(id),canvas=$('map'),ctx=canvas.getContext('2d')
 const palette=['#56acff','#b691ff','#48e1c0','#ffb366','#e887b8','#9edb71','#72cbe3']
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
-const button=(s,fn,cl='')=>'<button class="'+cl+'" onclick="'+fn+'">'+esc(s)+'</button>'
+const button=(s,fn,cl='')=>'<button class="'+cl+'" onclick="'+esc(fn)+'">'+esc(s)+'</button>'
 const uniq=a=>Array.from(new Set(a)),tabs=['全量','知识点','领域','来源','谱系']
 let db,original,mode=1,all=[],edges=[],groups=[],visible=[],links=[],focus,filter='',onlyBad=false,reviewFilter='',historyStack=[]
 let yaw=0,pitch=0,k=1,w,h,hit=[],raf=0,expanded=false
@@ -68,8 +68,8 @@ const reviewStats=nodes=>{
  nodes.forEach(n=>{const state=reviewState(n);if(state)out[state]++})
  return out
 }
-const pulse=n=>n.pending||n.status==='冲突'||reviewState(n)==='PENDING'||(!reviewState(n)&&['疑似过期','待核实'].includes(n.status))
-const tint=n=>n.pending?'#aab3c0':n.status==='冲突'?'#ff545f':reviewState(n)==='OK'?'#45e69d':reviewState(n)==='NO'?'#ff545f':reviewState(n)==='PENDING'?'#ffce55':n.pending?'#aab3c0':n.fresh?'#45e69d':n.bad?(n.status==='疑似过期'||n.status==='待核实'?'#ffce55':'#ff545f'):n.col
+const pulse=n=>n.pending||n.status!=='过期'&&(n.status==='冲突'||reviewState(n)==='PENDING'||(!reviewState(n)&&['疑似过期','待核实'].includes(n.status)))
+const tint=n=>n.pending?'#aab3c0':['冲突','过期'].includes(n.status)?'#ff545f':reviewState(n)==='OK'?'#45e69d':reviewState(n)==='NO'?'#ff545f':reviewState(n)==='PENDING'?'#ffce55':n.pending?'#aab3c0':n.fresh?'#45e69d':n.bad?(n.status==='疑似过期'||n.status==='待核实'?'#ffce55':'#ff545f'):n.col
 function markReview(decision){
  if(!focus||remote||db!==original||db.origin!=='My Diary'||!reviewable(focus))return
  if(decision!=='OK'&&decision!=='NO')return
@@ -124,12 +124,17 @@ function refresh(){
    +(reviewCounts.OK?button('OK '+reviewCounts.OK,'setReviewFilter("OK")',reviewFilter==='OK'?'on mint':'mint'):'')
    +(reviewCounts.NO?button('NO '+reviewCounts.NO,'setReviewFilter("NO")',reviewFilter==='NO'?'on red':'red'):'')
   :''
- $('filters').innerHTML=button('全部','clearFilters()',!filter&&!onlyBad&&!pendingOnly&&!reviewFilter?'on':'')+(all.some(pulse)||onlyBad?button('只看闪烁','pendingOnly=false;onlyBad=!onlyBad;reset()',onlyBad?'on':'red'):'')+(all.some(n=>n.pending)?button('备注待处理','onlyBad=false;pendingOnly=!pendingOnly;reset()',pendingOnly?'on':''):'')+reviewControls+groups.map((g,i)=>'<button class="'+(filter===g?'on':'')+'" onclick="choose('+i+')"><i style="background:'+palette[i%7]+'"></i>'+esc(g)+'</button>').join('')
+ $('filters').innerHTML=(mode<2?button('复核清单','queueList()','mint'):'')+button('全部','clearFilters()',!filter&&!onlyBad&&!pendingOnly&&!reviewFilter?'on':'')+(all.some(pulse)||onlyBad?button('只看闪烁','pendingOnly=false;onlyBad=!onlyBad;reset()',onlyBad?'on':'red'):'')+(all.some(n=>n.pending)?button('备注待处理','onlyBad=false;pendingOnly=!pendingOnly;reset()',pendingOnly?'on':''):'')+reviewControls+groups.map((g,i)=>'<button class="'+(filter===g?'on':'')+'" onclick="choose('+i+')"><i style="background:'+palette[i%7]+'"></i>'+esc(g)+'</button>').join('')
  $('tree').hidden=mode!==4
  if(mode===4){timeline();return}
  card();resize()
 }
 function toggleDemo(){if(db===original||!original)use(parse(demo()));else use(original)}
+function queueList(){
+ const rank=n=>n.pending?0:n.status==='冲突'?1:n.status==='待核实'?2:n.status==='疑似过期'?3:4
+ const rows=db.nodes.filter(n=>pulse(n)||reviewState(n)==='PENDING').sort((a,b)=>rank(a)-rank(b))
+ modal('复核清单 · '+rows.length,rows.map(n=>button((n.pending?'已备注':n.status||'待确认')+' · '+n.title,'openRecord('+n.i+')','row '+(n.pending?'':n.status==='冲突'||n.status==='过期'?'red':'amber'))).join('')||'<p>暂无待核对的记录</p>')
+}
 function clearFilters(){filter='';onlyBad=pendingOnly=false;reviewFilter='';reset()}
 function setReviewFilter(value){reviewFilter=reviewFilter===value?'':value;reset()}
 function choose(i){filter=filter===groups[i]?'':groups[i];reset()}
@@ -151,10 +156,15 @@ function card(){
    ?button('确认 · OK','markReview("OK")',state==='OK'?'on mint':'mint')+button('过期 · NO','markReview("NO")',state==='NO'?'on red':'red')
    :''
   html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.pending?'备注待处理':n.status||'')+'</p><p>复核 · '+esc(reviewLabel)+'</p>'+reviewButtons+(!remote&&db===original&&n.id&&db.origin!=='导入'?button('＋ 备注','annotate()','mint'):'')+'<p>'+esc(n.summary)+'</p>'
+  if(canReview)html+=button('复核清单','queueList()','mint')
   if(n.basis)html+='<p class="mint">'+esc(n.basis)+'</p>'
   if(n.id&&mode<2){
    const history=chronology(n)
    if(history.length)html+=button('时间与依据 '+history.length,'historyForFocus()','mint')
+  }
+  if(n.kind==='TOPIC'&&n.id&&mode===1){
+   const sourceIds=db.edges.filter(([a,b])=>b===n&&a.kind==='RECORD').map(([a])=>a)
+   if(sourceIds.length)html+=button('查看记录 '+sourceIds.length,'topicRecords('+n.i+')','on')
   }
   if(n.members)html+=button('浏览 '+n.members.length+' 个节点','search(true)','on')
   if(n.refs.length)html+=button('证据 '+n.refs.length,'evidence()','on')
@@ -273,6 +283,10 @@ function chronology(n){
   for(const date of dates)rows.push({date,x})
  }
  return rows.sort((a,b)=>b.date.localeCompare(a.date))
+}
+function topicRecords(i){
+ const rows=db.edges.filter(([a,b])=>b===db.nodes[i]&&a.kind==='RECORD').map(([a])=>({date:a.refs[0]?.date||'未注明日期',x:a}))
+ modal(db.nodes[i].title,datedButtons(rows.sort((a,b)=>b.date.localeCompare(a.date))))
 }
 function openRecord(i){
  const n=db.nodes[i];closeModal();switchTo(n.kind==='RECORD'?0:1);select(all.indexOf(n))
