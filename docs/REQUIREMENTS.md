@@ -7,3 +7,4 @@
 | THINK-ATLAS-01 | 两个入口使用同一份私仓图谱 | 断网只展示缓存，无缓存不生成数据。旧模型可查，演化页能回到原证据 | [演化与证据](../tools/test-atlas3d.cjs)、真机 |
 | THINK-ATLAS-02 | 浏览器只读，手机保留节点反馈 | 共享无投稿接口，旧独立文本不自动发出 | [共享](../tools/test-atlas-lan.cjs)、真机 |
 | THINK-ATLAS-03 | 未操作的记录按原意默认采信 | 不产生待确认队列，只有未解决冲突闪烁。确认、过期可选，备注收在证据中 | [冲突和操作](../tools/test-atlas3d.cjs)、真机 |
+| THINK-ATLAS-04 | 冲突详情中直接补充说明 | 展示来源与备注框，不用确认或过期代替说明。备注保留原记录并可重试，浏览器只读 | [节点备注](../tools/test-atlas3d.cjs)、[共享](../tools/test-atlas-lan.cjs)、真机 |

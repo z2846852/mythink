@@ -11,11 +11,11 @@ session='SYNTHETIC'
 global.fetch=async(path,args)=>{
  assert.equal(args.headers['X-Atlas'],session)
  assert.equal(args.cache,'no-store')
- if(path==='/graph')return {ok:true,text:async()=>JSON.stringify({nodes:[{id:'d',title:'Demo'}]})}
+ if(path==='/graph')return {ok:true,text:async()=>JSON.stringify({nodes:[{id:'d',title:'Demo',kind:'CLAIM',status:'冲突'}]})}
  throw Error('Unexpected write')
 }
 await pull()
-assert.equal(db.nodes.length,1)
+assert.equal(db.nodes.length,1);select(0);assert(!$('card').innerHTML.includes('noteBody'))
 assert.equal(typeof compose,'undefined')
 assert(!$('top').innerHTML.includes('写 Raw'))
 lockScreen()

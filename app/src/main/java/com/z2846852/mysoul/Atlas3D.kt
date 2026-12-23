@@ -95,7 +95,9 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                 if(request.isForMainFrame&&request.hasGesture()){
                     if(uri.scheme=="atlas-note"&&uri.host=="node"){
                         val key=uri.getQueryParameter("id").orEmpty()
-                        if(key.length in 1..500&&key.none{it.isISOControl()})input(key)
+                        if(key.length in 1..500&&key.none{it.isISOControl()}){
+                            if(uri.getQueryParameter("inline")=="1")saveInline(key) else input(key)
+                        }
                     }else if(uri.scheme=="atlas-review"&&uri.host=="node"){
                         val key=uri.getQueryParameter("id").orEmpty()
                         val decision=uri.getQueryParameter("decision").orEmpty()
@@ -220,15 +222,40 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
             val ids=runCatching{
                 val result=JSONArray()
                 for(b in journal.read().objects()){
-                    if(b.has("result") || b.optString("status") in listOf("processed","feedback"))continue
-                    val header=b.optString("raw").substringBefore('\n')
-                    if(header.startsWith("@atlas:"))result.put(header.removePrefix("@atlas:"))
+                    if(!AtlasQueue.isNote(b))continue
+                    val raw=b.getString("raw")
+                    val done=b.has("result")||b.optString("status") in listOf("processed","feedback")
+                    result.put(JSONObject().put("id",raw.substringBefore('\n').removePrefix("@atlas:"))
+                        .put("text",raw.substringAfter('\n')).put("state",state(b)).put("pending",!done))
                 }
                 result.toString()
             }.getOrNull()
             host.runOnUiThread{
                 if(ids!=null && ticket==revision && dialog.isShowing)
-                    web.evaluateJavascript("window.noteIds("+ids+")",null)
+                    web.evaluateJavascript("window.noteRows(JSON.parse("+JSONObject.quote(ids)+"))",null)
+            }
+        }
+    }
+    private fun saveInline(node:String){
+        val key=JSONObject.quote(node)
+        fun finish(ok:Boolean){
+            if(!dialog.isShowing)return
+            web.evaluateJavascript("window.finishNote("+key+","+ok+")",null)
+            if(!ok)toast("备注未保存，已保留输入，请重试")
+            else{toast("已保存备注，原记录保留");refreshNotes();sync()}
+        }
+        val payload=displayed
+        if(payload==null){finish(false);return}
+        web.evaluateJavascript("window.getNote("+key+")"){encoded->
+            val body=runCatching{JSONArray("["+encoded+"]").getString(0).trim()}.getOrNull()
+            if(body.isNullOrBlank()||encoded=="null"){finish(false);return@evaluateJavascript}
+            worker.execute{
+                val saved=runCatching{
+                    val target=JSONObject(payload).getJSONArray("nodes").objects().first{it.getString("id")==node}
+                    require(target.optString("status") in setOf("冲突","已说明"))
+                    journal.add("@atlas:"+node+"\n"+body)
+                }
+                host.runOnUiThread{finish(saved.isSuccess)}
             }
         }
     }
@@ -260,7 +287,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         if(graph.optString("origin")!="My Diary"){toast("请在 AI 日记的 My Diary 私仓图谱中复核");return}
         val nodes=runCatching{graph.getJSONArray("nodes").objects()}.getOrNull().orEmpty()
         val node=nodes.firstOrNull{it.optString("id")==nodeId}
-        if(node==null||node.optString("kind")=="TOPIC"||node.optString("kind")=="RECORD"){
+        if(node==null||node.optString("status") in setOf("冲突","已说明")||node.optString("kind")=="TOPIC"||node.optString("kind")=="RECORD"){
             toast("只能复核知识点");return
         }
         if(reviewing){toast("复核状态正在保存");return}

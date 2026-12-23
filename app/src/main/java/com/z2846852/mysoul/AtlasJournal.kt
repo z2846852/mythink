@@ -248,7 +248,6 @@ internal class AtlasJournal(context:Context,private val token:String) {
         verify()
         val snapshot=JSONArray()
         for(row in read().objects())if(AtlasQueue.isNote(row))snapshot.put(row)
-        if(snapshot.length()==0)return
         val path=ROOT+PATH+"raw.json"
         for(attempt in 1..3){
             val meta=request(path+"?ref=master",token,missing=true)

@@ -15,6 +15,9 @@ b{font-size:17px}small,p{color:#a4b8d1;line-height:1.6;font-size:12px;margin:5px
 .red{color:#ff8991}.mint{color:#67e3d0}.amber{color:#ffce55}#tree{padding:0 6px}svg{display:block;width:100%}pre{font-size:12px;white-space:pre-wrap}#top button{padding:7px 5px}
 section{max-width:680px;margin:10vh auto}textarea{width:100%;height:40vh;display:block;padding:14px;font:inherit;line-height:1.7;color:inherit;background:#142339;border:1px solid #35516a;border-radius:12px;margin:15px 0}
 @media(min-width:850px){#card{position:absolute;right:16px;top:145px;width:320px;max-height:calc(100vh - 170px);border:1px solid #293a50;border-radius:16px}main{margin-right:345px}#modal{padding:28px max(28px,calc(50vw - 390px))}nav{max-width:840px}}
+#card.dispute{max-height:62vh}
+.dispute blockquote{border-left:3px solid #548596;margin:6px 0;padding:6px 9px;background:#182a40;white-space:pre-wrap;font-size:13px}
+#noteBody{width:100%;padding:9px;border-radius:9px;border:1px solid #53877f;background:#091623;color:#fff;font:16px system-ui;resize:vertical}
 </style>
 <nav id="nav"></nav><div id="top"></div><div id="filters"></div>
 <main><canvas id="map"></canvas><div id="tools"><button onclick="zoom(1.35)">＋</button><button onclick="zoom(.74)">−</button><button onclick="reset()">◎</button></div><div id="tree" hidden></div></main>
@@ -59,9 +62,11 @@ function parse(data){
 }
 let queued=new Set(),pendingOnly=false
 const reviewable=n=>n.kind!=='TOPIC'&&n.kind!=='RECORD'
+const disputed=n=>n.status==='冲突'||n.status==='已说明'
 const reviewState=n=>{
+ if(disputed(n))return n.status==='冲突'?'CONFLICT':''
  if(n.reviewStatus==='NO')return 'NO'
- if(n.reviewStatus==='OK'&&!(n.status==='冲突'&&Date.parse(n.conflictAt)>Date.parse(n.reviewedAt)))return 'OK'
+ if(n.reviewStatus==='OK')return 'OK'
  return n.status==='冲突'?'CONFLICT':n.status==='过期'?'EXPIRED':''
 }
 const reviewStats=nodes=>{
@@ -69,21 +74,50 @@ const reviewStats=nodes=>{
  for(const n of nodes){const state=reviewState(n);if(state)out[state]++}
  return out
 }
-const pulse=n=>reviewState(n)==='CONFLICT'
+const pulse=n=>reviewState(n)==='CONFLICT'&&!n.pending
 const tint=n=>pulse(n)?'#ff545f':reviewState(n)==='OK'?'#45e69d':['NO','EXPIRED'].includes(reviewState(n))?'#ff545f':n.pending?'#aab3c0':n.fresh?'#45e69d':n.col
 function markReview(decision){
- if(!focus||remote||db!==original||db.origin!=='My Diary'||!reviewable(focus))return
+ if(!focus||remote||db!==original||db.origin!=='My Diary'||!reviewable(focus)||disputed(focus))return
  if(decision!=='OK'&&decision!=='NO')return
  location.href='atlas-review://node?id='+encodeURIComponent(focus.id)+'&decision='+decision
 }
 function annotate(){if(focus&&db===original&&!remote)location.href='atlas-note://node?id='+encodeURIComponent(focus.id)}
+const drafts=new Map(),saving=new Map()
+let myNotes=[]
+function rememberNote(value){if(focus)drafts.set(focus.id,value)}
+function submitNote(){
+ if(remote||!focus||db!==original||db.origin!=='My Diary'||!disputed(focus)||saving.has(focus.id))return
+ const v=$('noteBody').value.trim()
+ if(!v){$('noteBody').focus();return}
+ drafts.set(focus.id,v);saving.set(focus.id,v)
+ location.href='atlas-note://node?id='+encodeURIComponent(focus.id)+'&inline=1'
+}
+window.finishNote=(id,ok)=>{
+ if(ok&&drafts.get(id)===saving.get(id))drafts.delete(id)
+ saving.delete(id)
+ if(focus&&focus.id===id)card()
+}
+window.getNote=id=>saving.get(id)||''
+function conflictDetails(n){
+ let html=n.refs.slice(0,2).map(r=>'<blockquote><b>'+esc(r.date||r.label)+'</b><br>'+esc((r.quote||r.locator).slice(0,230))+'</blockquote>').join('')
+ if(remote||db!==original||db.origin!=='My Diary')return html
+ const rows=myNotes.filter(r=>r.id===n.id)
+ for(const r of rows)html+='<p class="mint">我的备注 · '+esc(r.state)+'</p><blockquote>'+esc(r.text)+'</blockquote>'
+ if(!rows.length)for(const r of n.refs.filter(r=>r.label==='本人备注'))html+='<p class="mint">我的备注</p><blockquote>'+esc(r.quote)+'</blockquote>'
+ return html+'<textarea id="noteBody" rows="2" maxlength="'+(15992-n.id.length)+'" oninput="rememberNote(this.value)" placeholder="补充一句事实、时间或适用条件…">'+esc(drafts.get(n.id)||'')+'</textarea>'+button('保存备注','submitNote()','on')+'<small>保留两条原记录，下一轮整理时核对。</small>'
+}
+window.noteRows=rows=>{
+ myNotes=rows
+ if(typeof document.activeElement!=='undefined'&&document.activeElement?.id==='noteBody')return
+ window.noteIds(rows.filter(r=>r.pending).map(r=>r.id))
+}
 window.noteIds=ids=>{
  queued=new Set(ids)
  if(!original)return
  original.nodes.forEach(n=>n.pending=queued.has(n.id))
  if(db===original&&mode<2){if(pendingOnly&&!all.some(n=>n.pending))pendingOnly=false;if(focus&&((pendingOnly&&!focus.pending)||(onlyBad&&!pulse(focus))))reset();else refresh()}
 }
-window.receiveAtlas=raw=>{try{let d=parse(JSON.parse(raw));original=d;d.nodes.forEach(n=>n.pending=queued.has(n.id));use(d);return true}catch(e){return false}}
+window.receiveAtlas=raw=>{try{let d=parse(JSON.parse(raw)),keep=focus&&disputed(focus)&&db===original?focus.id:null;original=d;d.nodes.forEach(n=>n.pending=queued.has(n.id));use(d);if(keep&&d.nodes.some(n=>n.id===keep))openRecord(d.nodes.findIndex(n=>n.id===keep));return true}catch(e){return false}}
 function use(d){db=d;expanded=false;$('modal').hidden=true;switchTo(d.nodes.some(n=>n.kind!=='RECORD')?1:0)}
 function switchTo(i){
  pendingOnly=false;reviewFilter='';mode=i;filter='';onlyBad=false;historyStack=[]
@@ -128,8 +162,8 @@ function refresh(){
 }
 function toggleDemo(){if(db===original||!original)use(parse(demo()));else use(original)}
 function queueList(){
- const rows=db.nodes.filter(pulse)
- modal('冲突记录 · '+rows.length,rows.map(n=>button('冲突 · '+n.title,'openRecord('+n.i+')','row red')).join('')||'<p>没有未处理冲突</p>')
+ const rows=db.nodes.filter(n=>n.status==='冲突')
+ modal('冲突记录 · '+rows.length,rows.map(n=>button((n.pending?'已备注 · ':'冲突 · ')+n.title,'openRecord('+n.i+')','row red')).join('')||'<p>没有未处理冲突</p>')
 }
 function clearFilters(){filter='';onlyBad=pendingOnly=false;reviewFilter='';reset()}
 function setReviewFilter(value){reviewFilter=reviewFilter===value?'':value;reset()}
@@ -146,13 +180,14 @@ function card(){
   let rel=[]
   links.forEach(([a,b,t])=>{if(a===n||b===n){let o=a===n?b:a;nearby.add(o);rel.push([o,(a===n?'→ ':'← ')+t+' · '+o.title])}})
   const state=reviewState(n)
-  const reviewLabel=state==='OK'?'已确认':state==='NO'||state==='EXPIRED'?'已过期':state==='CONFLICT'?'来源冲突':n.kind==='BLIND_SPOT'||n.status==='待核实'||n.status==='疑似过期'?'保留疑问':reviewable(n)?'默认采信':''
-  const canReview=!remote&&db===original&&db.origin==='My Diary'&&reviewable(n)
+  const reviewLabel=n.status==='已说明'?'已补充说明':state==='OK'?'已确认':state==='NO'||state==='EXPIRED'?'已过期':state==='CONFLICT'?'来源冲突':n.kind==='BLIND_SPOT'||n.status==='待核实'||n.status==='疑似过期'?'保留疑问':reviewable(n)?'默认采信':''
+  const canReview=!disputed(n)&&!remote&&db===original&&db.origin==='My Diary'&&reviewable(n)
   const reviewButtons=canReview
    ?button('确认','markReview("OK")',state==='OK'?'on mint':'mint')+button('过期','markReview("NO")',state==='NO'?'on red':'red')
    :''
   html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.pending?'已备注':'')+'</p><p>'+esc(reviewLabel)+'</p>'+reviewButtons+'<p>'+esc(n.summary)+'</p>'
 
+  if(disputed(n))html+=conflictDetails(n)
   if(n.basis)html+='<p class="mint">'+esc(n.basis)+'</p>'
   if(n.id&&mode<2){
    const history=chronology(n)
@@ -167,6 +202,7 @@ function card(){
   html+=rel.slice(0,page+24).map(([o,t])=>button(t,'select('+all.indexOf(o)+')','row')).join('')
   if(rel.length>page+24)html+=button('更多关系','page+=24;card()','mint')
  }
+ $('card').className=n&&disputed(n)?'dispute':''
  $('card').innerHTML=html
 }
 function select(i){
@@ -266,7 +302,7 @@ function results(limit=60){
 function jump(i){let n=matches[i];closeModal();switchTo(n.kind==='RECORD'?0:1);select(all.indexOf(n))}
 function evidence(){modal('证据与备注',(!remote&&db===original&&focus.id?button('写备注','annotate()','mint'):'')+focus.refs.map(r=>'<div class="row">'+esc(r.label)+' '+esc(r.date)+'</div><p>'+esc(r.locator)+'<br>'+esc(r.quote)+'</p>').join(''))}
 function help(){
- modal('生活知识图谱','<p>私仓同步，离线使用上次缓存。知识点隐藏原始记录，演化按来源日期排列。未操作的记录按原语境采信，不等于本人确认。计划、梦境和推测保留原意。仅冲突红闪，确认或过期后停止。需要补充时点证据写备注。共享端只读。</p>')
+ modal('生活知识图谱','<p>私仓同步，离线使用上次缓存。知识点隐藏原始记录，演化按来源日期排列。未操作的记录按原语境采信，不等于本人确认。计划、梦境和推测保留原意。未补充说明的冲突红闪，备注提交后等待核对。冲突下直接写备注，普通节点可在证据中写备注。共享端只读。</p>')
 }
 function chronology(n){
  const related=new Set([n])
