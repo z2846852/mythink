@@ -58,18 +58,44 @@ assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
  {id:'z',title:'Cloud',topic:'C',kind:'CLAIM'}],edges:[['y','z','link']]})))
 for(const view of [0,1,2]){
  switchTo(view);k=.76;yaw=.27;pitch=-.18;draw()
- const coords=()=>visible.map(n=>[n.px,n.py,n.r])
- const before=coords(),labelsBefore=labelHits.map(b=>b.n.title)
+ const coords=()=>visible.map(n=>[n.px,n.py])
+ const before=coords(),base=all[0].r
  const alpha=[],lines=[]
  ctx.lineTo=(x,y)=>lines.push([x,y])
  ctx.fill=()=>alpha.push(ctx.globalAlpha)
  select(0);draw()
  assert.equal(focus,all[0]);assert.deepEqual(coords(),before)
- assert.equal(lines.length,links.length);assert(alpha.every(v=>v===1))
- assert.deepEqual(labelHits.map(b=>b.n.title),labelsBefore)
+ assert.equal(lines.length,links.length);assert(alpha.includes(.5)&&alpha.includes(1))
+ assert(focus.r>base);assert.equal(labelHits[0].n,focus)
  select(1);draw();back();draw();assert.equal(focus,all[0])
  assert.deepEqual(coords(),before)
  select(0);assert(!focus);back()
  assert.deepEqual([mode,k,yaw,pitch],[view,.76,.27,-.18])
 }
+
+assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:['a','b','c','d'].map((id,i)=>({id,title:id,topic:id,kind:'CLAIM'})),edges:[['a','b','x'],['c','b','y'],['c','d','z']]})))
+let strokes=[],alphas={},words={},at
+ctx.moveTo=(x,y)=>at=x
+ctx.lineTo=(x,y)=>strokes.push([at,x,ctx.globalAlpha])
+ctx.arc=(x,y)=>at=x
+ctx.fill=()=>alphas[at]=ctx.globalAlpha
+ctx.fillText=(s,x,y)=>words[s]=ctx.globalAlpha
+canvas.setPointerCapture=()=>{}
+function tapPoint(n){
+ const e={pointerId:1,clientX:n.px,clientY:n.py}
+ canvas.onpointerdown(e);canvas.onpointerup(e);draw()
+}
+const [a,b,c,d]=all
+all.forEach((n,i)=>{n.x=(i-1.5)*.42;n.y=0;n.z=0;n.big=false})
+draw();strokes=[];tapPoint(b)
+assert.equal(focus,b);assert.deepEqual([...nearby],[a,c])
+assert.deepEqual(strokes.map(s=>s[2]),[.5,1,1])
+assert.equal(alphas[d.px],.5);assert.equal(alphas[a.px],1)
+assert.equal(words.d,.5);assert.equal(words.c,1)
+assert(b.r>a.r);assert.equal(labelHits[0].n,b)
+strokes=[];tapPoint(c);assert.equal(focus,c);assert.deepEqual([...nearby],[b,d])
+assert.equal(alphas[a.px],.5);assert.equal(alphas[d.px],1)
+assert.equal(words.a,.5);assert.equal(words.d,1)
+assert.deepEqual(strokes.map(s=>s[2]),[.5,1,1])
+tapPoint(c);assert(!focus);assert.equal(alphas[a.px],1);assert.equal(words.a,1)
 `)

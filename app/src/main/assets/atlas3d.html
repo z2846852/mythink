@@ -200,7 +200,7 @@ function card(){
   }
   if(n.members)html+=button('浏览 '+n.members.length+' 个节点','search(true)','on')
   if(n.refs.length||(!remote&&db===original&&n.id))html+=button(n.refs.length?'证据 '+n.refs.length:'出处与备注','evidence()','on')
-  html+=rel.slice(0,page+24).map(([o,t])=>button(t,'select('+all.indexOf(o)+')','row')).join('')
+  html+=rel.slice(0,page+24).map(([o,t])=>button(t,'select('+all.indexOf(o)+')','row mint')).join('')
   if(rel.length>page+24)html+=button('更多关系','page+=24;card()','mint')
  }
  $('card').className=n&&disputed(n)?'dispute':''
@@ -220,6 +220,8 @@ function resize(){
 let pulseTimer=0
 window.addEventListener('visibilitychange',()=>{if(!document.hidden)schedule()})
 function schedule(){if(!raf)raf=requestAnimationFrame(draw)}
+function emphasis(n){return !focus||!n?0:n===focus?2:nearby.has(n)?1:0}
+function opacity(n){return !focus||emphasis(n)?1:.5}
 function draw(){
  raf=0;if(mode===4||!w)return
  ctx.clearRect(0,0,w,h)
@@ -233,40 +235,86 @@ function draw(){
  let ox=w/2,oy=h/2
  visible.forEach(n=>{n.px+=ox;n.py+=oy})
  const dense=visible.length>1200
+ // Paint unrelated geometry first so a busy cluster cannot cover the selected path.
+ const direct=[]
+ ctx.globalAlpha=focus ? .5 : 1
  ctx.beginPath()
- for(let [a,b] of links){
+ for(const edge of links){
+  const [a,b]=edge
+  if(focus&&(a===focus||b===focus)){direct.push(edge);continue}
   ctx.moveTo(a.px,a.py);ctx.lineTo(b.px,b.py)
  }
  ctx.lineWidth=.9;ctx.strokeStyle=dense?'#539ad418':'#659dd679';ctx.stroke()
- hit=[];let labels=[]
- for(let n of visible){
-  let x=n.px,y=n.py;if(x<0||x>w||y<0||y>h)continue
-  let on=focus===n,r=n.f*(mode>=2?14:n.big?9:n.bad||n.pending||n.fresh||pulse(n)?4:dense?1.15:4)
-  n.r=r;hit.push(n);ctx.globalAlpha=1
+ hit=[];let labels=[],neighbors=[]
+ function paint(n){
+  const x=n.px,y=n.py,r=n.r,on=n===focus,lit=emphasis(n)>0
+  ctx.globalAlpha=opacity(n)
   ctx.fillStyle=tint(n)
-  if(r<2&&!on){ctx.fillRect(x-1,y-1,r*1.7,r*1.7);continue}
-  if((n.big&&!dense)||on){ctx.shadowColor=n.col;ctx.shadowBlur=11}
+  if(r<2&&!lit){ctx.fillRect(x-1,y-1,r*1.7,r*1.7);return}
+  if((n.big&&!dense)||lit){ctx.shadowColor=lit?'#60f7db':n.col;ctx.shadowBlur=on?16:lit?8:11}
   ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();ctx.shadowBlur=0
   if(n.second&&!n.bad&&!n.pending&&!n.fresh&&!reviewState(n)){ctx.fillStyle=n.second;ctx.beginPath();ctx.arc(x,y,r,-Math.PI/2,Math.PI/2);ctx.fill()}
-  if(n.big||!dense||k>3)labels.push(n)
+  if(lit){
+   ctx.beginPath();ctx.arc(x,y,r,0,7)
+   ctx.lineWidth=on?2:1.4;ctx.strokeStyle=on?'#ffffff':'#8effed';ctx.stroke()
+  }
+  if(lit||n.big||!dense||k>3)labels.push(n)
  }
+ for(const n of visible){
+  if(n.px<0||n.px>w||n.py<0||n.py>h)continue
+  const base=n.f*(mode>=2?14:n.big?9:n.bad||n.pending||n.fresh||pulse(n)?4:dense?1.15:4)
+  n.r=n===focus?Math.max(13,base*1.34):nearby.has(n)?Math.max(5,base):base
+  hit.push(n)
+  if(n===focus)continue
+  if(nearby.has(n))neighbors.push(n);else paint(n)
+ }
+ ctx.globalAlpha=1
+ if(direct.length){
+  ctx.beginPath()
+  for(const [a,b] of direct){ctx.moveTo(a.px,a.py);ctx.lineTo(b.px,b.py)}
+  ctx.strokeStyle='#71ffe3';ctx.lineWidth=direct.length>60?1.45:2.2;ctx.stroke()
+ }
+ neighbors.forEach(paint)
+ if(focus&&hit.includes(focus))paint(focus)
+ ctx.lineWidth=1.5
  const wave=(1+Math.sin(Date.now()/330))/2
  let animate=false
  for(const n of hit)if(pulse(n)){
-  animate=true;ctx.globalAlpha=.45+.55*wave;ctx.strokeStyle=tint(n)
+  animate=true;ctx.globalAlpha=opacity(n)*(.45+.55*wave);ctx.strokeStyle=tint(n)
   ctx.beginPath();ctx.arc(n.px,n.py,n.r+2+wave*4,0,7);ctx.stroke()
  }
  if(animate&&!document.hidden&&!pulseTimer)pulseTimer=setTimeout(()=>{pulseTimer=0;schedule()},90)
  ctx.globalAlpha=1;ctx.textAlign='center';let boxes=[]
- labels.sort((a,b)=>b.big-a.big||b.f-a.f)
+ labels.sort((a,b)=>emphasis(b)-emphasis(a)||b.big-a.big||b.f-a.f)
  for(let n of labels){
-  let x=n.px,y=n.py+n.r+16,t=n.title.length>12?n.title.slice(0,11)+'…':n.title
-  ctx.font=n.big?'bold 14px sans-serif':'12px sans-serif'
-  let l=ctx.measureText(t).width/2+4;x=Math.max(l,Math.min(w-l,x));y=Math.min(y,h-5)
-  if(boxes.some(b=>Math.abs(b.x-x)<b.l+l&&Math.abs(b.y-y)<19))continue
-  boxes.push({x,y,l,n});ctx.lineWidth=4;ctx.strokeStyle='#0a1324';ctx.strokeText(t,x,y);ctx.fillStyle=n===focus?'#7affec':'#e8f3ff';ctx.fillText(t,x,y)
+  const rank=emphasis(n),limit=rank===2?16:12
+  const t=n.title.length>limit?n.title.slice(0,limit-1)+'…':n.title
+  ctx.font=rank===2?'bold 16px sans-serif':rank||n.big?'bold 14px sans-serif':'12px sans-serif'
+  const l=ctx.measureText(t).width/2+4
+  const spots=[[n.px,n.py+n.r+19]]
+  if(rank)spots.push([n.px,n.py-n.r-9],[n.px+n.r+l+4,n.py+5],[n.px-n.r-l-4,n.py+5])
+  if(rank===1&&neighbors.length<=24){
+   for(const dy of [-20,20,-40,40])spots.push([n.px+n.r+l+4,n.py+5+dy],[n.px-n.r-l-4,n.py+5+dy])
+  }
+  for(let [x,y] of spots){
+   x=Math.max(l,Math.min(w-l,x));y=Math.max(15,Math.min(y,h-5))
+   if(boxes.some(b=>Math.abs(b.x-x)<b.l+l&&Math.abs(b.y-y)<20))continue
+   if(focus&&rank!==2&&Math.abs(x-focus.px)<l+focus.r+4&&Math.abs(y-5-focus.py)<focus.r+14)continue
+   if(rank===1&&Math.abs(x-n.px)<l+n.r&&Math.abs(y-5-n.py)<n.r+9)continue
+   if(rank===1&&neighbors.length<=24&&neighbors.some(o=>o!==n&&Math.abs(x-o.px)<l+o.r&&Math.abs(y-5-o.py)<o.r+9))continue
+   if(rank===1&&Math.abs(y-5-n.py)>n.r+17){
+    const end=Math.max(x-l,Math.min(x+l,n.px))
+    ctx.globalAlpha=.85;ctx.strokeStyle='#84ffea';ctx.lineWidth=1;ctx.beginPath()
+    ctx.moveTo(n.px,n.py);ctx.quadraticCurveTo(n.px,y-5,end,y-5);ctx.stroke()
+   }
+   boxes.push({x,y,l,n});ctx.globalAlpha=opacity(n)
+   ctx.lineWidth=4;ctx.strokeStyle='#0a1324';ctx.strokeText(t,x,y)
+   ctx.fillStyle=rank===2?'#ffffff':rank?'#84ffea':'#e8f3ff';ctx.fillText(t,x,y)
+   break
+  }
   if(boxes.length>=35)break
  }
+ ctx.globalAlpha=1
  if(focus&&hit.includes(focus)){
   const {px,py,r}=focus
   ctx.beginPath();ctx.arc(px,py,Math.max(7,r+4),0,Math.PI*2)
@@ -290,9 +338,9 @@ canvas.onpointercancel=e=>pts.delete(e.pointerId)
 canvas.onpointerup=e=>{
  pts.delete(e.pointerId);if(drag||pts.size)return
  let r=canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,best=null,m=Infinity
- hit.forEach(n=>{let d=Math.hypot(n.px-x,n.py-y);if(pulse(n))d*=.65;if(d<m&&d<Math.max(14,n.r+6)){best=n;m=d}})
+ hit.forEach(n=>{let d=Math.hypot(n.px-x,n.py-y);if(nearby.has(n))d*=.72;else if(pulse(n))d*=.65;if(d<m&&d<Math.max(14,n.r+6)){best=n;m=d}})
  let label=labelHits.find(b=>Math.abs(b.x-x)<b.l&&Math.abs(b.y-y-5)<10)
- if(label&&m>7)best=label.n
+ if(label&&(m>7||(emphasis(label.n)>emphasis(best)&&m>3)))best=label.n
  if(best)select(all.indexOf(best));else{historyStack=[];back()}
 }
 canvas.onwheel=e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.001))}
