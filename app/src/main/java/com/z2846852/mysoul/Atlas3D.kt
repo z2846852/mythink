@@ -71,7 +71,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         button("关闭"){dialog.dismiss()}
         col.addView(HorizontalScrollView(host).apply{addView(bar)})
         val strip=LinearLayout(host).apply{
-            gravity=Gravity.CENTER_VERTICAL
+            gravity=android.view.Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.rgb(18,34,51))
             setPadding(18,0,12,0)
         }
