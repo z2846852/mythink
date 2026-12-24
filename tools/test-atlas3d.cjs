@@ -77,6 +77,13 @@ assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[{id:'c',title:'ordi
 assert.equal(focus.id,'c');assert($('card').innerHTML.includes('人工复核历史 2 条')&&$('card').innerHTML.includes('待同步')&&$('card').innerHTML.includes('&#60;unsafe&#62;'));assert(!$('card').innerHTML.includes('<unsafe>'))
 assert(!pulse({status:'冲突',conflictAt:'2025-03-01',reviewedAt:'2025-03-02',reviewSource:'human',reviewStatus:'DENIED'}))
 assert(pulse({status:'冲突',conflictAt:'2025-03-03',reviewedAt:'2025-03-02',reviewSource:'human',reviewStatus:'DENIED'}))
+for(const state of ['OK','NO','DENIED','MISATTRIBUTED','UNVERIFIED']){
+ const reviewed={status:'冲突',conflictAt:'2025-03-01',reviewedAt:'2025-03-02',reviewSource:'human',reviewStatus:state}
+ assert(!pulse(reviewed));assert.equal(tint(reviewed),'#aab3c0','人工确认不得冒充已解决来源冲突')
+ const newConflict={...reviewed,conflictAt:'2025-03-03'}
+ assert(pulse(newConflict));assert.equal(tint(newConflict),'#ff545f')
+ }
+
 assert(pulse({status:'冲突',conflictAt:'2025-03-01',reviewedAt:'2025-03-02',reviewSource:'legacy',reviewStatus:'NO'}))
 
 assert(!receiveAtlas('{"nodes":[{}]}'))

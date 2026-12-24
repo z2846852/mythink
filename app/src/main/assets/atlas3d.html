@@ -79,8 +79,9 @@ const reviewStats=nodes=>{
  for(const n of nodes){const state=reviewState(n);if(state)out[state]++}
  return out
 }
+const reviewedConflict=n=>n.status==='冲突'&&!activeConflict(n)
 const pulse=n=>reviewState(n)==='CONFLICT'&&!n.pending&&!n.reviewPending
-const tint=n=>pulse(n)?'#ff545f':n.pending||n.reviewPending||n.status==='已说明'||mutedDecision(reviewState(n))?'#aab3c0':reviewState(n)==='OK'?'#45e69d':reviewState(n)==='EXPIRED'?'#ff545f':n.fresh?'#45e69d':n.col
+const tint=n=>pulse(n)?'#ff545f':n.pending||n.reviewPending||n.status==='已说明'||reviewedConflict(n)||mutedDecision(reviewState(n))?'#aab3c0':reviewState(n)==='OK'?'#45e69d':reviewState(n)==='EXPIRED'?'#ff545f':n.fresh?'#45e69d':n.col
 function markReview(decision){
  if(!focus||remote||db!==original||db.origin!=='My Diary'||!reviewable(focus)||saving.has(focus.id))return
  if(!(Object.hasOwn(decisionLabels,decision)))return
@@ -193,7 +194,7 @@ function card(){
   let rel=[]
   links.forEach(([a,b,t])=>{if(a===n||b===n){let o=a===n?b:a;nearby.add(o);rel.push([o,(a===n?'→ ':'← ')+t+' · '+o.title])}})
   const state=reviewState(n)
-  const reviewLabel=n.reviewPending?'人工复核 · 待同步':n.status==='已说明'||(state==='CONFLICT'&&n.pending)?'已备注 · 待复核':state==='OK'?'已确认':state==='NO'?'已确认过期':state==='DENIED'?'人工否认':state==='MISATTRIBUTED'?'人工标记归属错误':state==='UNVERIFIED'?'人工标记证据不足':state==='EXPIRED'?'过期待确认':state==='CONFLICT'?'来源冲突':n.kind==='BLIND_SPOT'||n.status==='待核实'?'保留疑问':reviewable(n)?'默认采信':''
+  const reviewLabel=n.reviewPending?'人工复核 · 待同步':reviewedConflict(n)?'来源冲突 · 人工'+(decisionLabels[n.reviewStatus]||'复核')+' · 待证据核对':n.status==='已说明'||(state==='CONFLICT'&&n.pending)?'已备注 · 待复核':state==='OK'?'已确认':state==='NO'?'已确认过期':state==='DENIED'?'人工否认':state==='MISATTRIBUTED'?'人工标记归属错误':state==='UNVERIFIED'?'人工标记证据不足':state==='EXPIRED'?'过期待确认':state==='CONFLICT'?'来源冲突':n.kind==='BLIND_SPOT'||n.status==='待核实'?'保留疑问':reviewable(n)?'默认采信':''
   const canReview=!remote&&db===original&&db.origin==='My Diary'&&reviewable(n)
   const reviewButtons=canReview
    ?Object.entries(decisionLabels).map(([key,label])=>button(label,'markReview("'+key+'")',n.reviewStatus===key?'on mint':key==='OK'?'mint':'muted')).join('')
@@ -201,6 +202,7 @@ function card(){
   html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.pending?'已备注':'')+'</p><p>'+esc(reviewLabel)+'</p>'
   if(n.reviewStatus&&state==='CONFLICT')html+='<p>上次人工复核：'+esc(decisionLabels[n.reviewStatus]||'未知')+' · 新证据仍需核对</p>'
   else if(n.status==='冲突')html+='<p>原来源仍有冲突，等待证据核对；人工决定不等于客观结论。</p>'
+  if(n.reviewStatus&&state!=='CONFLICT')html+='<p>人工最新：'+esc(decisionLabels[n.reviewStatus]||'未知')+(n.status?' · AI状态：'+esc(n.status):'')+'</p>'
   html+='<p>'+esc(n.summary)+'</p>'
   if(disputed(n))html+=conflictDetails(n)
   html+=notePanel(n)+reviewButtons+reviewHistoryPanel(n)
