@@ -2451,7 +2451,7 @@ class MainActivity:Activity() {
             }
     }
     private fun brain(){
-        actionCard(body,"3D 知识图谱","生活知识库 · 证据 · 演化 · 复核",colors.green){
+        actionCard(body,"3D 知识图谱","全量星图 · 领域分布 · 冲突与过期复核",colors.green){
             openAtlasViewer()
         }
         val reviewStore=MonthlyReviewStore(this)

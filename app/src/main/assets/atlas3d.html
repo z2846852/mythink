@@ -19,8 +19,51 @@ section{max-width:680px;margin:10vh auto}textarea{width:100%;height:40vh;display
 #card #noteBody{height:5em;margin:6px 0}
 .dispute blockquote{border-left:3px solid #548596;margin:6px 0;padding:6px 9px;background:#182a40;white-space:pre-wrap;font-size:13px}
 #noteBody{width:100%;padding:9px;border-radius:9px;border:1px solid #53877f;background:#091623;color:#fff;font:16px system-ui;resize:vertical}
+#sky:not([hidden])~main,#sky:not([hidden])~#top,#sky:not([hidden])~#filters,
+#sky:not([hidden]):not(.reading)~#card{display:none}
+#sky:not([hidden]).reading~#card{position:static;flex:1;width:100%;height:auto;max-width:780px;max-height:none;margin:0 auto;border-radius:0;padding:12px 18px 40px}
+#sky{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;background:radial-gradient(ellipse at 50% 30%,#102339,#080f1a 75%);flex:1}
+#sky.reading{flex:none;background:#0f1e30}
+#sky button{touch-action:manipulation}
+.skyWrap{max-width:1180px;margin:auto;padding:0 12px 18px}
+.skyBar,.skyLine{display:flex;gap:8px;align-items:center}
+.skyBar{padding:10px 0 8px}
+.skyBar b{flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.3}
+.skyBar button,.skyLine button,.skyReturn{color:#7de3d4;padding:9px 5px;font-size:13px;white-space:nowrap}
+.skyBar span{font-size:12px;color:#98b3cf}
+.skyStats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:5px 0;background:#122339e6;border:1px solid #243952;border-radius:15px;max-width:740px;margin:auto}
+.skyStats button{display:grid;gap:3px;padding:4px 0;font-size:12px;line-height:1.4;color:var(--ink);font-variant-numeric:tabular-nums}
+.skyStats strong{font-size:20px;font-weight:600;line-height:1.25}
+.skyStats .on{box-shadow:inset 0 -2px var(--ink);background:#21354e}
+.skyLine{font-size:12px;color:#9eb5cd;justify-content:space-between;min-height:34px}
+.skyGrid{display:flex;flex-wrap:wrap;align-content:start;justify-content:space-around;gap:7px 0;--scale:1}
+.skyDisc{display:flex;flex-direction:column;flex:0 0 auto;align-items:center;justify-content:flex-end;gap:4px;min-width:0;padding:2px 0;color:#dbeafb;border-radius:14px}
+.skyDisc:focus-visible,.skyDisc:hover{background:#92baff0d}
+.skyDisc canvas{width:var(--d);max-width:100%;height:auto;aspect-ratio:1;touch-action:pan-y}
+.skyDisc .name{font-size:12px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;padding:0 2px}
+.skyDisc .num{font:600 13px/1.05 system-ui;color:var(--ink);font-variant-numeric:tabular-nums;display:flex;gap:5px}
+.num em{font:600 11px system-ui}
+.skyDetail{display:flex;align-items:center;justify-content:center;gap:18px;margin:12px auto 0}
+.skyDetail canvas{width:48%;max-width:238px;height:auto;aspect-ratio:1;touch-action:pan-y;cursor:pointer}
+.skyDetail p{max-width:180px;font-size:13px;line-height:1.85}
+.skyDetail strong{font-size:21px;color:#d7f3ff}
+.skyRows{max-width:740px;margin:auto}
+.skyRows .row{display:block;overflow-wrap:anywhere;font-size:15px;line-height:1.45}
+.skyRows small{display:block;margin:3px 0 0}
+.skyEmpty{text-align:center;padding:30px 10px;font-size:14px}
+.skyReturn{display:block;width:100%;background:#162c43;padding:12px}
+.skyRead{max-width:780px;margin:auto;padding:3px 14px;display:flex;justify-content:space-between;align-items:center;color:#9eb5cd;font-size:12px}
+.skyRead button{color:#75e6cf;font-size:14px}
+#sky:not([hidden]).reading~#card .reviewButtons{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}
+#sky:not([hidden]).reading~#card .reviewButtons button{flex:1 auto;min-height:42px;border:1px solid #39536d;background:#192e44;padding:9px}
+#sky:not([hidden]).reading~#card .reviewButtons .on{border-color:#5dd8bd;background:#153c41}
+#sky:not([hidden]).reading~#card #noteBody+button+small{display:block;margin-top:8px}
+.skyGrid.compact{gap:5px 0}
+.compact .skyDisc .name{font-size:11px}
+.compact .skyDisc .num{font-size:12px;flex-wrap:wrap;justify-content:center}
+@media(max-width:359px){.skyWrap{padding-inline:7px}.skyStats button,.skyDisc .name{font-size:11px}.skyLine{font-size:11px}}
 </style>
-<nav id="nav"></nav><div id="top"></div><div id="filters"></div>
+<nav id="nav"></nav><div id="sky" hidden></div><div id="top"></div><div id="filters"></div>
 <main><canvas id="map"></canvas><div id="tools"><button onclick="zoom(1.35)">＋</button><button onclick="zoom(.74)">−</button><button onclick="reset()">◎</button></div><div id="tree" hidden></div></main>
 <div id="card">正在准备离线图谱…</div><div id="modal" hidden></div>
 <script>
@@ -29,7 +72,7 @@ const $=id=>document.getElementById(id),canvas=$('map'),ctx=canvas.getContext('2
 const palette=['#56acff','#b691ff','#48e1c0','#ffb366','#e887b8','#9edb71','#72cbe3']
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
 const button=(s,fn,cl='')=>'<button class="'+cl+'" onclick="'+esc(fn)+'">'+esc(s)+'</button>'
-const uniq=a=>Array.from(new Set(a)),tabs=['全量','知识点','领域','来源','谱系']
+const uniq=a=>Array.from(new Set(a)),tabs=['全量','知识点','领域','来源','谱系','星图']
 let db,original,mode=1,all=[],edges=[],groups=[],visible=[],links=[],focus,filter='',onlyBad=false,reviewFilter='',historyStack=[]
 let yaw=0,pitch=0,k=1,w,h,hit=[],raf=0,expanded=false
 function demo(){
@@ -55,6 +98,7 @@ function parse(data){
   if(!tags.length)tags=['未分类']
   let refs=(n.sources||[]).map(s=>({label:String(s.label||'未注明'),locator:String(s.locator||''),quote:String(s.quote||''),date:String(s.date||'')}))
   let a={id:n.id,title:n.title,tags,refs,basis:String(n.basis||''),summary:String(n.summary||''),kind:n.kind,status:n.status,reviewStatus:n.reviewStatus,humanReviewStale:n.humanReviewStale===true,reviewedAt:n.reviewedAt,reviewHistory:Array.isArray(n.reviewHistory)?n.reviewHistory:[],reviewPending:n.reviewPending===true,reviewSource:n.reviewSource,aiReviewState:n.aiReviewState,aiReviewHistory:Array.isArray(n.aiReviewHistory)?n.aiReviewHistory:[],aiReviewCount:Number(n.aiReviewCount)||0,aiReviewStaleReason:n.aiReviewStaleReason,conflictAt:n.conflictAt,fresh:n.status==='新事实'&&Date.now()>=Date.parse(n.confirmedAt)&&Date.now()-Date.parse(n.confirmedAt)<604800000,bad:['过期','冲突','疑似过期','待核实'].includes(n.status),i}
+  a.reviewBound=remote&&n.reviewBound===true
   ids.set(n.id,a);return a
  })
  let e=(data.edges||[]).map(x=>{let a=ids.get(x.from??x[0]),b=ids.get(x.to??x[1]);if(!a||!b)throw Error();return [a,b,String(x.label??x[2]??'关联')]})
@@ -78,7 +122,8 @@ const aiStats=nodes=>{
  return counts
 }
 const humanAcknowledgedConflict=n=>!n.humanReviewStale&&(n.reviewSource==='human'||n.reviewHistory?.[0]?.source==='human')&&
- Number.isFinite(Date.parse(n.conflictAt))&&Date.parse(n.reviewedAt)>=Date.parse(n.conflictAt)
+ (n.conflictAt?Date.parse(n.reviewedAt)>=Date.parse(n.conflictAt):
+  !!(n.reviewHistory?.[0]?.evidence_fingerprint||(remote&&n.reviewBound))&&aiState(n)!=='UNRESOLVED')
 const activeConflict=n=>aiState(n)==='FALSE_POSITIVE'?false:aiState(n)==='UNRESOLVED'?!humanAcknowledgedConflict(n)&&!(n.reviewStatus==='NO'&&n.status!=='冲突'):n.status==='冲突'&&!humanAcknowledgedConflict(n)
 const reviewState=n=>{
  if(activeConflict(n))return 'CONFLICT'
@@ -158,12 +203,202 @@ window.noteRows=rows=>{
 window.noteIds=ids=>{
  queued=new Set(ids)
  if(!original)return
+ if(mode===5&&!focus)sky.scroll=$('sky').scrollTop||0
  original.nodes.forEach(n=>n.pending=queued.has(n.id))
- if(db===original&&mode<2)refresh({advance:true,modal:captureModal()})
+ if(db===original&&(mode<2||mode===5))refresh({advance:true,modal:captureModal()})
 }
 // Keep navigation state independent from the downloaded data object. Stable IDs,
 // not old array indices or object references, identify points across replacements.
 const nodeKey=n=>!n?null:n.id?'node:'+n.id:'bucket:'+n.title
+// 每个节点只按第一领域计一次，复用详情页的人工和 AI 复核状态。
+const skyLabels={all:'全部',conflict:'冲突',expired:'过期待核',old:'已过期',check:'待复核'}
+const skyInk={all:'#d8e8fd',conflict:'#ff806d',expired:'#ffce69',old:'#a9b5c8',check:'#c5a4ff'}
+const skyColors=['#5bd9cd','#67baff','#b29bff','#75cfe2','#9ad88c','#e69fc3','#87aaff','#66dabb']
+const skyDefault=()=>({domain:null,filter:'all',list:false,limit:50,scroll:0,overview:0,discs:48,compact:true})
+let sky=skyDefault(),skyIndex=[],skyPoints=[]
+function skyGroups(nodes){
+ const map=new Map()
+ for(const n of nodes){
+  const name=n.tags[0]
+  if(!map.has(name))map.set(name,{name,nodes:[]})
+  map.get(name).nodes.push(n)
+ }
+ const groups=Array.from(map.values()).sort((a,b)=>b.nodes.length-a.nodes.length||a.name.localeCompare(b.name,'zh'))
+ for(const [i,g] of groups.entries()){
+  g.color=skyColors[i%skyColors.length]
+  g.nodes.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)
+ }
+ return groups
+}
+function skyMatch(n,key){
+ if(key==='all')return true
+ if(!reviewable(n))return false
+ if(key==='conflict')return reviewState(n)==='CONFLICT'
+ if(key==='expired')return reviewState(n)==='EXPIRED'
+ if(key==='old')return humanState(n)==='NO'
+ if(key==='check')return n.humanReviewStale||staleEvidence(n)||(n.status==='待核实'&&!n.reviewStatus&&!['VERIFIED','FALSE_POSITIVE'].includes(aiState(n)))
+ return false
+}
+const skyPriority=['conflict','expired','check','old']
+function skyCounts(nodes){
+ const counts={all:nodes.length,conflict:0,expired:0,old:0,check:0}
+ for(const n of nodes)for(const key of skyPriority)if(skyMatch(n,key))counts[key]++
+ return counts
+}
+const skyIssue=n=>skyPriority.find(key=>skyMatch(n,key))
+const skyGroup=()=>skyIndex.find(g=>g.name===sky.domain)
+const skyScope=()=>sky.domain===null?db.nodes:skyGroup()?.nodes||[]
+function skyRows(){
+ const rank=n=>({conflict:0,expired:1,check:2,old:4})[skyIssue(n)]??(reviewable(n)?3:n.kind==='TOPIC'?5:6)
+ return skyScope().filter(n=>skyMatch(n,sky.filter)).map(n=>({n,r:rank(n)}))
+  .sort((a,b)=>a.r-b.r||a.n.i-b.n.i).map(x=>x.n)
+}
+function skyOpen(name){
+ if(!sky.list)sky.overview=$('sky').scrollTop||0
+ sky={...sky,domain:name,filter:'all',list:true,limit:50,scroll:0}
+ renderSky()
+}
+function skyFilter(key){
+ if(!Object.hasOwn(skyLabels,key))return
+ if(!sky.list)sky.overview=$('sky').scrollTop||0
+ sky={...sky,list:true,filter:key,scroll:0,limit:50}
+ renderSky()
+}
+function skyHome(){
+ focus=null;historyStack=[];page=0
+ sky={...skyDefault(),scroll:sky.overview,discs:sky.discs,compact:sky.compact}
+ renderSky()
+}
+function skyPick(i){
+ const n=db.nodes[i]
+ if(!n||mode!==5||!sky.list||!skyMatch(n,sky.filter)||(sky.domain!==null&&n.tags[0]!==sky.domain))return
+ focusNode(n)
+}
+function skyReturn(){
+ focus=null;historyStack=[];page=0;renderSky();$('card').scrollTop=0
+}
+window.skyBack=()=>{
+ if(mode!==5)return false
+ if(!$('modal').hidden)closeModal()
+ else if(focus)back()
+ else if(sky.list)skyHome()
+ else return false
+ return true
+}
+function skyHelp(){
+ modal('星图怎么看','<p>一点代表一个图谱节点。按第一领域归盘，全部标签留在详情。圆盘按总量排序，小盘保留最小尺寸，数字是实际条数。</p><p>点圆盘查看领域，点数字筛选，再点放大的盘中亮点或列表条目查看原文。主题和记录仅计入总量。</p><p>冲突沿用当前来源与复核判定。过期待核表示仍需判断，已过期表示当前有效的人工过期判断。待复核包括证据变化和未确认的待核实知识，可能与其他项重叠。</p><p>只保存备注不会关闭冲突。人工复核保留原始证据和历史，新证据可让问题重新出现。共享端只读。</p>')
+}
+function skyStats(nodes){
+ const counts=skyCounts(nodes)
+ return '<div class="skyStats">'+Object.entries(skyLabels).map(([key,label])=>
+  '<button style="--ink:'+skyInk[key]+'" class="'+(sky.list&&sky.filter===key?'on':'')+'" onclick="skyFilter(&quot;'+key+'&quot;)"><strong>'+counts[key]+'</strong>'+label+'</button>').join('')+'</div>'
+}
+function skyDisc(g,i,max,width){
+ const size=sky.compact?Math.min(210,width*.325):Math.min(268,width*.47)
+ const base=sky.compact?24:35,d=Math.round(base+(size-base)*Math.sqrt(g.nodes.length/max))
+ const columns=Math.max(1,Math.floor(width/(sky.compact?60:70)))
+ const cell=Math.max(Math.floor(width/columns)-2,d+4)
+ const c=skyCounts(g.nodes)
+ const flag=(key,s)=>c[key]?'<em style="color:'+skyInk[key]+'">'+s+c[key]+'</em>':''
+ return '<button class="skyDisc" style="width:'+cell+'px;--d:'+d+'px;--ink:'+g.color+'" onclick="skyOpen(skyIndex['+i+'].name)" title="'+esc(g.name)+'">'+
+  '<canvas id="skyPlot'+i+'" aria-hidden="true"></canvas><span class="name">'+esc(g.name)+'</span><span class="num">'+c.all+flag('conflict','!')+flag('expired','·')+'</span></button>'
+}
+function skyRow(n){
+ const meta=[n.tags[0]]
+ if(!reviewable(n))meta.push(n.kind==='TOPIC'?'主题':'原始记录')
+ else{
+  for(const key of skyPriority)if(skyMatch(n,key))meta.push(skyLabels[key])
+  if(n.humanReviewStale||staleEvidence(n))meta.push('证据已变化')
+  if(n.reviewStatus&&!n.humanReviewStale&&n.reviewStatus!=='NO')meta.push('人工'+decisionLabels[n.reviewStatus])
+  if(n.pending||n.reviewPending)meta.push('待同步')
+ }
+ const color=skyInk[skyIssue(n)]||'#9db7d2'
+ return '<button class="row" onclick="skyPick('+n.i+')">'+esc(n.title)+'<small style="color:'+color+'">'+esc(meta.join(' · '))+'</small></button>'
+}
+function skyMore(field){
+ sky.scroll=$('sky').scrollTop||0
+ if(field==='discs')sky.discs+=48
+ else sky.limit+=50
+ renderSky()
+}
+function renderSky(){
+ const el=$('sky')
+ skyPoints=[]
+ if(focus){
+  el.className='reading'
+  el.innerHTML='<div class="skyRead">'+button('‹ 返回星图列表','skyReturn()')+'<span>'+esc(sky.domain??'全部领域')+' · '+skyLabels[sky.filter]+'</span></div>'
+  return
+ }
+ el.className=''
+ const nodes=skyScope(),group=skyGroup(),items=skyIndex.slice(0,sky.discs)
+ let html='<div class="skyWrap"><div class="skyBar">'+(sky.list?button('‹ 星图','skyHome()'):'')+
+  '<b>'+esc(sky.domain??(sky.list?'全部领域':'全量星图'))+'</b>'+
+  (!sky.list?'<span>'+skyIndex.length+' 个领域</span>':'')+button('口径','skyHelp()')+(remote?button('刷新','pull()')+button('断开','lockScreen()'):'')+'</div>'+skyStats(nodes)
+ if(syncNotice||db.warnings.length)html+='<p class="amber">'+esc([syncNotice,...db.warnings].filter(Boolean).join(' · '))+'</p>'
+ if(!sky.list){
+  const width=Math.min(1156,Math.max(240,(el.clientWidth||390)-24))
+  html+='<div class="skyLine"><span>一点一条 · 按主领域计数</span>'+button(sky.compact?'放大圆盘':'紧凑排列','sky.compact=!sky.compact;sky.scroll=0;renderSky()')+button('全部条目 ›','skyOpen(null)')+'</div>'
+  if(!nodes.length)html+='<p class="skyEmpty">暂无图谱数据，请同步后查看。</p>'
+  else html+='<div class="skyGrid'+(sky.compact?' compact':'')+'">'+items.map((g,i)=>skyDisc(g,i,items[0].nodes.length,width)).join('')+'</div>'
+  if(items.length<skyIndex.length)html+=button('更多领域','skyMore("discs")','skyReturn')
+ }else{
+  const rows=skyRows()
+  if(group){
+   const records=nodes.filter(n=>n.kind==='RECORD').length,claims=nodes.filter(reviewable).length
+   html+='<div class="skyDetail"><canvas id="skyZoom" aria-label="领域节点，亦可从下方列表选择"></canvas><p><strong>'+(100*nodes.length/db.nodes.length).toFixed(1)+'%</strong> 全图占比<br>知识点 '+claims+' · 主题 '+(nodes.length-records-claims)+'<br>原始记录 '+records+'<br>点选亮点或列表查看</p></div>'
+  }
+  html+='<div class="skyRows"><div class="skyLine"><span>'+skyLabels[sky.filter]+' · '+rows.length+' 条</span><span>'+(remote?'共享只读':'待处理优先')+'</span></div>'+
+   rows.slice(0,sky.limit).map(skyRow).join('')+(!rows.length?'<p class="skyEmpty">'+(sky.domain!==null&&!group?'该领域已不在当前图谱中':'当前没有匹配条目')+'</p>':'')+
+   (rows.length>sky.limit?button('加载更多','skyMore("rows")','skyReturn'):'')+'</div>'
+ }
+ el.innerHTML=html+'</div>'
+ if(!sky.list)items.forEach((g,i)=>paintDisc($('skyPlot'+i),g,false))
+ else if(group)paintDisc($('skyZoom'),group,true)
+ el.scrollTop=sky.scroll
+}
+// 稳定 ID 决定盘内顺序。只改变点色，筛选或复核时不重排位置。
+function paintDisc(plot,g,detail){
+ const d=plot.getBoundingClientRect().width
+ if(!d)return
+ const scale=Math.min(devicePixelRatio,2.5)
+ plot.width=plot.height=Math.ceil(d*scale)
+ const c=plot.getContext('2d'),mid=d/2,r=mid-3,m=g.nodes.length
+ c.setTransform(scale,0,0,scale,0,0)
+ function circle(x,y,radius,fill,stroke){
+  c.beginPath();c.arc(x,y,radius,0,Math.PI*2)
+  if(fill){c.fillStyle=fill;c.fill()}
+  if(stroke){c.strokeStyle=stroke;c.stroke()}
+ }
+ c.lineWidth=1
+ circle(mid,mid,r,g.color+'0d',g.color+'50')
+ circle(mid,mid,r*.69,null,g.color+'1d')
+ circle(mid,mid,r*.37,null,g.color+'18')
+ const dot=Math.max(.55,Math.min(detail?4:2.8,.48*r/Math.sqrt(m)))
+ const marks=[]
+ for(let i=0;i<m;i++){
+  const n=g.nodes[i],a=i*2.399963229728653,rad=(r-3)*Math.sqrt((i+.5)/m)
+  const x=mid+rad*Math.cos(a),y=mid+rad*Math.sin(a)
+  if(detail&&!skyMatch(n,sky.filter)){circle(x,y,dot,g.color+'25');continue}
+  if(detail)skyPoints.push({x,y,i:n.i})
+  const issue=skyIssue(n)
+  if(issue)marks.push({x,y,issue})
+  else circle(x,y,dot,g.color+(reviewable(n)?'ff':i%4?'b8':'85'))
+ }
+ for(const {x,y,issue} of marks){
+  const color=skyInk[issue],radius=Math.max(detail?4:2.5,dot*1.3)
+  if(issue!=='old')circle(x,y,radius*1.95,color+'44')
+  circle(x,y,radius,color,'#101929')
+ }
+ if(detail)plot.onclick=e=>{
+  const rect=plot.getBoundingClientRect()
+  let distance=14,nearest=null
+  for(const p of skyPoints){
+   const delta=Math.hypot(e.clientX-rect.left-p.x,e.clientY-rect.top-p.y)
+   if(delta<distance){distance=delta;nearest=p}
+  }
+  if(nearest)skyPick(nearest.i)
+ }
+}
 const viewMem={original:{mode:null,views:new Map()},demo:{mode:null,views:new Map()}}
 let jumpStack=[]
 const memoryFor=d=>d===original?viewMem.original:viewMem.demo
@@ -189,6 +424,7 @@ function restoreCard(c){
 }
 function snapshotView(){
  return {mode,yaw,pitch,k,expanded,filter,onlyBad,pendingOnly,reviewFilter,aiFilter,rawFilter,humanFilter,
+  sky:mode===5?{...sky,scroll:focus?sky.scroll:$('sky').scrollTop||0}:null,
   focusKey:nodeKey(focus),history:historyStack.map(nodeKey),visibleKeys:visible.map(nodeKey),page,
   card:captureCard(),treeTop:$('tree').scrollTop||0,treeLeft:$('tree').scrollLeft||0,filterLeft:$('filters').scrollLeft||0}
 }
@@ -199,10 +435,12 @@ function rememberView(){
 function defaultMode(d){return d.nodes.some(n=>n.kind!=='RECORD')?1:0}
 function clearViewMemory(){
  for(const mem of Object.values(viewMem)){mem.mode=null;mem.views.clear()}
+ sky=skyDefault();skyIndex=[];skyPoints=[];$('sky').innerHTML=''
  jumpStack=[]
 }
 function restoreView(state,i,advance=false,modalState=null){
  mode=i
+ if(i===5)sky={...skyDefault(),...state?.sky}
  const old=state?.visibleKeys||[]
  filter=state?.filter||'';onlyBad=!!state?.onlyBad;pendingOnly=!!state?.pendingOnly;reviewFilter=state?.reviewFilter||''
  aiFilter=state?.aiFilter||'';rawFilter=state?.rawFilter||'';humanFilter=state?.humanFilter||''
@@ -246,6 +484,7 @@ function switchTo(i){
 }
 function buildView(i){
  all=db.nodes;edges=db.edges
+ if(i===5){skyIndex=skyGroups(all);return}
  if(i===1){all=all.filter(n=>n.kind!=='RECORD');edges=edges.filter(([a,b])=>a.kind!=='RECORD'&&b.kind!=='RECORD')}
  if(i===2||i===3){
   let buckets=new Map(),pairs=new Map()
@@ -271,7 +510,15 @@ function reset(){yaw=pitch=0;k=1;focus=null;historyStack=[];page=0;refresh()}
 function refresh(options={}){
  const before=options.cardState||captureCard(),oldKeys=options.oldKeys||visible.map(nodeKey)
  const previousKey=options.lostKey||nodeKey(focus),filterLeft=$('filters').scrollLeft||0
- $('nav').innerHTML=tabs.map((s,i)=>button(i===4&&!db.commits.length?'演化':s,'switchTo('+i+')',i===mode?'on':'')).join('')
+ $('nav').innerHTML=[5,0,1,2,3,4].map(i=>button(i===4&&!db.commits.length?'演化':tabs[i],'switchTo('+i+')',i===mode?'on':'')).join('')
+ $('sky').hidden=mode!==5
+ if(mode===5){
+  $('filters').style.display='none'
+  visible=all;links=edges
+  $('tree').hidden=true
+  card();restoreCard(before);restoreModal(options.modal);return
+ }
+ $('sky').innerHTML='';$('sky').className='';skyPoints=[];skyIndex=[]
  const reviewCounts=reviewStats(all),aiCounts=aiStats(all)
  visible=all.filter(n=>(!filter||n.tags.includes(filter))&&(!onlyBad||pulse(n))&&(!pendingOnly||n.pending)&&(!reviewFilter||reviewState(n)===reviewFilter)&&(!aiFilter||(aiFilter==='PENDING'?aiPending(n):aiRelevant(n)&&aiState(n)===aiFilter))&&(!rawFilter||reviewable(n)&&(n.status||'普通知识')===rawFilter)&&(!humanFilter||reviewable(n)&&humanState(n)===humanFilter))
  let set=new Set(visible)
@@ -327,6 +574,10 @@ function choose(i){if(i<0||i>=groups.length)return;filter=filter===groups[i]?'':
 let nearby=new Set(),page=0
 function card(){
  nearby.clear()
+ if(mode===5){
+  renderSky()
+  if(!focus){$('card').innerHTML='';return}
+ }
  let n=focus,html=''
  if(!n){
   html='<b>'+['全部片段与知识','知识网络','领域关系','证据来源'][mode]+'</b><p>'+(!visible.length?'暂无匹配数据，请清除筛选或同步私仓。':mode===3?'连线表示同一节点同时引用两个来源。':mode===2?'连线汇总跨领域关系与多领域归属。':'默认采信 · 未处理冲突闪烁 · 待确认过期红色 · 已确认过期／已备注灰色')+'</p>'
@@ -351,14 +602,14 @@ function card(){
   if(hasReviewFilter()&&visible.length>1)html+=button('下一条','nextReview()','mint')
   html+='<p>'+esc(n.summary)+'</p>'
   if(disputed(n))html+=conflictDetails(n)
-  html+=notePanel(n)+reviewButtons+reviewHistoryPanel(n)
+  html+=notePanel(n)+(reviewButtons?'<div class="reviewButtons">'+reviewButtons+'</div>':'')+reviewHistoryPanel(n)
   if(canReview)html+=button('建立或查看行动','linkedAction(0)','mint')+button('查看归档结果','linkedAction(1)','mint')
   if(n.basis)html+='<p class="mint">'+esc(n.basis)+'</p>'
-  if(n.id&&mode<2){
+  if(n.id&&(mode<2||mode===5)){
    const history=chronology(n)
    if(history.length)html+=button('时间与依据 '+history.length,'historyForFocus()','mint')
   }
-  if(n.kind==='TOPIC'&&n.id&&mode===1){
+  if(n.kind==='TOPIC'&&n.id&&(mode===1||mode===5)){
    const sourceIds=db.edges.filter(([a,b])=>b===n&&a.kind==='RECORD').map(([a])=>a)
    if(sourceIds.length)html+=button('查看记录 '+sourceIds.length,'topicRecords('+n.i+')','on')
   }
@@ -372,6 +623,7 @@ function card(){
 }
 function focusNode(n,toggle=false){
  if(!n||!visible.includes(n))return
+ if(mode===5&&!focus)sky.scroll=$('sky').scrollTop||0
  if(focus===n){if(toggle){focus=null;historyStack=[];page=0;card();schedule()}return}
  if(focus)historyStack.push(focus)
  focus=n;page=0;card();$('card').scrollTop=0;schedule()
@@ -417,7 +669,7 @@ function schedule(){if(!raf)raf=requestAnimationFrame(draw)}
 function emphasis(n){return !focus||!n?0:n===focus?2:nearby.has(n)?1:0}
 function opacity(n){return !focus||emphasis(n)?1:.5}
 function draw(){
- raf=0;if(mode===4||!w)return
+ raf=0;if(mode===4||mode===5||!w)return
  ctx.clearRect(0,0,w,h)
  let cy=Math.cos(yaw),sy=Math.sin(yaw),cx=Math.cos(pitch),sx=Math.sin(pitch),u=Math.min(w,h)*.455*k
  function project(n){
@@ -688,6 +940,9 @@ async function pull(){
  }}
 }
 window.addEventListener('resize',resize)
+window.addEventListener('resize',()=>{
+ if(mode===5&&!focus){sky.scroll=$('sky').scrollTop||0;renderSky()}
+})
 if(window.ResizeObserver)new ResizeObserver(resize).observe(canvas)
 if(remote)lockScreen();else use(parse({origin:'等待私仓同步',nodes:[]}))
 </script></html>

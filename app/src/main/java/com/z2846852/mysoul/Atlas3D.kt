@@ -24,7 +24,15 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
     private var again=false
     private val preferCloud=true
     private var displayed:String?=null
-    private val dialog=Dialog(host)
+    private val dialog=object:Dialog(host){
+        @Deprecated("兼容系统返回键")
+        override fun onBackPressed(){
+            if(!ready){cancel();return}
+            web.evaluateJavascript("window.skyBack?.()"){handled->
+                if(handled!="true"&&isShowing)cancel()
+            }
+        }
+    }
     private val web=WebView(host)
     private val status=TextView(host)
     private var generation=0
@@ -346,6 +354,9 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         val graph=JSONObject(raw)
         graph.remove("aiReviewOrphanHistory")
         for(node in graph.getJSONArray("nodes").objects()){
+            // 共享端只需要知道本次判断是否绑定证据，不发送历史和备注。
+            val latest=node.optJSONArray("reviewHistory")?.optJSONObject(0)
+            node.put("reviewBound",!latest?.optString("evidence_fingerprint").isNullOrEmpty())
             node.remove("reviewHistory");node.remove("legacyChangedFor")
             node.remove("aiReviewHistory")
             node.remove("reviewPending")

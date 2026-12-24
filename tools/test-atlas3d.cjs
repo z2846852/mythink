@@ -262,4 +262,93 @@ const independent=aiState(all[0]);assert.equal(independent,'UNREVIEWED')
 receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[{...staleHuman,reviewStatus:'NO',humanReviewStale:false}]}))
 assert.equal(visible.length,0);assert.equal(humanFilter,'RECHECK');clearFilters();assert.equal(reviewState(all[0]),'NO')
 console.log('Review navigation regressions PASS: continuous review, sync, stale selection, search, tabs, demo and empty filtered queue')
+
+// 星图按主域计数。原文、主题也占一个点，但不能进入知识点的复核队列。
+{
+ const primary='<A>',secondary='B'
+ const dispute={id:'sky-a',title:'<row>',kind:'CLAIM',domains:[primary,secondary,primary],
+  status:'冲突',conflictAt:'2025-04-01T00:00:00Z',sources:[{quote:'<quote>'}]}
+ const fixture={origin:'My Diary',nodes:[
+  dispute,
+  {id:'sky-r',title:'record',topic:primary,kind:'RECORD',status:'冲突'},
+  {id:'sky-t',title:'topic',topic:primary,kind:'TOPIC',status:'疑似过期'},
+  {id:'sky-e',title:'suspected',topic:primary,kind:'CLAIM',status:'疑似过期'},
+  {id:'sky-o',title:'old',topic:primary,kind:'CLAIM',status:'过期',reviewStatus:'NO'},
+  {id:'sky-f',title:'false alarm',topic:primary,kind:'CLAIM',status:'冲突',aiReviewState:'FALSE_POSITIVE',aiReviewCount:1},
+  {id:'sky-q',title:'open question',topic:primary,kind:'CLAIM',status:'待核实'},
+  {id:'sky-s',title:'changed',topic:secondary,kind:'CLAIM',aiReviewState:'STALE',aiReviewCount:1,aiReviewStaleReason:'EVIDENCE'},
+  {id:'sky-h',title:'human edit',topic:secondary,kind:'CLAIM',aiReviewState:'STALE',aiReviewCount:1,aiReviewStaleReason:'HUMAN'},
+  {id:'sky-u',title:'AI dispute',topic:secondary,kind:'CLAIM',aiReviewState:'UNRESOLVED',aiReviewCount:1}
+ ]}
+ const syncSky=()=>assert(receiveAtlas(JSON.stringify(fixture)))
+ const counts=nodes=>{
+  const {all,conflict,expired,old,check}=skyCounts(nodes)
+  return [all,conflict,expired,old,check]
+ }
+ assert(freshFixture(JSON.stringify(fixture)))
+ switchTo(5);assert.equal(mode,5)
+ const disks=skyGroups(db.nodes)
+ assert.deepEqual(disks.map(g=>[g.name,g.nodes.length]),[[primary,7],[secondary,3]])
+ assert.equal(new Set(disks.flatMap(g=>g.nodes.map(n=>n.id))).size,db.nodes.length)
+ assert.deepEqual(counts(db.nodes),[10,2,1,1,2])
+ assert.deepEqual(counts(disks[0].nodes),[7,1,1,1,1])
+ assert($('sky').innerHTML.includes(esc(primary))&&!$('sky').innerHTML.includes(primary))
+ skyOpen(primary);skyFilter('conflict')
+ assert.deepEqual(skyRows().map(n=>n.id),[dispute.id])
+ assert($('sky').innerHTML.includes(esc(dispute.title))&&!$('sky').innerHTML.includes(dispute.title))
+ skyPick(skyRows()[0].i)
+ assert.equal(mode,5);assert.equal(focus.id,dispute.id)
+ assert($('card').innerHTML.includes(esc('<quote>'))&&!$('card').innerHTML.includes('<quote>'))
+ $('noteBody').value='example <draft>'
+ clickAction('card','保存备注');assert.equal(location.href,'atlas-note://node?id=sky-a&inline=1')
+ assert.equal(window.getNote(dispute.id),'example <draft>');window.finishNote(dispute.id,true)
+ back();assert(!focus);assert.deepEqual([mode,sky.domain,sky.filter],[5,primary,'conflict'])
+ // 刷新后第二个领域变为最大，节点下标也改变。仍按原领域和稳定 ID 打开。
+ fixture.nodes.reverse()
+ for(let i=0;i<5;i++)fixture.nodes.push({id:'sky-extra'+i,title:'extra',topic:secondary,kind:'CLAIM'})
+ syncSky();assert.equal(skyGroups(db.nodes)[0].name,secondary)
+ assert.deepEqual([mode,sky.domain,sky.filter],[5,primary,'conflict'])
+ assert.deepEqual(skyRows().map(n=>n.id),[dispute.id])
+ skyPick(skyRows()[0].i);assert.equal(focus,db.nodes.find(n=>n.id===dispute.id))
+ $('noteBody').value='review'
+ clickAction('card','确认');assert.equal(location.href,'atlas-review://node?id=sky-a&decision=OK')
+ assert.equal(window.getNote(dispute.id),'review');window.finishNote(dispute.id,true)
+ Object.assign(dispute,{reviewStatus:'OK',reviewSource:'human',reviewedAt:'2025-04-02T00:00:00Z'})
+ syncSky()
+ assert.deepEqual([mode,sky.domain,sky.filter],[5,primary,'conflict'])
+ assert.equal(skyRows().length,0);assert.equal(counts(db.nodes)[1],1)
+ // 新证据使人工判断失效，同一条重新进入原领域的空队列，保留历史决定。
+ dispute.humanReviewStale=true;dispute.conflictAt='2025-04-03T00:00:00Z';syncSky()
+ assert.deepEqual(skyRows().map(n=>n.id),[dispute.id])
+ assert.equal(skyRows()[0].reviewStatus,'OK')
+ assert.deepEqual(counts(db.nodes),[15,2,1,1,3])
+ // 缺少冲突日期时，只有与当前证据绑定的本人判断可使来源冲突退出队列。
+ const undated={...dispute,conflictAt:'',humanReviewStale:false}
+ assert(activeConflict(undated))
+ undated.reviewHistory=[{source:'human',evidence_fingerprint:'c'.repeat(64)}]
+ assert(!activeConflict(undated))
+ assert(activeConflict({...undated,humanReviewStale:true}))
+ assert(activeConflict({...undated,aiReviewCount:1,aiReviewState:'UNRESOLVED'}))
+ assert(window.skyBack());assert(!focus)
+ assert.equal(skyPoints.length,1)
+ const p=skyPoints[0]
+ $('skyZoom').onclick({clientX:p.x,clientY:p.y})
+ assert.equal(focus.id,dispute.id)
+ assert(window.skyBack());assert(!focus)
+ $('sky').scrollTop=58
+ switchTo(1);switchTo(5)
+ assert.equal($('sky').scrollTop,58)
+ assert.equal(sky.domain,primary)
+ assert(window.skyBack());assert(!sky.list)
+ assert(!window.skyBack())
+ skyFilter('conflict')
+ assert.equal(skyRows().length,2)
+ switchTo(0);assert($('sky').hidden)
+ assert.equal($('filters').style.display,'flex')
+ toggleDemo();switchTo(5)
+ assert.equal(skyCounts(db.nodes).all,20508)
+ assert.equal(skyIndex.reduce((sum,g)=>sum+g.nodes.length,0),20508)
+ assert.equal(skyCounts(db.nodes).conflict,0)
+}
+console.log('Sky regressions PASS: domain counts, escaping, note and review, sync order and evidence changes')
 `)
