@@ -45,6 +45,19 @@ assert(pulse({status:'冲突',reviewStatus:'OK',reviewedAt:'2025-01-01',conflict
 assert.equal(reviewState({reviewRequired:true}), '')
 queueList();assert($('modal').innerHTML.includes('冲突 · one'))
 assert.equal(tint(db.nodes[0]),'#ff545f')
+// Explicit state colours: suspected expiry is red, human-confirmed expiry
+// and annotated conflict grey. A new conflict always deserves a new review.
+for(const status of ['过期','疑似过期']){
+ assert.equal(reviewState({status}),'EXPIRED')
+ assert.equal(tint({status}),'#ff545f')
+ assert.equal(tint({status,reviewStatus:'NO'}),'#aab3c0')
+}
+assert.equal(tint({status:'已说明',col:'#123456'}),'#aab3c0')
+assert.equal(tint({status:'冲突',pending:true}),'#aab3c0')
+assert.equal(tint({status:'冲突',reviewStatus:'NO'}),'#ff545f')
+assert.equal(tint({status:'新事实',reviewStatus:'OK'}),'#45e69d')
+assert.equal(tint({status:'正常',col:'#123456'}),'#123456')
+
 assert.equal(chronology(db.nodes[0]).length,3)
 switchTo(4);assert($('tree').innerHTML.includes('2025-04-12'))
 openRecord(1);assert.equal(focus.id,'b')
@@ -52,6 +65,14 @@ assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[{id:'c',kind:'CLAIM
 select(0);clickAction('card','确认');assert(location.href.endsWith('decision=OK'))
 clickAction('card','过期');assert(location.href.endsWith('decision=NO'))
 assert(!receiveAtlas('{"nodes":[{}]}'))
+assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
+ {id:'expired',kind:'CLAIM',title:'confirmed expiry',status:'疑似过期',reviewStatus:'NO',domains:['one','two']},
+ {id:'suspect',kind:'CLAIM',title:'suspected expiry',status:'疑似过期'},
+ {id:'noted',kind:'CLAIM',title:'noted dispute',status:'已说明'}]})))
+select(0);assert(tint(focus)==='#aab3c0'&&$('card').innerHTML.includes('已确认过期'))
+select(1);assert(tint(focus)==='#ff545f'&&$('card').innerHTML.includes('过期待确认'))
+select(2);assert(tint(focus)==='#aab3c0'&&$('card').innerHTML.includes('已备注 · 待复核'))
+
 assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
  {id:'x',title:'Dream',topic:'A',kind:'CLAIM'},
  {id:'y',title:'Garden',topic:'B',kind:'CLAIM'},

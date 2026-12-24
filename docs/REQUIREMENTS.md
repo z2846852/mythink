@@ -10,3 +10,4 @@
 | THINK-ATLAS-04 | 冲突详情中直接补充说明 | 展示来源与备注框，不用确认或过期代替说明。备注保留原记录并可重试，浏览器只读 | [节点备注](../tools/test-atlas3d.cjs)、[共享](../tools/test-atlas-lan.cjs)、真机 |
 | THINK-ATLAS-05 | 点击节点突出直接关联 | 选中点放大高亮，双向邻居、直连边与标签提亮，其他内容半透明，连续点选保持视角和坐标，快捷入口直接读图谱缓存 | [点选](../tools/test-atlas3d.cjs)、真机 |
 | THINK-DIARY-01 | AI 日记按年、按篇阅读 | 支持卷前回填索引，不将索引计入热力图，保留同日多篇，不显示旧格式警告或写入操作 | [目录与索引](../app/src/test/java/com/z2846852/mysoul/IndexedDiaryTest.kt)、真机 |
+| THINK-ATLAS-06 | 区分过期待确认和已确认过期 | 待确认红色、确认后灰色；冲突未备注红闪、备注待复核灰色，保留原记录与私仓复核状态 | [状态颜色](../tools/test-atlas3d.cjs) |

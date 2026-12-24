@@ -12,7 +12,7 @@ nav{border-bottom:1px solid #203047}nav button{flex:1;padding:10px 0;font-size:1
 b{font-size:17px}small,p{color:#a4b8d1;line-height:1.6;font-size:12px;margin:5px 0;white-space:pre-wrap}
 .row{width:100%;border-bottom:1px solid #293a50;text-align:left;padding:11px 2px;justify-content:space-between}
 #modal,#tree{position:absolute;inset:0;background:#0c1523;overflow:auto;padding:14px;overflow-wrap:anywhere}#modal{z-index:4}input{width:100%;background:#1c2d44;border-radius:9px;margin:8px 0}
-.red{color:#ff8991}.mint{color:#67e3d0}.amber{color:#ffce55}#tree{padding:0 6px}svg{display:block;width:100%}pre{font-size:12px;white-space:pre-wrap}#top button{padding:7px 5px}
+.red{color:#ff8991}.muted{color:#aab3c0}.mint{color:#67e3d0}.amber{color:#ffce55}#tree{padding:0 6px}svg{display:block;width:100%}pre{font-size:12px;white-space:pre-wrap}#top button{padding:7px 5px}
 section{max-width:680px;margin:10vh auto}textarea{width:100%;height:40vh;display:block;padding:14px;font:inherit;line-height:1.7;color:inherit;background:#142339;border:1px solid #35516a;border-radius:12px;margin:15px 0}
 @media(min-width:850px){#card{position:absolute;right:16px;top:145px;width:320px;max-height:calc(100vh - 170px);border:1px solid #293a50;border-radius:16px}main{margin-right:345px}#modal{padding:28px max(28px,calc(50vw - 390px))}nav{max-width:840px}}
 @media(max-width:849px){#card{flex:0 0 clamp(140px,26vh,224px);height:clamp(140px,26vh,224px);max-height:none}}
@@ -68,7 +68,7 @@ const reviewState=n=>{
  if(disputed(n))return n.status==='冲突'?'CONFLICT':''
  if(n.reviewStatus==='NO')return 'NO'
  if(n.reviewStatus==='OK')return 'OK'
- return n.status==='冲突'?'CONFLICT':n.status==='过期'?'EXPIRED':''
+ return ['过期','疑似过期'].includes(n.status)?'EXPIRED':''
 }
 const reviewStats=nodes=>{
  const out={CONFLICT:0,OK:0,NO:0,EXPIRED:0}
@@ -76,7 +76,7 @@ const reviewStats=nodes=>{
  return out
 }
 const pulse=n=>reviewState(n)==='CONFLICT'&&!n.pending
-const tint=n=>pulse(n)?'#ff545f':reviewState(n)==='OK'?'#45e69d':['NO','EXPIRED'].includes(reviewState(n))?'#ff545f':n.pending?'#aab3c0':n.fresh?'#45e69d':n.col
+const tint=n=>pulse(n)?'#ff545f':n.pending||n.status==='已说明'||reviewState(n)==='NO'?'#aab3c0':reviewState(n)==='OK'?'#45e69d':reviewState(n)==='EXPIRED'?'#ff545f':n.fresh?'#45e69d':n.col
 function markReview(decision){
  if(!focus||remote||db!==original||db.origin!=='My Diary'||!reviewable(focus)||disputed(focus))return
  if(decision!=='OK'&&decision!=='NO')return
@@ -164,7 +164,7 @@ function refresh(){
 function toggleDemo(){if(db===original||!original)use(parse(demo()));else use(original)}
 function queueList(){
  const rows=db.nodes.filter(n=>n.status==='冲突')
- modal('冲突记录 · '+rows.length,rows.map(n=>button((n.pending?'已备注 · ':'冲突 · ')+n.title,'openRecord('+n.i+')','row red')).join('')||'<p>没有未处理冲突</p>')
+ modal('冲突记录 · '+rows.length,rows.map(n=>button((n.pending?'已备注 · ':'冲突 · ')+n.title,'openRecord('+n.i+')',n.pending?'row muted':'row red')).join('')||'<p>没有未处理冲突</p>')
 }
 function clearFilters(){filter='';onlyBad=pendingOnly=false;reviewFilter='';reset()}
 function setReviewFilter(value){reviewFilter=reviewFilter===value?'':value;reset()}
@@ -174,17 +174,17 @@ function card(){
  nearby.clear()
  let n=focus,html=''
  if(!n){
-  html='<b>'+['全部片段与知识','知识网络','领域关系','证据来源'][mode]+'</b><p>'+(!visible.length?'暂无匹配数据，请清除筛选或同步私仓。':mode===3?'连线表示同一节点同时引用两个来源。':mode===2?'连线汇总跨领域关系与多领域归属。':'默认采信 · 仅冲突闪烁 · 红色过期 · 绿色已确认或新事实')+'</p>'
+  html='<b>'+['全部片段与知识','知识网络','领域关系','证据来源'][mode]+'</b><p>'+(!visible.length?'暂无匹配数据，请清除筛选或同步私仓。':mode===3?'连线表示同一节点同时引用两个来源。':mode===2?'连线汇总跨领域关系与多领域归属。':'默认采信 · 未处理冲突闪烁 · 待确认过期红色 · 已确认过期／已备注灰色')+'</p>'
   if(db.warnings.length)html+='<p class="red">'+esc(db.warnings.join(' · '))+'</p>'
   if(mode<2)html+='<small>全库 '+db.nodes.length+' 点 / '+db.edges.length+' 线　当前视图按类型和领域筛选</small>'
  }else{
   let rel=[]
   links.forEach(([a,b,t])=>{if(a===n||b===n){let o=a===n?b:a;nearby.add(o);rel.push([o,(a===n?'→ ':'← ')+t+' · '+o.title])}})
   const state=reviewState(n)
-  const reviewLabel=n.status==='已说明'?'已补充说明':state==='OK'?'已确认':state==='NO'||state==='EXPIRED'?'已过期':state==='CONFLICT'?'来源冲突':n.kind==='BLIND_SPOT'||n.status==='待核实'||n.status==='疑似过期'?'保留疑问':reviewable(n)?'默认采信':''
+  const reviewLabel=n.status==='已说明'||(state==='CONFLICT'&&n.pending)?'已备注 · 待复核':state==='OK'?'已确认':state==='NO'?'已确认过期':state==='EXPIRED'?'过期待确认':state==='CONFLICT'?'来源冲突':n.kind==='BLIND_SPOT'||n.status==='待核实'?'保留疑问':reviewable(n)?'默认采信':''
   const canReview=!disputed(n)&&!remote&&db===original&&db.origin==='My Diary'&&reviewable(n)
   const reviewButtons=canReview
-   ?button('确认','markReview("OK")',state==='OK'?'on mint':'mint')+button('过期','markReview("NO")',state==='NO'?'on red':'red')
+   ?button('确认','markReview("OK")',state==='OK'?'on mint':'mint')+button('过期','markReview("NO")',state==='NO'?'on muted':'red')
    :''
   html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.pending?'已备注':'')+'</p><p>'+esc(reviewLabel)+'</p>'+reviewButtons+'<p>'+esc(n.summary)+'</p>'
 
@@ -251,9 +251,9 @@ function draw(){
   ctx.globalAlpha=opacity(n)
   ctx.fillStyle=tint(n)
   if(r<2&&!lit){ctx.fillRect(x-1,y-1,r*1.7,r*1.7);return}
-  if((n.big&&!dense)||lit){ctx.shadowColor=lit?'#60f7db':n.col;ctx.shadowBlur=on?16:lit?8:11}
+  if((n.big&&!dense)||lit){ctx.shadowColor=lit?'#60f7db':tint(n);ctx.shadowBlur=on?16:lit?8:11}
   ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();ctx.shadowBlur=0
-  if(n.second&&!n.bad&&!n.pending&&!n.fresh&&!reviewState(n)){ctx.fillStyle=n.second;ctx.beginPath();ctx.arc(x,y,r,-Math.PI/2,Math.PI/2);ctx.fill()}
+  if(n.second&&!n.bad&&!n.pending&&n.status!=='已说明'&&!n.fresh&&!reviewState(n)){ctx.fillStyle=n.second;ctx.beginPath();ctx.arc(x,y,r,-Math.PI/2,Math.PI/2);ctx.fill()}
   if(lit){
    ctx.beginPath();ctx.arc(x,y,r,0,7)
    ctx.lineWidth=on?2:1.4;ctx.strokeStyle=on?'#ffffff':'#8effed';ctx.stroke()
@@ -360,7 +360,7 @@ function results(limit=60){
 function jump(i){let n=matches[i];closeModal();switchTo(n.kind==='RECORD'?0:1);select(all.indexOf(n))}
 function evidence(){modal('证据与备注',(!remote&&db===original&&focus.id?button('写备注','annotate()','mint'):'')+focus.refs.map(r=>'<div class="row">'+esc(r.label)+' '+esc(r.date)+'</div><p>'+esc(r.locator)+'<br>'+esc(r.quote)+'</p>').join(''))}
 function help(){
- modal('生活知识图谱','<p>私仓同步，离线使用上次缓存。知识点隐藏原始记录，演化按来源日期排列。未操作的记录按原语境采信，不等于本人确认。计划、梦境和推测保留原意。未补充说明的冲突红闪，备注提交后等待核对。冲突下直接写备注，普通节点可在证据中写备注。共享端只读。</p>')
+ modal('生活知识图谱','<p>私仓同步，离线使用上次缓存。知识点隐藏原始记录，演化按来源日期排列。未操作的记录按原语境采信，不等于本人确认。计划、梦境和推测保留原意。未补充说明的冲突红闪，备注提交后转灰等待核对；过期待确认红色、已确认过期灰色。冲突下直接写备注，普通节点可在证据中写备注。共享端只读。</p>')
 }
 function chronology(n){
  const related=new Set([n])
