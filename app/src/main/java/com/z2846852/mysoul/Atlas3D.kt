@@ -323,8 +323,10 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
     }
     private fun shareableGraph(raw:String):String {
         val graph=JSONObject(raw)
+        graph.remove("aiReviewOrphanHistory")
         for(node in graph.getJSONArray("nodes").objects()){
             node.remove("reviewHistory")
+            node.remove("aiReviewHistory")
             node.remove("reviewPending")
         }
         return graph.toString()

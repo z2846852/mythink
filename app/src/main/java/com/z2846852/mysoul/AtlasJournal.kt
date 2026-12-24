@@ -293,7 +293,8 @@ internal class AtlasJournal(context:Context,private val token:String) {
             val graph=JSONObject(String(cache.readFully(),Charsets.UTF_8))
             val pending=pendingReviews()
             AtlasReviewEvents.decorate(graph,AtlasReviewEvents.merge(AtlasReviewEvents.cachedEvents(graph),pending),
-                pending.map{it.id}.toSet()).toString()
+                pending.map{it.id}.toSet())
+            AtlasAIReview.refresh(graph).toString()
         }catch(_:java.io.IOException){null}
     }
     private fun reviewSnapshot():AtlasReviewSnapshot{
@@ -325,8 +326,9 @@ internal class AtlasJournal(context:Context,private val token:String) {
         val event=AtlasReviewEvent(UUID.randomUUID().toString(),nodeId,decision,Instant.now().toString(),note.trim())
         require(AtlasReviewEvents.valid(event))
         val rows=AtlasReviewEvents.merge(pendingReviews(),listOf(event))
-        val updated=AtlasReviewEvents.decorate(graph,AtlasReviewEvents.merge(AtlasReviewEvents.cachedEvents(graph),rows),
-            rows.map{it.id}.toSet()).toString()
+        AtlasReviewEvents.decorate(graph,AtlasReviewEvents.merge(AtlasReviewEvents.cachedEvents(graph),rows),
+            rows.map{it.id}.toSet())
+        val updated=AtlasAIReview.refresh(graph).toString()
         writeReviews(rows)
         updated
     }
@@ -403,10 +405,13 @@ internal class AtlasJournal(context:Context,private val token:String) {
         AtlasReviewDocument.decorate(obj,legacy)
         val remote=AtlasReviewEvents.merge(eventsSnapshot().second,AtlasReviewEvents.legacy(legacy))
         val remoteById=remote.associateBy{it.id}
+        val aiRaw=request(ROOT+PATH+AtlasAIReview.PATH+"?ref=master",token,raw=true,missing=true)
+        val aiEvents=if(aiRaw.isBlank())emptyList() else AtlasAIReview.parse(aiRaw)
         synchronized(lock){
             val local=pendingReviews()
             val pending=local.filter{remoteById[it.id]==null}
             AtlasReviewEvents.decorate(obj,AtlasReviewEvents.merge(remote,local),pending.map{it.id}.toSet())
+            AtlasAIReview.decorate(obj,aiEvents)
             val text=obj.put("origin","My Diary").toString()
             val stream=cache.startWrite()
             try{stream.write(text.toByteArray());cache.finishWrite(stream)}

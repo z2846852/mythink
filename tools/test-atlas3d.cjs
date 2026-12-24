@@ -148,4 +148,33 @@ assert(target)
 d.px=target.x;d.py=target.y-5
 tapPoint(d)
 assert.equal(focus,c,'A lit label must win over a background point')
+
+// AI review status is independent from source flag and human history.
+const aiRows=[{event_id:'a2',node_id:'exp',status:'FALSE_POSITIVE',reviewed_at:'2026-01-02T00:00:00Z',model:'synthetic <model>',basis:'independent check',graph_sha:'a'.repeat(40),evidence_fingerprint:'b'.repeat(64),evidence:[{locator:'fixture',quote:'<evidence>'}]},{event_id:'a1',node_id:'exp',status:'UNRESOLVED',reviewed_at:'2026-01-01T00:00:00Z',model:'older fixture',basis:'historical outcome',graph_sha:'a'.repeat(40),evidence_fingerprint:'b'.repeat(64),evidence:[{locator:'fixture',quote:'old'}]}]
+assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
+{id:'exp',title:'false alarm',kind:'CLAIM',topic:'One',status:'疑似过期',aiReviewState:'FALSE_POSITIVE',aiReviewCount:2,aiReviewHistory:aiRows},
+{id:'fresh',title:'unreviewed conflict',kind:'CLAIM',topic:'One',status:'冲突',aiReviewState:'UNREVIEWED'},
+{id:'stale',title:'changed source',kind:'CLAIM',topic:'Two',aiReviewState:'STALE',aiReviewCount:1,aiReviewStaleReason:'EVIDENCE'},
+{id:'human',title:'human revision',kind:'CLAIM',topic:'Two',reviewStatus:'NO',aiReviewState:'STALE',aiReviewCount:1,aiReviewStaleReason:'HUMAN'},
+{id:'verified',title:'verified clue',kind:'CLAIM',topic:'One',status:'疑似过期',aiReviewState:'VERIFIED',aiReviewCount:1},
+{id:'ordinary',title:'ordinary',kind:'CLAIM',topic:'Two',aiReviewState:'UNREVIEWED'},
+{id:'live',title:'still conflict',kind:'CLAIM',topic:'Two',aiReviewState:'UNRESOLVED',aiReviewCount:1}
+],edges:[]})))
+const stats=aiStats(db.nodes)
+assert.deepEqual(stats,{PENDING:4,UNREVIEWED:1,VERIFIED:1,FALSE_POSITIVE:1,UNRESOLVED:1,STALE:2,HISTORY:6})
+assert.equal(tint(all[0]),all[0].domainCol)
+assert(pulse(all[1])&&pulse(all[2])&&!pulse(all[3])&&pulse(all[6]))
+assert.equal(tint(all[3]),'#aab3c0')
+select(0)
+assert($('card').innerHTML.includes('原始线索：疑似过期')&&$('card').innerHTML.includes('AI独立复核：误报'))
+assert($('card').innerHTML.includes('synthetic &#60;model&#62;')&&$('card').innerHTML.includes('&#60;evidence&#62;')&&!$('card').innerHTML.includes('<evidence>'))
+assert($('card').innerHTML.includes('AI 复核历史 2 笔'))
+all[0].pending=true
+assert.equal(aiState(all[0]),'STALE');assert.equal(tint(all[0]),'#aab3c0')
+all[0].pending=false
+setAiFilter('PENDING');assert.deepEqual(visible.map(n=>n.id).sort(),['fresh','human','live','stale'])
+reviewFilters();assert($('modal').innerHTML.includes('原始线索')&&$('modal').innerHTML.includes('本人决定')&&$('modal').innerHTML.includes('AI历史 6 笔'))
+changeReviewFilter('human','NO');assert.deepEqual(visible.map(n=>n.id),['human'])
+changeReviewFilter('raw','普通知识');assert.deepEqual(visible.map(n=>n.id),['human'])
+clearFilters();closeModal();assert.equal(visible.length,7)
 `)
