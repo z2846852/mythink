@@ -17,6 +17,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check mobile atlas state with synthetic graphs
+        run: node tools/test-atlas3d.cjs
+      - name: Check read-only LAN atlas refresh and lock
+        run: node tools/test-atlas-lan.cjs
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

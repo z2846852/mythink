@@ -26,12 +26,8 @@ internal class HorizonLocal(private val context:Context){
             .put("confirmed",JSONObject(HorizonHistory.encode(s.confirmed))).put("seen",s.remoteSeen)
         require(prefs.edit().putString("reaction_state_v1",next.toString()).commit()){"无法保存本机茧房记录"}
     }
-    fun catalog():List<HorizonFacts.Entry>{
-        val saved=prefs.getString("facts_catalog_v1",null)?.let{runCatching{HorizonFacts.parse(it)}.getOrNull()}
-        return saved?:runCatching{
-            context.assets.open("cocoon/facts-v1.json").bufferedReader(Charsets.UTF_8).use{HorizonFacts.parse(it.readText())}
-        }.getOrElse{HorizonFacts.entries}
-    }
+    fun catalog():List<HorizonFacts.Entry> =
+        prefs.getString("facts_catalog_v1",null)?.let(HorizonFacts::parse).orEmpty()
     fun saveCatalog(raw:String){
         HorizonFacts.parse(raw)
         require(prefs.edit().putString("facts_catalog_v1",raw).commit()){"无法保存下载的卡片"}

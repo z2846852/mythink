@@ -76,6 +76,23 @@ internal object AtlasAIReview {
         rows.forEach(::valid)
         return rows
     }
+    /** A missing optional file is normal on first use, but not evidence that previously
+     * read events never existed. Do not combine an inconsistent cloud ledger with its
+     * cached predecessor or upload a repair. Always rebind to today's evidence/decision. */
+    fun fromCloud(graph:JSONObject,events:List<JSONObject>,previous:JSONObject?):JSONObject{
+        val known=previous?.let(::cachedEvents).orEmpty()
+        val byId=events.associateBy{it.getString("event_id")}
+        val regressed=known.any{old->
+            val remote=byId[old.getString("event_id")]
+            remote==null||token(remote)!=token(old)
+        }
+        if(regressed){
+            val warnings=graph.optJSONArray("warnings")?:JSONArray().also{graph.put("warnings",it)}
+            val message="云端 AI 复核历史缺少或改写旧记录，保留上次读到的历史；按本次证据重新核对，不回写。"
+            if((0 until warnings.length()).none{warnings.optString(it)==message})warnings.put(message)
+        }
+        return decorate(graph,if(regressed)known else events)
+    }
     fun decorate(graph:JSONObject,events:List<JSONObject>):JSONObject{
         val byNode=events.sortedWith(order).groupBy{it.getString("node_id")}
         val nodes=graph.getJSONArray("nodes").objects()

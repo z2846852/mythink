@@ -31,7 +31,7 @@ section{max-width:680px;margin:10vh auto}textarea{width:100%;height:40vh;display
 .skyBar b{flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.3}
 .skyBar button,.skyLine button,.skyReturn{color:#7de3d4;padding:9px 5px;font-size:13px;white-space:nowrap}
 .skyBar span{font-size:12px;color:#98b3cf}
-.skyStats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:5px 0;background:#122339e6;border:1px solid #243952;border-radius:15px;max-width:740px;margin:auto}
+.skyStats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));padding:5px 0;background:#122339e6;border:1px solid #243952;border-radius:15px;max-width:740px;margin:auto}
 .skyStats button{display:grid;gap:3px;padding:4px 0;font-size:12px;line-height:1.4;color:var(--ink);font-variant-numeric:tabular-nums}
 .skyStats strong{font-size:20px;font-weight:600;line-height:1.25}
 .skyStats .on{box-shadow:inset 0 -2px var(--ink);background:#21354e}
@@ -61,6 +61,7 @@ section{max-width:680px;margin:10vh auto}textarea{width:100%;height:40vh;display
 .skyGrid.compact{gap:5px 0}
 .compact .skyDisc .name{font-size:11px}
 .compact .skyDisc .num{font-size:12px;flex-wrap:wrap;justify-content:center}
+@media(max-width:479px){.skyStats{grid-template-columns:repeat(3,minmax(0,1fr))}.skyStats button{min-height:42px}}
 @media(max-width:359px){.skyWrap{padding-inline:7px}.skyStats button,.skyDisc .name{font-size:11px}.skyLine{font-size:11px}}
 </style>
 <nav id="nav"></nav><div id="sky" hidden></div><div id="top"></div><div id="filters"></div>
@@ -113,8 +114,9 @@ const humanState=n=>n.humanReviewStale?'RECHECK':n.reviewStatus||'NONE'
 const mutedDecision=s=>['NO','DENIED','MISATTRIBUTED','UNVERIFIED'].includes(s)
 // Raw graph flags, human revisions, and verified AI reviews are independent dimensions.
 const aiLabels={UNREVIEWED:'未复核',VERIFIED:'已证实',FALSE_POSITIVE:'误报',UNRESOLVED:'仍有冲突',STALE:'复核失效'}
-const aiState=n=>(n.pending||n.reviewPending)&&n.aiReviewCount>0?'STALE':Object.hasOwn(aiLabels,n.aiReviewState)?n.aiReviewState:'UNREVIEWED'
-const aiRelevant=n=>reviewable(n)&&(n.bad||n.status==='已说明'||n.pending||n.reviewPending||!!n.reviewStatus||n.aiReviewCount>0)
+// The native ledger compares evidence and human-event IDs. A note or a network receipt is neither.
+const aiState=n=>Object.hasOwn(aiLabels,n.aiReviewState)?n.aiReviewState:'UNREVIEWED'
+const aiRelevant=n=>reviewable(n)&&(n.bad||n.status==='已说明'||!!n.reviewStatus||n.aiReviewCount>0)
 const aiPending=n=>aiRelevant(n)&&['UNREVIEWED','UNRESOLVED','STALE'].includes(aiState(n))
 const aiStats=nodes=>{
  const counts={PENDING:0,UNREVIEWED:0,VERIFIED:0,FALSE_POSITIVE:0,UNRESOLVED:0,STALE:0,HISTORY:0}
@@ -134,16 +136,29 @@ const reviewState=n=>{
 }
 const reviewStats=nodes=>{
  const out={RECHECK:0,CONFLICT:0,OK:0,NO:0,DENIED:0,MISATTRIBUTED:0,UNVERIFIED:0,EXPIRED:0}
- for(const n of nodes){const state=reviewState(n);if(state)out[state]++}
+ for(const n of nodes){if(!reviewable(n))continue;const state=reviewState(n);if(state)out[state]++}
  return out
 }
 const reviewedConflict=n=>n.status==='冲突'&&!activeConflict(n)&&aiState(n)!=='FALSE_POSITIVE'
-const staleEvidence=n=>aiState(n)==='STALE'&&n.aiReviewStaleReason!=='HUMAN'
-const pulse=n=>(n.humanReviewStale&&n.status==='冲突')||(reviewState(n)==='CONFLICT'||staleEvidence(n))&&!n.pending&&!n.reviewPending
+const staleEvidence=n=>aiState(n)==='STALE'&&['EVIDENCE','BOTH'].includes(n.aiReviewStaleReason)
+const evidenceChanged=n=>!!n.humanReviewStale||staleEvidence(n)
+// Unfinished note processing is not an unsent upload or a new decision. A later
+// dated source conflict or unresolved AI review must not be muted by an older note.
+function notedConflict(n){
+ if(evidenceChanged(n)||aiState(n)==='FALSE_POSITIVE')return false
+ const active=activeConflict(n)
+ if(!active)return n.status==='已说明'&&!n.reviewStatus&&aiState(n)!=='VERIFIED'
+ if(!n.pending&&!n.hasNote)return false
+ const newer=t=>Number.isFinite(n.pendingNoteAt)&&Date.parse(t)>n.pendingNoteAt
+ return !newer(n.conflictAt)&&!(aiState(n)==='UNRESOLVED'&&newer(n.aiReviewHistory?.[0]?.reviewed_at))
+}
+const pulse=n=>n.kind!=='RECORD'&&n.kind!=='TOPIC'&&
+ ((evidenceChanged(n)&&(n.status==='冲突'||staleEvidence(n)))||
+ (reviewState(n)==='CONFLICT'&&!notedConflict(n)))
 const tint=n=>pulse(n)||n.humanReviewStale?'#ff545f':
- n.pending||n.reviewPending||mutedDecision(n.reviewStatus)||(aiState(n)==='STALE'&&n.aiReviewStaleReason==='HUMAN')?'#aab3c0':
+ notedConflict(n)||mutedDecision(n.reviewStatus)||(aiState(n)==='STALE'&&n.aiReviewStaleReason==='HUMAN')?'#aab3c0':
  aiState(n)==='FALSE_POSITIVE'?(n.domainCol||n.col):
- n.status==='已说明'||reviewedConflict(n)?'#aab3c0':reviewState(n)==='OK'?'#45e69d':reviewState(n)==='EXPIRED'?'#ff545f':n.fresh?'#45e69d':n.col
+ reviewedConflict(n)?'#aab3c0':reviewState(n)==='OK'?'#45e69d':reviewState(n)==='EXPIRED'?'#ff545f':n.fresh?'#45e69d':n.col
 function markReview(decision){
  if(!focus||remote||db!==original||db.origin!=='My Diary'||!reviewable(focus)||saving.has(focus.id))return
  if(!(Object.hasOwn(decisionLabels,decision)))return
@@ -154,7 +169,7 @@ function linkedAction(code){
  const verb=['draft','result'][code]
  if(focus&&db===original&&!remote&&db.origin==='My Diary'&&reviewable(focus)&&['draft','result'].includes(verb))location.href='atlas-action://node?id='+encodeURIComponent(focus.id)+'&do='+verb
 }
-function annotate(){if(focus&&db===original&&!remote)location.href='atlas-note://node?id='+encodeURIComponent(focus.id)}
+function annotate(){if(focus&&reviewable(focus)&&db===original&&!remote&&db.origin==='My Diary')location.href='atlas-note://node?id='+encodeURIComponent(focus.id)}
 const drafts=new Map(),saving=new Map()
 let myNotes=[]
 function rememberNote(value){if(focus)drafts.set(focus.id,value)}
@@ -185,7 +200,7 @@ function notePanel(n){
 }
 function aiReviewPanel(n){
  const state=aiState(n),latest=n.aiReviewHistory?.[0]
- let html='<p class="mint">AI独立复核：'+esc(aiLabels[state])+(state==='STALE'?' · '+esc(n.pending||n.reviewPending||n.aiReviewStaleReason==='HUMAN'?'人工修订待核对':'证据已变，原复核不再适用'):'')+'</p>'
+ let html='<p class="mint">AI独立复核：'+esc(aiLabels[state])+(state==='STALE'?' · '+esc(({HUMAN:'本人判断已变',EVIDENCE:'证据已变，原复核不再适用',BOTH:'证据和本人判断均已变化'})[n.aiReviewStaleReason]||'原复核待重新核对'):'')+'</p>'
  if(!latest||remote)return html
  const event=r=>'<p class="mint">'+esc(aiLabels[r.status]||r.status)+' · '+esc(r.model)+' · '+esc(r.reviewed_at)+'</p><p>'+esc(r.basis)+'</p><small>原资料版本 '+esc(r.graph_sha)+' · 证据指纹 '+esc(r.evidence_fingerprint)+'</small>'+((Array.isArray(r.evidence)?r.evidence:[]).map(e=>'<blockquote><b>'+esc(e.locator)+'</b><br>'+esc(e.quote)+'</blockquote>').join(''))
  html+='<details data-section="ai-latest"><summary>最新 AI 依据（'+esc(latest.model)+'）</summary>'+event(latest)+'</details>'
@@ -198,21 +213,25 @@ function reviewHistoryPanel(n){
 }
 window.noteRows=rows=>{
  myNotes=rows
- window.noteIds(rows.filter(r=>r.pending).map(r=>r.id))
+ const waiting=rows.filter(r=>r.pending),dates=new Map(),noted=new Set(rows.map(r=>r.id))
+ for(const r of rows){const t=Date.parse(r.date);if(Number.isFinite(t))dates.set(r.id,Math.max(t,dates.get(r.id)??-Infinity))}
+ window.noteIds(waiting.map(r=>r.id),dates,noted)
 }
-window.noteIds=ids=>{
- queued=new Set(ids)
+let noteDates=new Map(),noteTargets=new Set()
+const applyNote=n=>{n.pending=queued.has(n.id);n.hasNote=noteTargets.has(n.id);n.pendingNoteAt=noteDates.get(n.id)}
+window.noteIds=(ids,dates=new Map(),noted=new Set(ids))=>{
+ queued=new Set(ids);noteDates=dates;noteTargets=noted
  if(!original)return
  if(mode===5&&!focus)sky.scroll=$('sky').scrollTop||0
- original.nodes.forEach(n=>n.pending=queued.has(n.id))
+ original.nodes.forEach(applyNote)
  if(db===original&&(mode<2||mode===5))refresh({advance:true,modal:captureModal()})
 }
 // Keep navigation state independent from the downloaded data object. Stable IDs,
 // not old array indices or object references, identify points across replacements.
 const nodeKey=n=>!n?null:n.id?'node:'+n.id:'bucket:'+n.title
 // 每个节点只按第一领域计一次，复用详情页的人工和 AI 复核状态。
-const skyLabels={all:'全部',conflict:'冲突',expired:'过期待核',old:'已过期',check:'待复核'}
-const skyInk={all:'#d8e8fd',conflict:'#ff806d',expired:'#ffce69',old:'#a9b5c8',check:'#c5a4ff'}
+const skyLabels={all:'全部',conflict:'冲突',expired:'过期待核',old:'已过期',check:'待复核',noted:'已备注待复核'}
+const skyInk={all:'#d8e8fd',conflict:'#ff806d',expired:'#ffce69',old:'#a9b5c8',check:'#c5a4ff',noted:'#a9b5c8'}
 const skyColors=['#5bd9cd','#67baff','#b29bff','#75cfe2','#9ad88c','#e69fc3','#87aaff','#66dabb']
 const skyDefault=()=>({domain:null,filter:'all',list:false,limit:50,scroll:0,overview:0,discs:48,compact:true})
 let sky=skyDefault(),skyIndex=[],skyPoints=[]
@@ -234,14 +253,15 @@ function skyMatch(n,key){
  if(key==='all')return true
  if(!reviewable(n))return false
  if(key==='conflict')return reviewState(n)==='CONFLICT'
+ if(key==='noted')return notedConflict(n)
  if(key==='expired')return reviewState(n)==='EXPIRED'
  if(key==='old')return humanState(n)==='NO'
- if(key==='check')return n.humanReviewStale||staleEvidence(n)||(n.status==='待核实'&&!n.reviewStatus&&!['VERIFIED','FALSE_POSITIVE'].includes(aiState(n)))
+ if(key==='check')return evidenceChanged(n)||(n.status==='待核实'&&!n.reviewStatus&&!['VERIFIED','FALSE_POSITIVE'].includes(aiState(n)))
  return false
 }
-const skyPriority=['conflict','expired','check','old']
+const skyPriority=['noted','conflict','expired','check','old']
 function skyCounts(nodes){
- const counts={all:nodes.length,conflict:0,expired:0,old:0,check:0}
+ const counts={all:nodes.length,conflict:0,expired:0,old:0,check:0,noted:0}
  for(const n of nodes)for(const key of skyPriority)if(skyMatch(n,key))counts[key]++
  return counts
 }
@@ -249,7 +269,7 @@ const skyIssue=n=>skyPriority.find(key=>skyMatch(n,key))
 const skyGroup=()=>skyIndex.find(g=>g.name===sky.domain)
 const skyScope=()=>sky.domain===null?db.nodes:skyGroup()?.nodes||[]
 function skyRows(){
- const rank=n=>({conflict:0,expired:1,check:2,old:4})[skyIssue(n)]??(reviewable(n)?3:n.kind==='TOPIC'?5:6)
+ const rank=n=>({conflict:0,expired:1,check:2,noted:3,old:4})[skyIssue(n)]??(reviewable(n)?3:n.kind==='TOPIC'?5:6)
  return skyScope().filter(n=>skyMatch(n,sky.filter)).map(n=>({n,r:rank(n)}))
   .sort((a,b)=>a.r-b.r||a.n.i-b.n.i).map(x=>x.n)
 }
@@ -286,7 +306,7 @@ window.skyBack=()=>{
  return true
 }
 function skyHelp(){
- modal('星图怎么看','<p>一点代表一个图谱节点。按第一领域归盘，全部标签留在详情。圆盘按总量排序，小盘保留最小尺寸，数字是实际条数。</p><p>点圆盘查看领域，点数字筛选，再点放大的盘中亮点或列表条目查看原文。主题和记录仅计入总量。</p><p>冲突沿用当前来源与复核判定。过期待核表示仍需判断，已过期表示当前有效的人工过期判断。待复核包括证据变化和未确认的待核实知识，可能与其他项重叠。</p><p>只保存备注不会关闭冲突。人工复核保留原始证据和历史，新证据可让问题重新出现。共享端只读。</p>')
+ modal('星图怎么看','<p>一点代表一个图谱节点。按第一领域归盘，全部标签留在详情。圆盘按总量排序，小盘保留最小尺寸，数字是实际条数。</p><p>点圆盘查看领域，点数字筛选，再点放大的盘中亮点或列表条目查看原文。主题和记录仅计入总量。</p><p>冲突沿用当前来源与复核判定。过期待核表示仍需判断，已过期表示当前有效的人工过期判断。待复核包括证据变化和未确认的待核实知识，可能与其他项重叠。</p><p>只保存备注不会关闭冲突或使 AI 误报结论失效。待独立复核的冲突备注可在「已备注待复核」查看。人工复核保留原始证据和历史，新证据可让问题重新出现。共享端只读。</p>')
 }
 function skyStats(nodes){
  const counts=skyCounts(nodes)
@@ -310,7 +330,8 @@ function skyRow(n){
   for(const key of skyPriority)if(skyMatch(n,key))meta.push(skyLabels[key])
   if(n.humanReviewStale||staleEvidence(n))meta.push('证据已变化')
   if(n.reviewStatus&&!n.humanReviewStale&&n.reviewStatus!=='NO')meta.push('人工'+decisionLabels[n.reviewStatus])
-  if(n.pending||n.reviewPending)meta.push('待同步')
+  if(n.pending)meta.push('备注处理中')
+  if(n.reviewPending)meta.push('人工判断待同步')
  }
  const color=skyInk[skyIssue(n)]||'#9db7d2'
  return '<button class="row" onclick="skyPick('+n.i+')">'+esc(n.title)+'<small style="color:'+color+'">'+esc(meta.join(' · '))+'</small></button>'
@@ -386,7 +407,7 @@ function paintDisc(plot,g,detail){
  }
  for(const {x,y,issue} of marks){
   const color=skyInk[issue],radius=Math.max(detail?4:2.5,dot*1.3)
-  if(issue!=='old')circle(x,y,radius*1.95,color+'44')
+  if(issue!=='old'&&issue!=='noted')circle(x,y,radius*1.95,color+'44')
   circle(x,y,radius,color,'#101929')
  }
  if(detail)plot.onclick=e=>{
@@ -455,7 +476,7 @@ function restoreView(state,i,advance=false,modalState=null){
 window.receiveAtlas=raw=>{
  try{
   const d=parse(JSON.parse(raw)),old=original,same=!!old&&old.origin===d.origin
-  d.nodes.forEach(n=>n.pending=queued.has(n.id))
+  d.nodes.forEach(applyNote)
   if(same&&db===old){
    const state=snapshotView(),modalState=captureModal()
    original=d;db=d
@@ -464,7 +485,7 @@ window.receiveAtlas=raw=>{
    // A background sync must not pull the user back from an explicit demo view.
    original=d
   }else{
-   if(old&&old.origin!==d.origin){drafts.clear();saving.clear();queued.clear();myNotes=[];d.nodes.forEach(n=>n.pending=false)}
+   if(old&&old.origin!==d.origin){drafts.clear();saving.clear();queued.clear();noteDates.clear();noteTargets.clear();myNotes=[];d.nodes.forEach(applyNote)}
    clearViewMemory();closeModal();original=d;db=d
    restoreView(null,defaultMode(d),false)
   }
@@ -519,8 +540,8 @@ function refresh(options={}){
   card();restoreCard(before);restoreModal(options.modal);return
  }
  $('sky').innerHTML='';$('sky').className='';skyPoints=[];skyIndex=[]
- const reviewCounts=reviewStats(all),aiCounts=aiStats(all)
- visible=all.filter(n=>(!filter||n.tags.includes(filter))&&(!onlyBad||pulse(n))&&(!pendingOnly||n.pending)&&(!reviewFilter||reviewState(n)===reviewFilter)&&(!aiFilter||(aiFilter==='PENDING'?aiPending(n):aiRelevant(n)&&aiState(n)===aiFilter))&&(!rawFilter||reviewable(n)&&(n.status||'普通知识')===rawFilter)&&(!humanFilter||reviewable(n)&&humanState(n)===humanFilter))
+ visible=all.filter(n=>matchesView(n))
+ const conflicts=conflictRows(visible),aiCounts=aiStats(all.filter(n=>matchesView(n,'ai')))
  let set=new Set(visible)
  if(!focus||!set.has(focus)){
   focus=null
@@ -534,10 +555,10 @@ function refresh(options={}){
  historyStack=historyStack.filter(n=>set.has(n)&&n!==focus)
  links=edges.filter(([a,b])=>set.has(a)&&set.has(b))
  let count=mode===4?(db.commits.length?db.commits.length+' 提交':'按记录日期浏览'):visible.length+' 点 · '+links.length+' 线'
- const reviewSummary=mode<2?((reviewCounts.CONFLICT?' · 冲突 '+reviewCounts.CONFLICT:'')+(aiCounts.PENDING?' · AI待复核 '+aiCounts.PENDING:'')) : ''
+ const reviewSummary=mode<2?((conflicts.length?' · 冲突 '+conflicts.length:'')+(aiCounts.PENDING?' · AI待复核 '+aiCounts.PENDING:'')) : ''
  $('top').innerHTML='<span id="counter">'+esc(db.origin)+' · '+count+esc(reviewSummary)+(syncNotice?' · '+esc(syncNotice):'')+'</span>'+(db===original?'':button('返回资料','toggleDemo()','mint'))+button('搜索','search()')+button('说明','help()')+(remote?button('刷新','pull()')+button('断开','lockScreen()'):'')
  $('filters').style.display=mode===4?'none':'flex'
- const reviewControls=mode<2&&reviewCounts.CONFLICT?button('冲突 '+reviewCounts.CONFLICT,'queueList()','red'):''
+ const reviewControls=mode<2&&conflicts.length?button('冲突 '+conflicts.length,'queueList()','red'):''
  const aiControls=mode<2&&db===original&&db.origin==='My Diary'?button('AI待复核 '+aiCounts.PENDING,'setAiFilter("PENDING")',aiFilter==='PENDING'?'on':'mint')+button('复核筛选'+((aiFilter||rawFilter||humanFilter)?' · 已选':''),'reviewFilters()',(aiFilter||rawFilter||humanFilter)?'on':'mint'):''
  $('filters').innerHTML=reviewControls+button('全部','clearFilters()',!filter&&!onlyBad&&!pendingOnly&&!reviewFilter&&!aiFilter&&!rawFilter&&!humanFilter?'on':'')+aiControls+(filter&&!groups.includes(filter)?button(filter+' · 无匹配',"filter='';refresh()",'on'):'')+groups.map((g,i)=>'<button class="'+(filter===g?'on':'')+'" onclick="choose('+i+')"><i style="background:'+palette[i%7]+'"></i>'+esc(g)+'</button>').join('')
  $('filters').scrollLeft=filterLeft
@@ -546,12 +567,25 @@ function refresh(options={}){
  card();restoreCard(before);resize();restoreModal(options.modal)
 }
 function toggleDemo(){if(db===original||!original)use(parse(demo()));else use(original)}
+// The current view is the universe for badges, rows and detail navigation. In a
+// multi-axis filter, an axis's menu counts what selecting its value would show.
+function matchesView(n,except='',scope={filter,onlyBad,pendingOnly,reviewFilter,aiFilter,rawFilter,humanFilter}){
+ return inView(n,scope,except)
+}
+function inView(n,{filter,onlyBad,pendingOnly,reviewFilter,aiFilter,rawFilter,humanFilter},except=''){
+ return (!filter||n.tags.includes(filter))&&(!onlyBad||pulse(n))&&(!pendingOnly||n.pending)&&
+  (!reviewFilter||(reviewable(n)&&reviewState(n)===reviewFilter))&&
+  (except==='ai'||!aiFilter||(aiFilter==='PENDING'?aiPending(n):aiRelevant(n)&&aiState(n)===aiFilter))&&
+  (except==='raw'||!rawFilter||(reviewable(n)&&(n.status||'普通知识')===rawFilter))&&
+  (except==='human'||!humanFilter||(reviewable(n)&&humanState(n)===humanFilter))
+}
+const conflictRows=nodes=>nodes.filter(n=>skyMatch(n,'conflict'))
 function queueList(){
- const rows=db.nodes.filter(activeConflict)
- modal('冲突记录 · '+rows.length,rows.map(n=>button(((n.pending||n.reviewPending)?'已备注 · ':'冲突 · ')+n.title,'openRecord('+n.i+')',(n.pending||n.reviewPending)?'row muted':'row red')).join('')||'<p>没有未处理冲突</p>',{kind:'queue'})
+ const rows=conflictRows(visible)
+ modal('当前视图冲突 · '+rows.length,rows.map(n=>button((notedConflict(n)?'已备注 · ':'冲突 · ')+n.title,'openRecord('+n.i+')',notedConflict(n)?'row muted':'row red')).join('')||'<p>没有未处理冲突</p>',{kind:'queue'})
 }
 function clearFilters(){filter='';onlyBad=pendingOnly=false;reviewFilter='';aiFilter=rawFilter=humanFilter='';refresh()}
-function setAiFilter(value){aiFilter=aiFilter===value?'':value;reviewFilter='';onlyBad=pendingOnly=false;refresh()}
+function setAiFilter(value){aiFilter=aiFilter===value?'':value;refresh()}
 function changeReviewFilter(axis,value){
  const scroll=$('modal').scrollTop||0
  if(axis==='ai')setAiFilter(value)
@@ -560,14 +594,14 @@ function changeReviewFilter(axis,value){
  reviewFilters();$('modal').scrollTop=scroll
 }
 function reviewFilters(){
- const nodes=db.nodes.filter(reviewable),c=aiStats(nodes)
+ const scope=axis=>all.filter(n=>reviewable(n)&&matchesView(n,axis)),raw=scope('raw'),human=scope('human'),c=aiStats(scope('ai'))
  const f=(axis,key,label,active,count)=>button(label+' '+count,'changeReviewFilter('+JSON.stringify(axis)+','+JSON.stringify(key)+')',active?'on':'muted')
  const rawStates=['普通知识','冲突','疑似过期','过期','待核实','已说明','新事实'],humanStates={RECHECK:'证据待重审',NONE:'未作决定',...decisionLabels}
  modal('复核筛选 · 三项可组合',
- '<p>原始线索（不改原文）</p>'+rawStates.map(k=>f('raw',k,k,rawFilter===k,nodes.filter(n=>(n.status||'普通知识')===k).length)).join('')+
- '<p>本人决定</p>'+Object.entries(humanStates).map(([k,label])=>f('human',k,label,humanFilter===k,nodes.filter(n=>humanState(n)===k).length)).join('')+
+ '<p>原始线索（不改原文）</p>'+rawStates.map(k=>f('raw',k,k,rawFilter===k,raw.filter(n=>(n.status||'普通知识')===k).length)).join('')+
+ '<p>本人决定</p>'+Object.entries(humanStates).map(([k,label])=>f('human',k,label,humanFilter===k,human.filter(n=>humanState(n)===k).length)).join('')+
  '<p>当前 AI 复核</p>'+f('ai','PENDING','待处理',aiFilter==='PENDING',c.PENDING)+Object.entries(aiLabels).map(([k,v])=>f('ai',k,v,aiFilter===k,c[k])).join('')+
- '<p class="mint">AI历史 '+(db.aiReviewTotal??c.HISTORY)+' 笔'+(db.aiReviewOrphanCount?'（旧节点历史 '+db.aiReviewOrphanCount+' 笔）':'')+'，不计入当前待处理数量。</p>'+button('清除全部筛选','clearFilters();closeModal()','mint'),{kind:'review-filters'})
+ '<p class="mint">全库 AI历史 '+(db.aiReviewTotal??aiStats(db.nodes).HISTORY)+' 笔'+(db.aiReviewOrphanCount?'（旧节点历史 '+db.aiReviewOrphanCount+' 笔）':'')+'，不计入当前待处理数量。</p>'+button('清除全部筛选','clearFilters();closeModal()','mint'),{kind:'review-filters'})
 }
 function setReviewFilter(value){reviewFilter=reviewFilter===value?'':value;refresh()}
 function choose(i){if(i<0||i>=groups.length)return;filter=filter===groups[i]?'':groups[i];refresh()}
@@ -584,19 +618,19 @@ function card(){
   if(jumpStack.length)html+=button('返回上个视图','back()','mint')
   if(hasReviewFilter()&&visible.length)html+=button('开始／继续复核','nextReview()','mint')
   if(db.warnings.length)html+='<p class="red">'+esc(db.warnings.join(' · '))+'</p>'
-  if(mode<2){html+='<small>全库 '+db.nodes.length+' 点 / '+db.edges.length+' 线　当前视图按类型和领域筛选</small>';if(db===original&&db.origin==='My Diary'){const c=aiStats(db.nodes);html+='<p>AI 当前待处理 '+c.PENDING+'（未复核 '+c.UNREVIEWED+' · 仍冲突 '+c.UNRESOLVED+' · 失效 '+c.STALE+'）</p><p>当前已证实 '+c.VERIFIED+' · 误报 '+c.FALSE_POSITIVE+'；历史复核 '+(db.aiReviewTotal??c.HISTORY)+' 笔（非待处理数）</p>'}}
+  if(mode<2){html+='<small>全库 '+db.nodes.length+' 点 / '+db.edges.length+' 线　当前视图按类型和领域筛选</small>';if(db===original&&db.origin==='My Diary'){const c=aiStats(db.nodes);html+='<p>全库 AI 当前待处理 '+c.PENDING+'（未复核 '+c.UNREVIEWED+' · 仍冲突 '+c.UNRESOLVED+' · 失效 '+c.STALE+'）</p><p>当前已证实 '+c.VERIFIED+' · 误报 '+c.FALSE_POSITIVE+'；历史复核 '+(db.aiReviewTotal??aiStats(db.nodes).HISTORY)+' 笔（非待处理数）</p>'}}
  }else{
   let rel=[]
   links.forEach(([a,b,t])=>{if(a===n||b===n){let o=a===n?b:a;nearby.add(o);rel.push([o,(a===n?'→ ':'← ')+t+' · '+o.title])}})
   const state=reviewState(n)
-  const reviewLabel=n.humanReviewStale?'当前证据待人工复核（上次判断保留在历史中）':n.reviewPending?'人工复核 · 待同步':reviewedConflict(n)?'来源冲突 · 人工'+(decisionLabels[n.reviewStatus]||'复核')+' · 待证据核对':n.status==='已说明'||(state==='CONFLICT'&&n.pending)?'已备注 · 待复核':state==='OK'?'已确认':state==='NO'?'已确认过期':state==='DENIED'?'人工否认':state==='MISATTRIBUTED'?'人工标记归属错误':state==='UNVERIFIED'?'人工标记证据不足':state==='EXPIRED'?'过期待确认':state==='CONFLICT'?'来源冲突':n.kind==='BLIND_SPOT'||n.status==='待核实'?'保留疑问':reviewable(n)?'默认采信':''
+  const reviewLabel=n.humanReviewStale?'当前证据待人工复核（上次判断保留在历史中）':n.reviewPending?'人工复核 · 待同步':reviewedConflict(n)?'来源冲突 · 人工'+(decisionLabels[n.reviewStatus]||'复核')+' · 待证据核对':notedConflict(n)?'已备注 · 待复核':state==='OK'?'已确认':state==='NO'?'已确认过期':state==='DENIED'?'人工否认':state==='MISATTRIBUTED'?'人工标记归属错误':state==='UNVERIFIED'?'人工标记证据不足':state==='EXPIRED'?'过期待确认':state==='CONFLICT'?'来源冲突':n.kind==='BLIND_SPOT'||n.status==='待核实'?'保留疑问':reviewable(n)?'默认采信':''
   const canReview=!remote&&db===original&&db.origin==='My Diary'&&reviewable(n)
   const reviewButtons=canReview
    ?Object.entries(decisionLabels).map(([key,label])=>button(label,'markReview("'+key+'")',!n.humanReviewStale&&n.reviewStatus===key?'on mint':key==='OK'?'mint':'muted')).join('')
    :''
   html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.pending?'已备注':'')+'</p><p>'+esc(reviewLabel)+'</p>'
   if(n.reviewStatus&&state==='CONFLICT')html+='<p>上次人工复核：'+esc(decisionLabels[n.reviewStatus]||'未知')+' · 新证据仍需核对</p>'
-  else if(n.status==='冲突')html+='<p>原来源仍有冲突，等待证据核对；人工决定不等于客观结论。</p>'
+  else if(n.status==='冲突')html+=aiState(n)==='FALSE_POSITIVE'?'<p>保留原始冲突标记；本次 AI 判为误报，不计入当前冲突。</p>':'<p>原来源保留冲突线索；人工决定不等于客观结论。</p>'
   if(n.reviewStatus&&state!=='CONFLICT')html+='<p>人工最新：'+esc(decisionLabels[n.reviewStatus]||'未知')+(n.status?' · AI状态：'+esc(n.status):'')+'</p>'
   if(reviewable(n)){html+='<p>原始线索：'+esc(n.status||'普通知识')+' · 人工判断：'+esc(decisionLabels[n.reviewStatus]||'未作决定')+'</p>'+aiReviewPanel(n)}
   if(hasReviewFilter()&&visible.length>1)html+=button('下一条','nextReview()','mint')
@@ -614,7 +648,7 @@ function card(){
    if(sourceIds.length)html+=button('查看记录 '+sourceIds.length,'topicRecords('+n.i+')','on')
   }
   if(n.members)html+=button('浏览 '+n.members.length+' 个节点','search(true)','on')
-  if(n.refs.length||(!remote&&db===original&&n.id))html+=button(n.refs.length?'证据 '+n.refs.length:'出处与备注','evidence()','on')
+  if(n.refs.length||(!remote&&db===original&&reviewable(n)))html+=button(n.refs.length?'证据 '+n.refs.length:'出处与备注','evidence()','on')
   html+=rel.slice(0,page+24).map(([o,t])=>button(t,'select('+all.indexOf(o)+')','row mint')).join('')
   if(rel.length>page+24)html+=button('更多关系','page+=24;card()','mint')
  }
@@ -819,7 +853,7 @@ function results(limit=60){
 function jump(i){jumpToNode(matches[i])}
 function evidence(){
  if(!focus)return
- modal('证据与备注',(!remote&&db===original&&focus.id?button('写备注','annotate()','mint'):'')+focus.refs.map(r=>'<div class="row">'+esc(r.label)+' '+esc(r.date)+'</div><p>'+esc(r.locator)+'<br>'+esc(r.quote)+'</p>').join(''),{kind:'evidence',key:nodeKey(focus)})
+ modal('证据与备注',(!remote&&db===original&&db.origin==='My Diary'&&reviewable(focus)?button('写备注','annotate()','mint'):'')+focus.refs.map(r=>'<div class="row">'+esc(r.label)+' '+esc(r.date)+'</div><p>'+esc(r.locator)+'<br>'+esc(r.quote)+'</p>').join(''),{kind:'evidence',key:nodeKey(focus)})
 }
 function captureModal(){
  if($('modal').hidden!==false||!modalContext)return null
@@ -920,7 +954,7 @@ async function send(path,body){
  return s
 }
 function lockScreen(message='请核对手机显示的证书指纹，再输入本次配对码。'){
- ++pullGeneration;session='';syncNotice='';original=null;db=null;clearViewMemory();closeModal();drafts.clear();saving.clear();queued.clear();myNotes=[];matches=[];candidates=[];hit=[];labelHits=[];nearby.clear()
+ ++pullGeneration;session='';syncNotice='';original=null;db=null;clearViewMemory();closeModal();drafts.clear();saving.clear();queued.clear();noteDates.clear();noteTargets.clear();myNotes=[];matches=[];candidates=[];hit=[];labelHits=[];nearby.clear()
  db=parse({origin:'未连接',nodes:[]});restoreView(null,1,false)
  $('tree').innerHTML=''
  $('modal').hidden=false

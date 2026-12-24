@@ -12,9 +12,9 @@ internal object ThinkLastTab {
     const val BACKUP = "album_backup"
     private val mainTabs = setOf(0, 2, 3, 4, 5, 6, 7)
     fun main(n: Int) = "main:" + (n.takeIf { it in mainTabs } ?: 0)
-    fun mainIndex(tab: String?) = tab?.takeIf { it.startsWith("main:") }?.removePrefix("main:")?.toIntOrNull()?.takeIf { it in mainTabs } ?: 0
+    fun mainIndex(tab: String?) = if(tab=="main:6")3 else tab?.takeIf { it.startsWith("main:") }?.removePrefix("main:")?.toIntOrNull()?.takeIf { it in mainTabs } ?: 0
     fun valid(tab: String?) = tab in setOf(GALLERY, COMPUTER, BACKUP) ||
-        (tab?.startsWith("main:") == true && tab == main(mainIndex(tab)))
+        (tab?.startsWith("main:") == true && (tab=="main:6" || tab == main(mainIndex(tab))))
     fun read(c: Context): String = c.getSharedPreferences("think_last_tab", Context.MODE_PRIVATE)
         .getString("entry", null)?.takeIf(::valid) ?: main(0)
     fun save(c: Context, tab: String) {

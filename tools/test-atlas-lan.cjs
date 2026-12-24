@@ -39,10 +39,11 @@ for(const rejected of [false,true]){
  const requests=[];global.fetch=()=>new Promise(resolve=>requests.push(resolve))
  const old=pull(),recent=pull()
  const reply=title=>({ok:true,text:async()=>JSON.stringify({nodes:[{id:'d',title,kind:'CLAIM'}]})})
- requests[1](reply('Latest'));await recent
+ requests[1](reply('LAN_CANARY_0826'));await recent
  requests[0](rejected?{ok:false,status:403,text:async()=>'old'}:reply('Outdated'));await old
- assert.equal(session,'SYNTHETIC');assert.equal(db.nodes[0].title,'Latest')
+ assert.equal(session,'SYNTHETIC');assert.equal(db.nodes[0].title,'LAN_CANARY_0826')
 }
+clearFilters();select(0); assert($('card').innerHTML.includes('LAN_CANARY_0826'))
 // An explicitly rejected pairing token still locks and releases local view state.
 global.fetch=async()=>({ok:false,status:403,text:async()=>'forbidden'})
 await pull();assert(!session);assert.equal(db.nodes.length,0)
@@ -50,6 +51,47 @@ lockScreen()
 assert.equal(db.nodes.length,0)
 assert.equal(skyIndex.length,0);assert.equal(skyPoints.length,0);assert.equal($('sky').innerHTML,'')
 assert(!session)
+
+// Private display state must not outlive the LAN pairing, including cached search and detail panels.
+for(const id of ['card','modal','top','filters','sky','tree']){
+ const html=$(id).innerHTML||''
+ assert(!html.includes('LAN_CANARY_0826'),'locked LAN still renders prior field: '+id)
+}
+assert.equal(focus,null);assert.equal(historyStack.length,0)
+assert.equal(matches.length,0);assert.equal(candidates.length,0);assert.equal(drafts.size,0)
+assert.equal(myNotes.length,0);assert.equal(saving.size,0)
+
 console.log('Remote UI PASS')
 })()`)
 run(assert).catch(e=>{console.error(e);process.exitCode=1})
+
+// Native boundary that the browser cannot observe: a configured token is not consent
+// to export old notes. Keep all automatic entry points read-only. This call-site
+// guard complements the executed Kotlin receiveSources fixture (off-line, no writes).
+{
+ const android='app/src/main/java/com/z2846852/mysoul/'
+ const kt=name=>fs.readFileSync(android+name+'.kt','utf8')
+ const readFn=(text,name)=>{
+  const begin=new RegExp('\\bfun\\s+'+name+'\\(').exec(text)
+  assert(begin,'missing function: '+name)
+  const start=text.indexOf('{',begin.index);let depth=0
+  for(let i=start;i<text.length;i++){if(text[i]==='{')depth++;else if(text[i]==='}'&&--depth===0)return text.slice(start,i+1)}
+  assert.fail('unclosed '+name)
+ }
+ const host=kt('Atlas3D'),intake=kt('CocoonGraphIntake'),wire=kt('CocoonIntake')
+ const load=readFn(host,'loadCache'),pull=readFn(intake,'pull'),confirm=readFn(host,'confirmLegacyBackup')
+ const automatic=[...load.matchAll(/\bsync\(([^)]*)\)/g)].map(x=>x[1].replace(/\s+/g,''))
+ assert(automatic.length>0&&automatic.every(x=>x==='allowUpload=false'),'open with or without cache must be read-only')
+ assert(!/\b(upload|backupLocalOnce)\s*\(/.test(pull),'migration refresh must not publish local snapshots')
+ const allPrivateUploads=(intake.match(/\bcloud\.upload\s*\(/g)||[]).length
+ assert.equal(allPrivateUploads,1,'there must be exactly one authorized publishing path')
+ assert(/\bcloud\.upload\s*\(/.test(readFn(intake,'backupLocalOnce')))
+ assert.equal((host.match(/CocoonGraphIntake\.backupLocalOnce\s*\(/g)||[]).length,1)
+ assert(/setPositiveButton\("备份这一次"\)[\s\S]+CocoonGraphIntake\.backupLocalOnce\s*\(/.test(confirm))
+ assert(/setNegativeButton\("取消",null\)/.test(confirm))
+ for(const fetchName of ['download','oldSources']){
+  const code=readFn(wire,fetchName)
+  assert(!/\b(upload|backupLocalOnce)\s*\(|"PUT"|\bbody\s*=/.test(code),'private '+fetchName+' must only read source files')
+ }
+ console.log('PASS native atlas: cached and cold opens read only; old records need a separate affirmative export.')
+}

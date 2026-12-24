@@ -27,6 +27,17 @@ internal object CorrectionDecisions {
     }
     fun forSource(rows:List<CorrectionDecision>,id:String)=merge(rows.filter{it.source==id}).reversed()
     fun decision(rows:List<CorrectionDecision>)=rows.firstOrNull{it.kind!="EVIDENCE"}
+    // Each list is one event's decisions, newest first. A denial retires the preceding wording;
+    // evidence never changes a verdict and a later confirm cannot revive withdrawn wording.
+    fun currentRevision(newestFirst:List<CorrectionDecision>)=newestFirst.asSequence()
+        .takeWhile{it.kind!="DENY"}.firstOrNull{it.kind=="REVISE"}
+    fun bySource(rows:List<CorrectionDecision>)=merge(rows).asReversed().groupBy{it.source}
+    fun verdictLabel(rows:List<CorrectionDecision>):String=when(decision(rows)?.kind){
+        "DENY"->"本人已否认"
+        "REVISE"->"本人已修正"
+        "CONFIRM"->if(currentRevision(rows)!=null)"本人已确认修正版" else "本人已确认原解读"
+        else->"本人未确认"
+    }
     fun parse(raw:String):List<CorrectionDecision>{
         require(raw.toByteArray(Charsets.UTF_8).size<=MAX_BYTES)
         val obj=JSONObject(raw);require(obj.getInt("schema")==1 && obj.getString("type")=="mythink_human_correction_decisions")

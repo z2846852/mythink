@@ -33,6 +33,18 @@ internal class AtlasCorrections private constructor(
 ){
     val newestFirst=events.values.sortedWith(compareByDescending<CorrectionEvent>{it.at}.thenBy{it.id})
 
+    // Identity is the event ID, not its timestamp or the group that supplied the source.
+    // parse verifies single successors, existing parents, and acyclic revision chains.
+    private val successors=events.values.mapNotNull{e->e.supersedes?.let{it to e}}.toMap()
+    val currentVersions=newestFirst.filter{it.id !in successors}
+    val olderVersions=newestFirst.filter{it.id in successors}
+    val sourceGroupCount=currentVersions.map{it.group}.distinct().size
+    fun successor(id:String)=successors[id]
+    fun currentVersion(id:String):CorrectionEvent{
+        var e=events.getValue(id)
+        while(true){ e=successor(e.id)?:return e }
+    }
+
     fun requireExtensionOf(old:AtlasCorrections){
         require(old.messages.all{(id,m)->messages[id]==m} && old.events.all{(id,e)->events[id]==e})
     }

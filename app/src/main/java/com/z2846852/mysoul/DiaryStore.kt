@@ -127,6 +127,10 @@ internal class DiaryStore(context:Context) {
         save(s.copy(books=s.books.map{if(it.name==target.name)it.copy(draft=next)else it},trash=s.trash.filter{it.id!=item.id}))
     }
     @Synchronized fun accept(expected:Book?,next:Book){acceptTogether(listOf(expected to next))}
+    @Synchronized fun acceptAutomatic(expected:List<Book>,changes:List<Pair<Book?,Book>>){
+        DiaryAutomaticRead.requireUnchanged(expected,load().books)
+        if(changes.isNotEmpty())acceptTogether(changes)
+    }
     @Synchronized fun acceptTogether(changes:List<Pair<Book?,Book>>,syncedJots:Set<String> = emptySet()){
         val s=load()
         check(changes.all{(old,next)->s.books.firstOrNull{it.name==next.name}==old}){"本地日记已变化，保留草稿，请重试"}
@@ -316,6 +320,20 @@ internal class DiaryRemote(context:Context,private val token:String, private val
             original to DiaryStore.Book(original.name,conflict.incoming.sha,conflict.incoming.text,next)
         }
         store.acceptTogether(changes)
+    }
+    /** Automatic refresh reads only books from one immutable head. No PUT/PATCH, no jots or finance write. */
+    fun automaticPull(store:DiaryStore,expected:List<DiaryStore.Book>):Outcome {
+        val loaded=DiaryAutomaticRead.run(expected,store::books,fetch={
+            val branch=checkPrivate()
+            val head=checkedSha(jsonRequest("GET","/git/ref/heads/"+enc(branch)).getJSONObject("object").getString("sha"))
+            buildMap {
+                for(name in DiaryFormat.books){
+                    val incoming=if(name=="AI日记")remoteFile(path(name),head,optional=true)?:continue else remote(name,head)
+                    put(name,incoming)
+                }
+            }
+        },accept=store::acceptAutomatic)
+        return Outcome(0,loaded,emptyList())
     }
     /** One non-force Git ref update for every changed book, including cross-book moves. */
     fun sync(store:DiaryStore,includeJots:Boolean=true,onlyJots:Boolean=false,refreshFinance:Boolean=false):Outcome {

@@ -15,6 +15,40 @@ class AtlasAIReviewTest {
         .put("evidence_fingerprint",AtlasAIReview.fingerprint(n)).put("human_event_id",human)
         .put("basis","synthetic review basis").put("evidence",JSONArray().put(JSONObject().put("locator","example").put("quote","source")))
     private fun parse(vararg rows:JSONObject)=AtlasAIReview.parse(JSONObject().put("schema_version",1).put("events",JSONArray(rows.toList())).toString())
+    @Test fun firstMissingAiFileIsOptionalAndAConflictIsNotAnAuthorityToMergeLedgers(){
+        val n=node();val event=row(n);val second=row(n,"test-later","UNRESOLVED","2026-01-02T00:00:00Z")
+        val first=AtlasAIReview.fromCloud(graph(node()),emptyList(),null)
+        assertFalse(first.has("warnings"));assertEquals(0,first.getInt("aiReviewTotal"))
+        val full=AtlasAIReview.fromCloud(graph(node()),parse(event,second),first)
+        assertFalse(full.has("warnings"));assertEquals(2,full.getInt("aiReviewTotal"))
+        val changed=JSONObject(event.toString()).put("basis","an incompatible synthetic claim")
+        for(incomplete in listOf(parse(event), parse(changed,second))){
+            val now=AtlasAIReview.fromCloud(graph(node()),incomplete,full)
+            assertEquals(2,now.getInt("aiReviewTotal"))
+            assertEquals("UNRESOLVED",now.getJSONArray("nodes").getJSONObject(0).getString("aiReviewState"))
+            assertTrue(now.has("warnings"));assertFalse(now.toString().contains("an incompatible synthetic claim"))
+            val restored=AtlasAIReview.fromCloud(graph(node()),parse(second,event),now)
+            assertFalse(restored.has("warnings"));assertEquals(2,restored.getInt("aiReviewTotal"))
+        }
+        // Event whose node is temporarily absent remains historical across another device read/restart.
+        val orphans=AtlasAIReview.fromCloud(JSONObject().put("nodes",JSONArray()),emptyList(),full)
+        assertEquals(2,orphans.getInt("aiReviewOrphanCount"))
+        val returned=AtlasAIReview.fromCloud(graph(node()),parse(second,event),JSONObject(orphans.toString()))
+        assertFalse(returned.has("warnings"));assertEquals(2,returned.getInt("aiReviewTotal"))
+    }
+    @Test fun missingRemoteAiLedgerKeepsHistoryButCannotReviewNewEvidence(){
+        val original=node();val prior=graph(original);val event=row(original)
+        AtlasAIReview.decorate(prior,parse(event))
+        val changed=node().put("summary","synthetic changed evidence")
+        val current=graph(changed)
+        // This is the no-file/rollback path taken after an earlier successful receipt.
+        AtlasAIReview.fromCloud(current, emptyList(), prior)
+        assertEquals(1,current.getInt("aiReviewTotal"))
+        assertEquals("STALE",changed.getString("aiReviewState"))
+        assertEquals("EVIDENCE",changed.getString("aiReviewStaleReason"))
+        assertFalse(changed.has("reviewStatus"))
+        assertTrue(current.getJSONArray("warnings").getString(0).contains("云端 AI"))
+    }
     @Test fun fingerprintIsCrossLanguageAndIgnoresDisplayFields(){
         val n=node()
         assertEquals("55c04a6128e0c7f11f816c9cca59845e4fb5f27d69823c2aff9f3678de6d7c8f",AtlasAIReview.fingerprint(n))

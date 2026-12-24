@@ -173,7 +173,7 @@ assert($('card').innerHTML.includes('原始线索：疑似过期')&&$('card').in
 assert($('card').innerHTML.includes('synthetic &#60;model&#62;')&&$('card').innerHTML.includes('&#60;evidence&#62;')&&!$('card').innerHTML.includes('<evidence>'))
 assert($('card').innerHTML.includes('AI 复核历史 2 笔'))
 all[0].pending=true
-assert.equal(aiState(all[0]),'STALE');assert.equal(tint(all[0]),'#aab3c0')
+assert.equal(aiState(all[0]),'FALSE_POSITIVE');assert.equal(tint(all[0]),all[0].domainCol)
 all[0].pending=false
 setAiFilter('PENDING');assert.deepEqual(visible.map(n=>n.id).sort(),['fresh','human','live','stale'])
 reviewFilters();assert($('modal').innerHTML.includes('原始线索')&&$('modal').innerHTML.includes('本人决定')&&$('modal').innerHTML.includes('AI历史 6 笔'))
@@ -351,4 +351,74 @@ console.log('Review navigation regressions PASS: continuous review, sync, stale 
  assert.equal(skyCounts(db.nodes).conflict,0)
 }
 console.log('Sky regressions PASS: domain counts, escaping, note and review, sync order and evidence changes')
+// Independent QA06: a counter, its button, the rows and the globe are the same question.
+{
+ const outcomes=[]
+ const check=(name,fn)=>{try{fn();console.log('PASS',name)}catch(e){outcomes.push(name+': '+e.message);console.error('FAIL',outcomes.at(-1))}}
+ const fixture={origin:'My Diary',nodes:[
+  {id:'a-issue',kind:'CLAIM',topic:'A',title:'InScopeIssue',status:'冲突'},
+  {id:'a-false',kind:'CLAIM',topic:'A',title:'TaggedFalse',status:'冲突',aiReviewState:'FALSE_POSITIVE',aiReviewCount:1},
+  {id:'b-issue',kind:'CLAIM',topic:'B',title:'ForeignIssue',status:'冲突'},
+  {id:'a-record',kind:'RECORD',topic:'A',title:'NonReviewable',status:'冲突'},
+  {id:'a-topic',kind:'TOPIC',topic:'A',title:'TopicWithoutClaim',status:'冲突'}
+ ]}
+ const mount=()=>{window.noteRows([]);assert(freshFixture(JSON.stringify(fixture)));switchTo(1);clearFilters();closeModal()}
+ check('scoped conflicts: header, button, queue and primary-domain globe agree',()=>{
+  mount()
+  for(const flip of [false,true]){
+   if(flip){fixture.nodes.reverse();assert(receiveAtlas(JSON.stringify(fixture)));switchTo(1)}
+   filter='A';refresh()
+   assert($('top').innerHTML.includes('冲突 1'),'header must report one reviewable A conflict')
+   assert($('filters').innerHTML.includes('>冲突 1</button>'),'filter button must report one conflict')
+   queueList();const list=$('modal').innerHTML
+   assert(list.includes('InScopeIssue')&&!['ForeignIssue','TaggedFalse','NonReviewable','TopicWithoutClaim'].some(x=>list.includes(x)),'conflict queue contains other domain or non-reviewable records')
+   closeModal();switchTo(5);skyOpen('A');skyFilter('conflict');assert.deepEqual(skyRows().map(n=>n.id),['a-issue'])
+   skyPick(skyRows()[0].i);assert.equal(focus.id,'a-issue');back();assert.deepEqual([sky.domain,sky.filter],['A','conflict'])
+  }
+ })
+ check('private note pending, synced, missing: no invented AI status or color',()=>{
+  mount()
+  for(const stage of ['pending','synced','absent']){
+   const note={id:'a-false',text:'synthetic only',date:'2026-09-01T00:00:00Z',state:stage,pending:stage==='pending'}
+   window.noteRows(stage==='absent'?[]:[note])
+   const n=db.nodes.find(n=>n.id==='a-false')
+   assert.equal(aiState(n),'FALSE_POSITIVE',stage+': a note is not an AI review')
+   assert.equal(tint(n),n.domainCol||n.col,stage+': false-positive retains domain color')
+   assert(!pulse(n)&&!skyMatch(n,'conflict')&&!skyMatch(n,'check')&&!skyMatch(n,'noted'))
+  }
+ })
+ check('noted unresolved vs new evidence vs expired: visibly different, provenance retained',()=>{
+  mount();const n=()=>db.nodes.find(n=>n.id==='a-issue')
+  window.noteRows([{id:'a-issue',text:'synthetic scope note',date:'2026-09-01T00:00:00Z',state:'已同步',pending:false}])
+  assert(skyMatch(n(),'noted')&&skyMatch(n(),'conflict'),'noted does not mean resolved')
+  assert.equal(tint(n()),'#aab3c0');assert(!pulse(n()))
+  for(const reason of ['EVIDENCE','BOTH']){
+   Object.assign(n(),{aiReviewState:'STALE',aiReviewStaleReason:reason,aiReviewCount:1})
+   assert(!skyMatch(n(),'noted')&&skyMatch(n(),'check')&&pulse(n()),reason+' must re-alert against an older note')
+   assert.equal(tint(n()),'#ff545f')
+  }
+  Object.assign(n(),{status:'过期',aiReviewState:'UNREVIEWED',aiReviewCount:0,reviewStatus:'NO',humanReviewStale:false})
+  assert(skyMatch(n(),'old')&&!skyMatch(n(),'noted'));assert(!pulse(n()));assert.equal(tint(n()),'#aab3c0')
+ })
+ check('real import edges: empty, singleton, twenty thousand, reversed ids',()=>{
+  window.noteRows([])
+  for(const size of [0,1,20000]){
+   const source={origin:'My Diary',nodes:Array.from({length:size},(_,i)=>({
+    id:'entry-'+i,title:'synthetic '+i,kind:'CLAIM',domains:[i%2?'A':'B','cross'],
+    status:i%1000===0?'冲突':'正常'
+   }))}
+   assert(freshFixture(JSON.stringify(source)));switchTo(5)
+   const count=Math.ceil(size/1000)
+   assert.equal(skyCounts(db.nodes).all,size);assert.equal(skyCounts(db.nodes).conflict,count)
+   assert.equal(skyIndex.reduce((acc,g)=>acc+g.nodes.length,0),size)
+   skyHome();skyFilter('conflict');const ids=skyRows().map(n=>n.id).sort()
+   assert.equal(ids.length,count)
+   if(size){skyPick(skyRows()[0].i);const id=focus.id;source.nodes.reverse()
+    assert(receiveAtlas(JSON.stringify(source)));assert.equal(focus.id,id)
+    assert(window.skyBack());assert.equal(sky.filter,'conflict');assert.deepEqual(skyRows().map(n=>n.id).sort(),ids)}
+  }
+ })
+ assert.equal(outcomes.length,0,outcomes.join(' | '))
+}
+
 `)

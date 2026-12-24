@@ -19,12 +19,40 @@ class CorrectionDecisionTest {
         assertEquals(revised,CorrectionDecisions.decision(CorrectionDecisions.forSource(merged,"fixture")))
         assertNull(CorrectionDecisions.decision(listOf(evidence)))
     }
+    @Test fun denialRetiresOldRevisionWithoutDeletingItsHistory(){
+        val r=row(1,"REVISE","first revision");val extra=row(2,"EVIDENCE","same fixture")
+        val deny=row(3,"DENY");val lost=CorrectionDecisions.forSource(listOf(r,extra,deny),"fixture")
+        assertEquals(deny,CorrectionDecisions.decision(lost))
+        assertNull(CorrectionDecisions.currentRevision(lost))
+        val again=CorrectionDecisions.forSource(lost+row(4,"CONFIRM"),"fixture")
+        assertNull(CorrectionDecisions.currentRevision(again)) // don't resurrect a withdrawn sentence
+        assertTrue(r in lost && extra in lost)
+    }
+    @Test fun laterConfirmationAppliesToTheSecondRevisionOnly(){
+        val a=row(1,"REVISE","old");val b=row(2,"REVISE","new");val c=row(3,"CONFIRM")
+        val d=row(4,"EVIDENCE","new detail")
+        val view=CorrectionDecisions.forSource(listOf(d,b,c,a),"fixture")
+        assertEquals(c,CorrectionDecisions.decision(view));assertEquals(b,CorrectionDecisions.currentRevision(view))
+    }
+
     @Test fun rejectSameEventIdWithDifferentContentAndEmptyEvidence(){
         val row=row(1,"DENY")
         assertTrue(runCatching{CorrectionDecisions.merge(listOf(row),listOf(row.copy(note="changed")))}.isFailure)
         assertTrue(runCatching{row(2,"EVIDENCE")}.isFailure)
         assertTrue(runCatching{row(2,"REVISE"," ")}.isFailure)
         assertTrue(runCatching{row(2,"AUTO_CONFIRM")}.isFailure)
+    }
+    @Test fun cachedAndRefreshedViewsUseOnlyThisVersionsDecisions(){
+        val old=row(1,"DENY",source="previous")
+        val revise=row(2,"REVISE","scoped wording");val evidence=row(3,"EVIDENCE","source");val yes=row(4,"CONFIRM")
+        val local=CorrectionDecisions.bySource(listOf(old,evidence,revise))
+        val fresh=CorrectionDecisions.bySource(CorrectionDecisions.parse(CorrectionDecisions.encode(listOf(yes,evidence,old,revise))))
+        assertEquals("本人已修正",CorrectionDecisions.verdictLabel(local.getValue("fixture")))
+        assertEquals("本人已确认修正版",CorrectionDecisions.verdictLabel(fresh.getValue("fixture")))
+        assertEquals("本人已否认",CorrectionDecisions.verdictLabel(fresh.getValue("previous")))
+        assertEquals("本人未确认",CorrectionDecisions.verdictLabel(emptyList()))
+        assertEquals(revise,CorrectionDecisions.currentRevision(fresh.getValue("fixture")))
+        assertEquals(listOf(yes,evidence,revise),fresh.getValue("fixture"))
     }
     @Test fun handoffKeyIndependentOfTitleOrDevice(){
         assertNotEquals(ActionBridge.taskId("a"),ActionBridge.taskId("b"))

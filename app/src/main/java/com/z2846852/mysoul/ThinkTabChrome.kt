@@ -27,7 +27,6 @@ internal object ThinkTabChrome {
         Tab(ThinkLastTab.GALLERY, "相册", "▧"),
         Tab(ThinkLastTab.BACKUP, "备份", "⇧"),
         Tab(ThinkLastTab.main(3), "认知", "◇"),
-        Tab(ThinkLastTab.main(6), "茧房", "✧"),
         Tab(ThinkLastTab.main(5), "财务", "¥"),
         Tab(ThinkLastTab.main(7), "TXT", "▥")
     )

@@ -48,6 +48,51 @@ class AtlasCorrectionsTest {
         assertThrows(Exception::class.java){read(doc)}
     }
 
+    @Test fun onlyRevisionHeadsAreCurrentEvenIfAnOlderRowHasLaterClock(){
+        val doc=fixture()
+        val events=doc.getJSONArray("events")
+        fun copy(id:String)=JSONObject(doc.event().toString()).put("id",id)
+        events.put(copy("independent")) // same source group and message: real second event, not another witness
+        events.put(copy("revision").put("supersedes","first").put("at","2024-12-31T00:00:00Z"))
+        val parsed=read(doc)
+        assertEquals(listOf("independent","revision"),parsed.currentVersions.map{it.id})
+        assertEquals(3,parsed.events.size)
+        assertEquals(1,parsed.sourceGroupCount)
+        assertEquals(listOf("first"),parsed.olderVersions.map{it.id})
+        assertEquals("revision",parsed.currentVersion("first").id)
+        assertNull(parsed.successor("independent"))
+    }
+
+    @Test fun reopeningReorderedSnapshotPreservesEveryVersionsOwnOriginalMessage(){
+        val doc=fixture()
+        val earlier=read(doc)
+        val messages=doc.getJSONArray("messages")
+        val revisionMsg=JSONObject(doc.message(1).toString()).put("id","new-message")
+            .put("message_id","new-source-id").put("text","context + revised")
+            .put("self_quotes",JSONArray().put("revised"))
+        messages.put(revisionMsg)
+        val start=doc.event()
+        val mid=JSONObject(start.toString()).put("id","middle").put("supersedes","first")
+        val last=JSONObject(mid.toString()).put("id","last").put("supersedes","middle")
+            .put("quote","revised").put("correction_id","new-message").put("node_id","no-local-node")
+        doc.put("events",JSONArray().put(last).put(start).put(mid))
+        val fresh=AtlasCorrections.parse(doc.toString())
+        fresh.requireExtensionOf(earlier)
+        assertEquals("last",fresh.currentVersion("first").id)
+        assertEquals(mid.getString("id"),fresh.successor("first")?.id)
+        assertEquals("middle",fresh.events.getValue("last").supersedes)
+        val oldMessage=fresh.messages.getValue(fresh.events.getValue("first").correction)
+        val newMessage=fresh.messages.getValue(fresh.events.getValue("last").correction)
+        assertEquals("msg-c",oldMessage.message)
+        assertEquals(listOf("<example>"),oldMessage.selfQuotes)
+        assertEquals("new-source-id",newMessage.message)
+        assertEquals(listOf("revised"),newMessage.selfQuotes)
+        assertEquals(oldMessage.link(),newMessage.link()) // Same conversation, different messages.
+        assertEquals("ai_summary",fresh.messages.getValue("a").origin)
+        assertNull(fresh.messages.getValue("a").model)
+        assertNotNull(newMessage.link()) // No graph node lookup required to reach the original.
+    }
+
     @Test fun rejectsUnattributedQuotesBrokenLinksAndCycles(){
         invalid{put("schema_version","1")}
         invalid{message(1).put("origin","quoted")}

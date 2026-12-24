@@ -15,12 +15,8 @@ class HorizonNotesTest{
         }
     }
 
-    @Test fun catalogKeepsUserNotesAndStableSourcedFacts(){
-        val existing=HorizonNote("local",HorizonKind.TRIAL,"练习","一步")
-        assertEquals(HorizonFacts.entries.size+1,HorizonFacts.allWith(listOf(existing)).size)
-        assertEquals(existing,HorizonFacts.allWith(listOf(existing)).last())
-        assertEquals(HorizonFacts.entries.size,HorizonFacts.entries.map{it.id}.toSet().size)
-        check(HorizonFacts.entries.all{it.source.startsWith("https://")})
+    @Test fun emptyCatalogDoesNotSeedExamples(){
+        assertEquals(emptyList<HorizonFacts.Entry>(),HorizonFacts.parse("{\"schema\":1,\"facts\":[]}"))
     }
 
     @Test fun addingAndEditingDoNotDuplicateAnEntry(){

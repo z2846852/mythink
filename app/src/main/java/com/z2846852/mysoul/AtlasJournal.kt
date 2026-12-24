@@ -105,13 +105,9 @@ internal object AtlasReviewEvents {
         require(events.size<=100_000)
         return events.values.sortedWith(order)
     }
-    fun parse(raw:String):List<AtlasReviewEvent>{
-        require(raw.toByteArray(Charsets.UTF_8).size<=8_000_000)
-        val doc=JSONObject(raw)
-        require(doc.getInt("schema_version")==1)
-        val events=doc.getJSONArray("events").objects().map(::event)
-        require(events.map{it.id}.toSet().size==events.size)
-        return merge(events)
+    fun parse(raw:String):List<AtlasReviewEvent> = AtlasCloudLedger.read(null,raw).let{
+        check(it.canRewrite){"复核历史含未知字段；旧版不能安全重写"}
+        it.events
     }
     fun encode(events:List<AtlasReviewEvent>):String {
         val rows=JSONArray()
@@ -127,7 +123,7 @@ internal object AtlasReviewEvents {
     fun decorate(graph:JSONObject,events:List<AtlasReviewEvent>,pending:Set<String> = emptySet(),
                  previous:JSONObject?=null):JSONObject{
         val old=previous?.optJSONArray("nodes")?.objects()?.associateBy{it.getString("id")}.orEmpty()
-        val byNode=merge(events).groupBy{it.nodeId}
+        val byNode=merge(previous?.let(::cachedEvents).orEmpty(),events).groupBy{it.nodeId}
         for(node in graph.getJSONArray("nodes").objects()){
             val rows=byNode[node.getString("id")].orEmpty()
             val prior=old[node.getString("id")]
@@ -236,10 +232,35 @@ internal object AtlasRaw {
 }
 
 internal class AtlasJournal(context:Context,private val token:String) {
+    private val intakeContext=context.applicationContext
+    @Volatile var cocoonTransferWarning=false
+        private set
+    fun retainedGraph(raw:JSONObject):JSONObject {
+        runCatching{CocoonGraphIntake.local(intakeContext)}
+        runCatching{CocoonGraphIntake.sameDevice(intakeContext)}
+        val demo=intakeContext.assets.open("cocoon/legacy-demo-sha256.txt").bufferedReader().useLines{it.toSet()}
+        return CocoonGraphIntake.overlay(raw,runCatching{CocoonIntake.held(intakeContext)}.getOrDefault(emptyList()),demo)
+    }
     private val cache=AtomicFile(File(context.noBackupFilesDir,"atlas-cloud-v1.json"))
     private val correctionsFile=AtomicFile(File(context.noBackupFilesDir,"atlas-corrections-v1.json"))
     private val file=AtomicFile(File(context.noBackupFilesDir,"atlas-raw-v1.json"))
     private val reviewFile=AtomicFile(File(context.noBackupFilesDir,"atlas-review-events-v1.json"))
+    // Distinct from the upload queue. Includes acknowledged nodes temporarily absent from graph.json.
+    private val receivedFile=AtomicFile(File(context.noBackupFilesDir,"atlas-received-review-events-v1.json"))
+    private fun cachedGraph()=try{JSONObject(String(cache.readFully(),Charsets.UTF_8))}
+        catch(_:java.io.FileNotFoundException){null}
+    private fun received(prior:JSONObject?, local:List<AtlasReviewEvent>):List<AtlasReviewEvent>{
+        val saved=try{AtlasReviewEvents.parse(String(receivedFile.readFully(),Charsets.UTF_8))}
+            catch(_:java.io.FileNotFoundException){emptyList()}
+        // Old app versions kept receipts only within graph nodes. Never promote a pending item to a receipt.
+        val queued=local.map{it.id}.toSet()
+        return AtlasReviewEvents.merge(saved,prior?.let{AtlasReviewEvents.cachedEvents(it)}.orEmpty().filterNot{it.id in queued})
+    }
+    private fun saveReceived(rows:List<AtlasReviewEvent>){
+        val bytes=AtlasReviewEvents.encode(rows).toByteArray(Charsets.UTF_8)
+        val out=receivedFile.startWrite()
+        try{out.write(bytes);receivedFile.finishWrite(out)}catch(e:Throwable){receivedFile.failWrite(out);throw e}
+    }
     private fun pendingReviews():List<AtlasReviewEvent> = synchronized(lock){
         try{AtlasReviewEvents.parse(String(reviewFile.readFully(),Charsets.UTF_8))}
         catch(_:java.io.FileNotFoundException){emptyList()}
@@ -253,6 +274,7 @@ internal class AtlasJournal(context:Context,private val token:String) {
     companion object {
         private val lock=Any()
         private val correctionsLock=Any()
+        private val networkLock=Any()
         const val REPO="z2846852/mydiary"
         private const val ROOT="https://api.github.com/repos/z2846852/mydiary"
         private const val RESULTS="/contents/data/mytodo/action-results/v1/"
@@ -284,7 +306,7 @@ internal class AtlasJournal(context:Context,private val token:String) {
         val c=URL(url).openConnection() as HttpsURLConnection
         val treePrefix=ROOT+"/git/trees/"
         val archiveTree=url.startsWith(treePrefix)&&url.removePrefix(treePrefix).matches(Regex("master|[a-f0-9]{40}"))
-        require(url==ROOT || url.startsWith(ROOT+PATH) || (body==null && (url.startsWith(ROOT+RESULTS)||archiveTree)))
+        require(url==ROOT || (body==null && url==ROOT+"/git/ref/heads/master") || url.startsWith(ROOT+PATH) || (body==null && (url.startsWith(ROOT+RESULTS)||archiveTree)))
         try{
             c.instanceFollowRedirects=false
             c.connectTimeout=12000;c.readTimeout=30000
@@ -411,14 +433,20 @@ internal class AtlasJournal(context:Context,private val token:String) {
         return ActionArchive.index(names)
     }
     fun actionHistory(source:String,kind:String,catalog:List<String>?,offset:Int):ActionArchivePage{
-        val id=ActionBridge.taskId(source,kind)
-        val names=catalog?:archiveNames(id)
-        if(catalog!=null)verify()
+        val direct=ActionBridge.taskId(source,kind)
+        val card=source.removePrefix("horizon:").takeIf{kind=="node"&&source.startsWith("horizon:")&&it.matches(Regex("[a-zA-Z0-9_-]{1,100}"))}
+        val legacy=card?.let{java.util.UUID.nameUUIDFromBytes(("mytodo:cocoon:v1:"+it).toByteArray(Charsets.UTF_8)).toString()}
+        val byName=linkedMapOf<String,String>()
+        if(legacy!=null)archiveNames(legacy).forEach{byName[it]=legacy}
+        archiveNames(direct).forEach{byName[it]=direct}
+        val names=catalog?:ActionArchive.index(byName.keys.toList())
         return ActionArchive.page(names,offset){name->
+            val id=byName[name]?:error("原行动记录不可读取")
             val row=JSONObject(request(ROOT+RESULTS+id+"/"+name+"?ref=master",token,raw=true,limit=32000))
+            val provenance=if(id==legacy)row.optString("todo_source_id")==card&&row.optString("todo_source_kind")=="cocoon"
+                else row.optString("think_source_id")==source&&row.optString("think_source_kind")==kind
             require(row.getInt("schema")==1 && row.getString("type")=="mytodo_action_history" &&
-                row.getString("task_id")==id && row.getString("think_source_id")==source && row.getString("think_source_kind")==kind &&
-                row.getString("event_id")+".json"==name)
+                row.getString("task_id")==id && provenance && row.getString("event_id")+".json"==name)
             val status=mapOf("open" to "重新打开","done" to "已完成","closed" to "未完成").getValue(row.getString("status"))
             val at=row.getLong("changed_at_ms")
             at to (java.text.DateFormat.getDateTimeInstance().format(java.util.Date(at))+" · "+status+"\n"+
@@ -445,33 +473,42 @@ internal class AtlasJournal(context:Context,private val token:String) {
     }
     fun cached():String?=synchronized(lock){
         try{
-            val graph=JSONObject(String(cache.readFully(),Charsets.UTF_8))
+            val graph=retainedGraph(JSONObject(String(cache.readFully(),Charsets.UTF_8)))
             val pending=pendingReviews()
-            AtlasReviewEvents.decorate(graph,AtlasReviewEvents.merge(AtlasReviewEvents.cachedEvents(graph),pending),
+            AtlasReviewEvents.decorate(graph,AtlasReviewEvents.merge(received(graph,pending),pending),
                 pending.map{it.id}.toSet())
             AtlasAIReview.refresh(graph).toString()
-        }catch(_:java.io.IOException){null}
+        }catch(_:java.io.IOException){
+            val local=retainedGraph(CocoonGraphIntake.bare())
+            local.takeIf{it.getJSONArray("nodes").length()>0}?.toString()
+        }
     }
-    private fun reviewSnapshot():AtlasReviewSnapshot{
-        val path=ROOT+PATH+AtlasReviewDocument.PATH
-        val meta=request(path+"?ref=master",token,missing=true)
-        if(meta.isBlank())return AtlasReviewSnapshot(null,AtlasReviewDocument.parse(AtlasReviewDocument.empty()))
-        val info=JSONObject(meta)
-        require(info.optString("type")=="file")
-        val sha=info.getString("sha")
-        require(sha.matches(Regex("[a-f0-9]{40}")))
-        val raw=request(path+"?ref=master",token,raw=true)
-        return AtlasReviewSnapshot(sha,AtlasReviewDocument.parse(raw))
+    private fun pinned()=AtlasPinnedRead({
+        val ref=JSONObject(request(ROOT+"/git/ref/heads/master",token,limit=16000))
+        check(ref.getString("ref")=="refs/heads/master")
+        ref.getJSONObject("object").let{check(it.getString("type")=="commit");it.getString("sha")}
+    }){name,rev,raw->
+        request(ROOT+PATH+name+"?ref="+rev,token,raw=raw,missing=true,
+            limit=if(!raw)2_000_000 else if(name==AtlasReviewEvents.PATH||name==AtlasReviewDocument.PATH)8_000_000 else null)
     }
-    private fun eventsSnapshot():Pair<String?,List<AtlasReviewEvent>> {
-        val path=ROOT+PATH+AtlasReviewEvents.PATH
-        val meta=request(path+"?ref=master",token,missing=true)
-        if(meta.isBlank())return null to emptyList()
+    private fun legacy(view:AtlasPinnedRead):List<AtlasReviewEvent> = AtlasReviewEvents.legacy(legacyLedger(view))
+    private fun legacyLedger(view:AtlasPinnedRead):AtlasReviewLedger{
+        val raw=view.read(AtlasReviewDocument.PATH)
+        return if(raw.isEmpty())AtlasReviewLedger(emptySet(),emptyMap()) else AtlasReviewDocument.parse(raw)
+    }
+    private fun snapshot(view:AtlasPinnedRead,name:String):Pair<String?,String?>{
+        val meta=view.read(name,false)
+        if(meta.isEmpty())return null to null
         val info=JSONObject(meta)
-        require(info.optString("type")=="file")
-        val sha=info.getString("sha")
-        require(sha.matches(Regex("[a-f0-9]{40}")))
-        return sha to AtlasReviewEvents.parse(request(path+"?ref=master",token,raw=true))
+        require(info.getString("type")=="file" && info.getString("path")=="data/knowledge/atlas/"+name)
+        val sha=info.getString("sha").also{require(it.matches(Regex("[a-f0-9]{40}")))}
+        val text=view.read(name)
+        check(text.isNotEmpty()){ "云端文件内容缺失或为空，未覆盖" }
+        return sha to text
+    }
+    private fun eventsSnapshot(view:AtlasPinnedRead):AtlasCloudLedger{
+        val (sha,text)=snapshot(view,AtlasReviewEvents.PATH)
+        return AtlasCloudLedger.read(sha,text)
     }
     fun markReviewed(nodeId:String,decision:String,note:String,seenFingerprint:String):String=synchronized(lock){
         require(decision in AtlasReviewEvents.decisions)
@@ -488,63 +525,35 @@ internal class AtlasJournal(context:Context,private val token:String) {
         writeReviews(rows)
         updated
     }
-    fun uploadReviews(){
+    fun uploadReviews()=synchronized(networkLock){
         verify()
-        val local=pendingReviews()
-        // Import the latest legacy marks losslessly into the additive ledger;
-        // the old review.json document itself is never overwritten.
-        for(attempt in 1..3){
-            val legacy=AtlasReviewEvents.legacy(reviewSnapshot().ledger)
-            val (sha,remote)=eventsSnapshot()
-            val next=AtlasReviewEvents.merge(remote,legacy,local)
-            if(next==remote)return
-            val body=JSONObject().put("message","data: append atlas human review events").put("branch","master")
-                .put("content",Base64.encodeToString(AtlasReviewEvents.encode(next).toByteArray(Charsets.UTF_8),Base64.NO_WRAP))
-            sha?.let{body.put("sha",it)}
-            try{request(ROOT+PATH+AtlasReviewEvents.PATH,token,body)}
-            catch(e:IllegalStateException){
-                if(attempt<3&&e.message in listOf("HTTP 409","HTTP 422"))continue
-                throw e
-            }
-            val verified=eventsSnapshot().second
-            val byId=verified.associateBy{it.id}
-            check(next.all{byId[it.id]==it}){"复核历史回读不一致"}
-            // Keep local events until download has also saved the verified cloud snapshot.
-            return
-        }
-        error("复核状态冲突，请重试")
+        val (known,local)=synchronized(lock){val rows=pendingReviews();received(cachedGraph(),rows) to rows}
+        AtlasHistorySync.upload(known,local,{
+            val view=pinned(); eventsSnapshot(view) to legacy(view)
+        }){sha,text->put(AtlasReviewEvents.PATH,"data: append atlas human review events",sha,text)}
     }
-    fun uploadNotes(){
-        verify()
-        val snapshot=JSONArray()
-        for(row in read().objects())if(AtlasQueue.isNote(row))snapshot.put(row)
-        val path=ROOT+PATH+"raw.json"
-        for(attempt in 1..3){
-            val meta=request(path+"?ref=master",token,missing=true)
-            val old=if(meta.isEmpty())"" else JSONObject(meta).getString("sha")
-            val cloud=if(old.isBlank())JSONArray() else JSONArray(request(path+"?ref=master",token,raw=true))
-            val size=cloud.length()
-            AtlasQueue.append(cloud,snapshot,false)
-            if(cloud.length()!=size){
-                verify()
-                val body=JSONObject().put("message","Append atlas Raw").put("branch","master")
-                    .put("content",Base64.encodeToString(cloud.toString().toByteArray(),Base64.NO_WRAP))
-                if(old.isNotBlank())body.put("sha",old)
-                try{request(path,token,body)}
-                catch(e:IllegalStateException){
-                    if(attempt<3 && e.message in listOf("HTTP 409","HTTP 422"))continue
-                    throw e
-                }
-            }
-            synchronized(lock){write(AtlasQueue.reconcile(read(),cloud))}
-            return
-        }
+    private fun put(name:String,message:String,sha:String?,text:String){
+        val body=JSONObject().put("message",message).put("branch","master")
+            .put("content",Base64.encodeToString(text.toByteArray(Charsets.UTF_8),Base64.NO_WRAP))
+        sha?.let{body.put("sha",it)}
+        request(ROOT+PATH+name,token,body)
     }
-    fun download():String?{
+    fun uploadNotes()=synchronized(networkLock){
         verify()
-        val raw=request(ROOT+PATH+"graph.json?ref=master",token,raw=true,missing=true)
-        if(raw.isBlank())return null
-        val obj=JSONObject(raw)
+        val local=JSONArray()
+        for(row in read().objects())if(AtlasQueue.isNote(row))local.put(row)
+        AtlasNoteSync.run(local,{
+            val (sha,text)=snapshot(pinned(),"raw.json"); AtlasRawSnapshot(sha,text)
+        },{sha,text->verify();put("raw.json","Append atlas Raw",sha,text)},
+            {receipt->synchronized(lock){write(AtlasQueue.reconcile(read(),receipt))}})
+    }
+    fun download():String?=synchronized(networkLock){
+        verify()
+        val view=pinned()
+        cocoonTransferWarning=runCatching{CocoonGraphIntake.pull(intakeContext,token)}.isFailure
+        val raw=view.read("graph.json")
+        if(raw.isBlank())return cached()
+        val obj=retainedGraph(JSONObject(raw))
         val ids=mutableSetOf<String>()
         for(n in obj.getJSONArray("nodes").objects()){
             require(n.get("title") is String && n.get("id") is String)
@@ -557,21 +566,25 @@ internal class AtlasJournal(context:Context,private val token:String) {
             val b=pair?.getString(1)?:links.getJSONObject(i).getString("to")
             require(a in ids&&b in ids)
         }
-        val legacy=reviewSnapshot().ledger
+        val legacy=legacyLedger(view)
         AtlasReviewDocument.decorate(obj,legacy)
-        val remote=AtlasReviewEvents.merge(eventsSnapshot().second,AtlasReviewEvents.legacy(legacy))
+        val remote=AtlasReviewEvents.merge(eventsSnapshot(view).events,AtlasReviewEvents.legacy(legacy))
         val remoteById=remote.associateBy{it.id}
-        val aiRaw=request(ROOT+PATH+AtlasAIReview.PATH+"?ref=master",token,raw=true,missing=true)
+        val aiRaw=view.read(AtlasAIReview.PATH)
         val aiEvents=if(aiRaw.isBlank())emptyList() else AtlasAIReview.parse(aiRaw)
         synchronized(lock){
             val local=pendingReviews()
             val pending=local.filter{remoteById[it.id]==null}
             // Never accept derived review state from graph.json.
             obj.getJSONArray("nodes").objects().forEach{it.remove("legacyChangedFor")}
-            val previous=try{JSONObject(String(cache.readFully(),Charsets.UTF_8))}catch(_:java.io.FileNotFoundException){null}
+            val previous=cachedGraph()
+            val known=received(previous,local)
+            AtlasHistorySync.extension(known,remote)
+            // Out-of-order or incomplete cloud data never turns a previously confirmed decision back into pending.
             AtlasReviewEvents.decorate(obj,AtlasReviewEvents.merge(remote,local),pending.map{it.id}.toSet(),previous)
-            AtlasAIReview.decorate(obj,aiEvents)
+            AtlasAIReview.fromCloud(obj,aiEvents,previous)
             val text=obj.put("origin","My Diary").toString()
+            if(known!=remote || !receivedFile.baseFile.exists())saveReceived(remote)
             val stream=cache.startWrite()
             try{stream.write(text.toByteArray());cache.finishWrite(stream)}
             catch(e:Exception){cache.failWrite(stream);throw e}
@@ -592,12 +605,12 @@ internal object AtlasQueue {
     fun pendingNotes(a:JSONArray)=a.objects().count{isNote(it)&&it.optString("_sync")=="pending"}
     fun pending(a:JSONArray)=a.objects().count{it.optString("_sync")=="pending"}
     fun append(remote:JSONArray,local:JSONArray,legacy:Boolean){
-        val ids=remote.objects().associateBy{it.getString("id")}.toMutableMap()
+        val ids=index(remote).toMutableMap()
         for(n in local.objects()){
             val id=n.getString("id")
             val found=ids[id]
             if(found!=null){
-                check(found.getString("raw")==n.getString("raw")){"同编号原文不一致，未覆盖"}
+                check(sameOriginal(found,n)){"同编号原文不一致，未覆盖"}
                 continue
             }
             if(n.optString("_sync")!="pending" && !(legacy&&!n.has("_sync")))continue
@@ -606,10 +619,16 @@ internal object AtlasQueue {
             ids[id]=entry
         }
     }
+    fun sameOriginal(a:JSONObject,b:JSONObject)=a.getString("raw")==b.getString("raw") && a.getString("date")==b.getString("date")
+    fun index(rows:JSONArray):Map<String,JSONObject> = rows.objects().associateBy{it.getString("id")}
+        .also{check(it.size==rows.length()){ "云端原文编号重复，未覆盖" }}
     fun reconcile(local:JSONArray,remote:JSONArray):JSONArray{
-        val ids=remote.objects().associateBy{it.getString("id")}
+        val ids=index(remote)
         val out=JSONArray()
-        for(n in local.objects())if(n.getString("id") !in ids)out.put(n)
+        for(n in local.objects()){
+            val found=ids[n.getString("id")]
+            if(found==null)out.put(n) else check(sameOriginal(n,found)){"同编号原文不一致，未覆盖"}
+        }
         for(n in remote.objects()){
             val entry=JSONObject(n.toString()).put("_sync","sent")
             val result=entry.optJSONObject("result")
