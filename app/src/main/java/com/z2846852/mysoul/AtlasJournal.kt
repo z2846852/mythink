@@ -220,6 +220,7 @@ internal object AtlasRaw {
 
 internal class AtlasJournal(context:Context,private val token:String) {
     private val cache=AtomicFile(File(context.noBackupFilesDir,"atlas-cloud-v1.json"))
+    private val correctionsFile=AtomicFile(File(context.noBackupFilesDir,"atlas-corrections-v1.json"))
     private val file=AtomicFile(File(context.noBackupFilesDir,"atlas-raw-v1.json"))
     private val reviewFile=AtomicFile(File(context.noBackupFilesDir,"atlas-review-events-v1.json"))
     private fun pendingReviews():List<AtlasReviewEvent> = synchronized(lock){
@@ -234,6 +235,7 @@ internal class AtlasJournal(context:Context,private val token:String) {
     fun pendingReviewCount()=pendingReviews().size
     companion object {
         private val lock=Any()
+        private val correctionsLock=Any()
         const val REPO="z2846852/mydiary"
         private const val ROOT="https://api.github.com/repos/z2846852/mydiary"
         private const val PATH="/contents/data/knowledge/atlas/"
@@ -259,7 +261,8 @@ internal class AtlasJournal(context:Context,private val token:String) {
         write(a.put(n.put("_sync","pending")))
         n
     }
-    private fun request(url:String,auth:String,body:JSONObject?=null,raw:Boolean=false,missing:Boolean=false):String{
+    private fun request(url:String,auth:String,body:JSONObject?=null,raw:Boolean=false,missing:Boolean=false,
+                        limit:Int?=null):String{
         val c=URL(url).openConnection() as HttpsURLConnection
         require(url==ROOT || url.startsWith(ROOT+PATH))
         try{
@@ -280,6 +283,19 @@ internal class AtlasJournal(context:Context,private val token:String) {
             val code=c.responseCode
             if(missing&&code==404)return ""
             if(code !in 200..299)throw IllegalStateException("HTTP "+code)
+            if(limit!=null){
+                val out=java.io.ByteArrayOutputStream()
+                c.inputStream.use{input->
+                    val buffer=ByteArray(8192)
+                    while(true){
+                        val size=input.read(buffer)
+                        if(size<0)break
+                        require(out.size()+size<=limit)
+                        out.write(buffer,0,size)
+                    }
+                }
+                return Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString()
+            }
             return c.inputStream.bufferedReader().use{it.readText()}
         }finally{c.disconnect()}
     }
@@ -287,6 +303,25 @@ internal class AtlasJournal(context:Context,private val token:String) {
         check(token.isNotBlank()){"请先在设置填写 My Diary 凭据"}
         val r=JSONObject(request(ROOT,token))
         check(r.getBoolean("private")&&r.getString("full_name").equals(REPO,true)&&r.getString("default_branch")=="master"){"私有仓校验失败，已停止"}
+    }
+    // 纠偏原文与图谱、家庭共享、投稿和人工复核队列完全分开。
+    fun cachedCorrections():AtlasCorrections?=synchronized(correctionsLock){
+        try{AtlasCorrections.parse(String(correctionsFile.readFully(),Charsets.UTF_8))}
+        catch(_:java.io.FileNotFoundException){null}
+    }
+    fun downloadCorrections():AtlasCorrections?{
+        verify()
+        val raw=request(ROOT+PATH+AtlasCorrections.PATH+"?ref=master",token,raw=true,missing=true,
+            limit=AtlasCorrections.MAX_BYTES)
+        if(raw.isEmpty())return null
+        val data=AtlasCorrections.parse(raw)
+        synchronized(correctionsLock){
+            cachedCorrections()?.let{data.requireExtensionOf(it)}
+            val stream=correctionsFile.startWrite()
+            try{stream.write(raw.toByteArray(Charsets.UTF_8));correctionsFile.finishWrite(stream)}
+            catch(e:Exception){correctionsFile.failWrite(stream);throw e}
+        }
+        return data
     }
     fun cached():String?=synchronized(lock){
         try{

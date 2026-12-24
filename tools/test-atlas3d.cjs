@@ -189,6 +189,9 @@ const navFixture={origin:'My Diary',nodes:[
 ],edges:[['r1','r2','related'],['r2','r3','related'],['r3','record','evidence']]}
 const syncFixture=()=>assert(receiveAtlas(JSON.stringify(navFixture)))
 assert(freshFixture(JSON.stringify(navFixture)))
+assert(!window.focusKnowledge('missing'))
+assert(window.focusKnowledge('record'));assert.equal(focus.id,'record');assert.equal(mode,0)
+back();assert.equal(mode,1)
 clickAction('filters','AI待复核 3')
 choose(groups.indexOf('keep'))
 select(all.findIndex(n=>n.id==='r1'))

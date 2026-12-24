@@ -381,6 +381,13 @@ function back(){
  if(jumpStack.length){const state=jumpStack.pop();closeModal();restoreView(state,state.mode,true,state.modal);return}
  focus=null;page=0;card();$('card').scrollTop=0;schedule()
 }
+window.focusKnowledge=id=>{
+ if(remote||!original||db!==original||db.origin!=='My Diary')return false
+ const n=db.nodes.find(x=>x.id===id)
+ if(!n)return false
+ jumpToNode(n)
+ return true
+}
 function jumpToNode(n){
  if(!n)return
  const overlay=captureModal()

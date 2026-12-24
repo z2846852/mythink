@@ -15,6 +15,7 @@ global.fetch=async(path,args)=>{
  throw Error('Unexpected write')
 }
 await pull()
+assert(!window.focusKnowledge('d'))
 assert.equal(db.nodes.length,1);select(0);assert(!$('card').innerHTML.includes('noteBody'))
 assert.equal(typeof compose,'undefined')
 assert(!$('top').innerHTML.includes('写 Raw'))

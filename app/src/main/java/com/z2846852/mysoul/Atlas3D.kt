@@ -55,6 +55,13 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                 setOnClickListener{tap()}
             })
         }
+        button("纠偏"){
+            AtlasCorrectionDialog(host,worker,journal){id,onSuccess->
+                web.evaluateJavascript("window.focusKnowledge("+JSONObject.quote(id)+")"){
+                    if(it=="true")onSuccess() else toast("当前图谱没有此知识点，请先同步图谱")
+                }
+            }.show()
+        }
         button("旧模型"){archive()}
         button("共享"){share()}
         button("关闭"){dialog.dismiss()}
