@@ -238,6 +238,7 @@ internal class AtlasJournal(context:Context,private val token:String) {
         private val correctionsLock=Any()
         const val REPO="z2846852/mydiary"
         private const val ROOT="https://api.github.com/repos/z2846852/mydiary"
+        private const val RESULTS="/contents/data/mytodo/action-results/v1/"
         private const val PATH="/contents/data/knowledge/atlas/"
     }
     fun read():JSONArray=synchronized(lock){
@@ -264,7 +265,7 @@ internal class AtlasJournal(context:Context,private val token:String) {
     private fun request(url:String,auth:String,body:JSONObject?=null,raw:Boolean=false,missing:Boolean=false,
                         limit:Int?=null):String{
         val c=URL(url).openConnection() as HttpsURLConnection
-        require(url==ROOT || url.startsWith(ROOT+PATH))
+        require(url==ROOT || url.startsWith(ROOT+PATH) || (body==null && url.startsWith(ROOT+RESULTS)))
         try{
             c.instanceFollowRedirects=false
             c.connectTimeout=12000;c.readTimeout=30000
@@ -272,7 +273,7 @@ internal class AtlasJournal(context:Context,private val token:String) {
             c.setRequestProperty("Accept",if(raw)"application/vnd.github.raw+json" else "application/json")
             c.setRequestProperty("User-Agent","MyThink-Atlas")
             if(body!=null){
-                require(url==ROOT+PATH+"raw.json"||url==ROOT+PATH+AtlasReviewEvents.PATH)
+                require(url==ROOT+PATH+"raw.json"||url==ROOT+PATH+AtlasReviewEvents.PATH||url==ROOT+PATH+CorrectionDecisions.PATH)
                 c.requestMethod="PUT"
                 c.doOutput=true
                 c.setRequestProperty("Content-Type","application/json")
@@ -305,6 +306,76 @@ internal class AtlasJournal(context:Context,private val token:String) {
         check(r.getBoolean("private")&&r.getString("full_name").equals(REPO,true)&&r.getString("default_branch")=="master"){"私有仓校验失败，已停止"}
     }
     // 纠偏原文与图谱、家庭共享、投稿和人工复核队列完全分开。
+    private val decisionFile=AtomicFile(File(context.noBackupFilesDir,"atlas-human-correction-decisions-v1.json"))
+    fun decisions():List<CorrectionDecision> = synchronized(correctionsLock) {
+        try{CorrectionDecisions.parse(String(decisionFile.readFully(),Charsets.UTF_8))}
+        catch(_:java.io.FileNotFoundException){emptyList()}
+    }
+    private fun saveDecisions(rows:List<CorrectionDecision>){
+        val bytes=CorrectionDecisions.encode(rows).toByteArray(Charsets.UTF_8)
+        val stream=decisionFile.startWrite()
+        try{stream.write(bytes);decisionFile.finishWrite(stream)}catch(e:Throwable){decisionFile.failWrite(stream);throw e}
+    }
+    fun decide(source:String,kind:String,note:String)=synchronized(correctionsLock){
+        require(cachedCorrections()?.events?.containsKey(source)==true){"原记录不可用"}
+        saveDecisions(CorrectionDecisions.merge(decisions(),listOf(CorrectionDecisions.new(source,kind,note))))
+    }
+    private fun decisionSnapshot():Pair<String?,List<CorrectionDecision>>{
+        val path=ROOT+PATH+CorrectionDecisions.PATH+"?ref=master"
+        val meta=request(path,token,missing=true,limit=2_000_000)
+        if(meta.isBlank())return null to emptyList()
+        val info=JSONObject(meta);val sha=info.getString("sha")
+        require(info.optString("type")=="file" && info.getString("path")=="data/knowledge/atlas/"+CorrectionDecisions.PATH &&
+            sha.matches(Regex("[a-f0-9]{40}")) && info.getInt("size") in 1..CorrectionDecisions.MAX_BYTES)
+        val raw=request(path,token,raw=true,limit=CorrectionDecisions.MAX_BYTES)
+        val b=raw.toByteArray(Charsets.UTF_8)
+        val md=java.security.MessageDigest.getInstance("SHA-1")
+        md.update(("blob "+b.size+"\u0000").toByteArray(Charsets.US_ASCII))
+        require(md.digest(b).joinToString(""){"%02x".format(it)}==sha){"私仓已变化，请再同步"}
+        return sha to CorrectionDecisions.parse(raw)
+    }
+    fun syncDecisions(upload:Boolean){
+        verify()
+        for(attempt in 1..3){
+            val (sha,remote)=decisionSnapshot()
+            val all=synchronized(correctionsLock){
+                val original=decisions()
+                CorrectionDecisions.merge(remote,original).also{if(it!=original)saveDecisions(it)}
+            }
+            if(!upload || all==remote)return
+            val body=JSONObject().put("branch","master").put("message","data: append human correction decisions")
+                .put("content",Base64.encodeToString(CorrectionDecisions.encode(all).toByteArray(Charsets.UTF_8),Base64.NO_WRAP))
+            sha?.let{body.put("sha",it)}
+            try{request(ROOT+PATH+CorrectionDecisions.PATH,token,body)}
+            catch(e:IllegalStateException){if(attempt<3 && e.message in listOf("HTTP 409","HTTP 422"))continue else throw e}
+            val verified=decisionSnapshot().second
+            check(CorrectionDecisions.merge(verified,all)==verified){"私仓回读未确认"}
+            synchronized(correctionsLock){saveDecisions(CorrectionDecisions.merge(verified,decisions()))}
+            return
+        }
+    }
+
+    fun actionHistory(source:String,kind:String):List<String>{
+        val id=ActionBridge.taskId(source,kind)
+        verify()
+        val path=ROOT+RESULTS+id
+        val raw=request(path+"?ref=master",token,missing=true,limit=1_800_000)
+        if(raw.isBlank())return emptyList()
+        val files=JSONArray(raw).objects()
+        require(files.size<=100){"记录过多，未显示不完整的结果"}
+        return files.map{f->
+            val name=f.getString("name")
+            require(name.matches(Regex("[a-f0-9-]{36}\\.json"))&&f.getString("type")=="file")
+            val row=JSONObject(request(path+"/"+name+"?ref=master",token,raw=true,limit=32000))
+            require(row.getInt("schema")==1 && row.getString("type")=="mytodo_action_history" &&
+                row.getString("task_id")==id && row.getString("think_source_id")==source && row.getString("think_source_kind")==kind &&
+                row.getString("event_id")+".json"==name)
+            val status=mapOf("open" to "重新打开","done" to "已完成","closed" to "未完成").getValue(row.getString("status"))
+            val at=row.getLong("changed_at_ms")
+            at to (java.text.DateFormat.getDateTimeInstance().format(java.util.Date(at))+" · "+status+"\n"+
+                row.getString("title")+row.getString("note").let{if(it.isBlank())"" else "\n"+it})
+        }.sortedByDescending{it.first}.map{it.second}
+    }
     fun cachedCorrections():AtlasCorrections?=synchronized(correctionsLock){
         try{AtlasCorrections.parse(String(correctionsFile.readFully(),Charsets.UTF_8))}
         catch(_:java.io.FileNotFoundException){null}

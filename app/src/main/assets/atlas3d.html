@@ -103,6 +103,10 @@ function markReview(decision){
  const v=$('noteBody').value.trim();drafts.set(focus.id,v);saving.set(focus.id,v)
  location.href='atlas-review://node?id='+encodeURIComponent(focus.id)+'&decision='+decision
 }
+function linkedAction(code){
+ const verb=['draft','result'][code]
+ if(focus&&db===original&&!remote&&db.origin==='My Diary'&&reviewable(focus)&&['draft','result'].includes(verb))location.href='atlas-action://node?id='+encodeURIComponent(focus.id)+'&do='+verb
+}
 function annotate(){if(focus&&db===original&&!remote)location.href='atlas-note://node?id='+encodeURIComponent(focus.id)}
 const drafts=new Map(),saving=new Map()
 let myNotes=[]
@@ -346,6 +350,7 @@ function card(){
   html+='<p>'+esc(n.summary)+'</p>'
   if(disputed(n))html+=conflictDetails(n)
   html+=notePanel(n)+reviewButtons+reviewHistoryPanel(n)
+  if(canReview)html+=button('建立或查看行动','linkedAction(0)','mint')+button('查看归档结果','linkedAction(1)','mint')
   if(n.basis)html+='<p class="mint">'+esc(n.basis)+'</p>'
   if(n.id&&mode<2){
    const history=chronology(n)

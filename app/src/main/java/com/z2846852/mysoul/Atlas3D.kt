@@ -13,6 +13,7 @@ import java.util.concurrent.Executor
 /** WebView renders graph data and requests actions; native controls private-repo reads and writes. */
 internal class Atlas3D(private val host:Activity,private val worker:Executor,token:String,private val archive:()->Unit) {
     private val journal=AtlasJournal(host.applicationContext,token)
+    private val actions=ThinkActionPanel(host,worker,journal)
     private var lan:AtlasLan?=null
     private var starting=false
     private val network=java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -104,6 +105,15 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                         val key=uri.getQueryParameter("id").orEmpty()
                         if(key.length in 1..500&&key.none{it.isISOControl()}){
                             if(uri.getQueryParameter("inline")=="1")saveInline(key) else input(key)
+                        }
+                    }else if(uri.scheme=="atlas-action"&&uri.host=="node"){
+                        val key=uri.getQueryParameter("id").orEmpty()
+                        val target=runCatching{JSONObject(displayed?:return true).getJSONArray("nodes").objects().firstOrNull{it.optString("id")==key}}.getOrNull()
+                        if(ActionBridge.valid(key)&&target!=null&&target.optString("kind") !in setOf("TOPIC","RECORD")){
+                            when(uri.getQueryParameter("do")){
+                                "draft"->actions.handoff(key,"node")
+                                "result"->actions.openResults(key,"node")
+                            }
                         }
                     }else if(uri.scheme=="atlas-review"&&uri.host=="node"){
                         val key=uri.getQueryParameter("id").orEmpty()

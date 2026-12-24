@@ -43,7 +43,7 @@ internal class AtlasCorrectionDialog(
     }
 
     private fun display(data:AtlasCorrections){
-        if(current?.events==data.events)return
+        if(current==data)return
         current=data
         val rows=data.newestFirst
         list.adapter=ArrayAdapter(host,android.R.layout.simple_list_item_1,rows.map(::title))
@@ -63,6 +63,7 @@ internal class AtlasCorrectionDialog(
                 }
             }
             val result=runCatching{journal.downloadCorrections()}
+            val decisions=runCatching{journal.syncDecisions(false)}
             host.runOnUiThread{
                 if(!dialog.isShowing||host.isDestroyed)return@runOnUiThread
                 button.isEnabled=true
@@ -73,7 +74,7 @@ internal class AtlasCorrectionDialog(
                 state.text=when{
                     result.isFailure->"读取或校验失败 · "+saved
                     updated==null->"私仓暂无纠偏记录 · "+saved
-                    else->"已更新 "+updated.events.size+" 条 · 本地时间"
+                    else->"已更新 "+updated.events.size+" 条"+if(decisions.isFailure)" · 本人判断仅显示本机记录" else ""
                 }
             }
         }
@@ -96,6 +97,53 @@ internal class AtlasCorrectionDialog(
         return AlertDialog.Builder(host).setTitle(name).setView(ScrollView(host).apply{addView(content)})
             .setPositiveButton("返回",null).show()
     }
+    private fun displayDecisions(panel:LinearLayout,id:String){
+        panel.removeAllViews()
+        val rows=runCatching{CorrectionDecisions.forSource(journal.decisions(),id)}.getOrElse{
+            panel.label("本人记录暂不可读，未覆盖");return
+        }
+        panel.label("本人判断 · "+(CorrectionDecisions.decision(rows)?.let{CorrectionDecisions.labels[it.kind]}?:"未确认"),true)
+        rows.firstOrNull{it.kind=="REVISE"}?.let{panel.label("本人修正的表述："+it.note)}
+        if(rows.isNotEmpty())panel.action("处理记录与补充证据 · "+rows.size){
+            page("本人处理记录",vertical().apply{rows.forEach{
+                label(time.format(it.at)+" · "+CorrectionDecisions.labels[it.kind],true)
+                if(it.note.isNotBlank())label(it.note)
+            }})
+        }
+    }
+    private fun editDecision(e:CorrectionEvent,done:()->Unit){
+        AlertDialog.Builder(host).setTitle("处理这条解读，不改原话").setItems(CorrectionDecisions.labels.values.toTypedArray()){_,index->
+            val kind=CorrectionDecisions.labels.keys.elementAt(index)
+            val input=EditText(host).apply{
+                hint=when(kind){"REVISE"->"写下正确表述";"EVIDENCE"->"补上原文、来源或依据";else->"备注（选填）"}
+                maxLines=8
+            }
+            val entry=AlertDialog.Builder(host).setTitle(CorrectionDecisions.labels.getValue(kind)).setView(input)
+                .setMessage("保存本人判断，保留原记录。已配置私有 My Diary 时会同步。")
+                .setNegativeButton("取消",null).setPositiveButton("保存",null).show()
+            entry.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                val note=input.text.toString().trim()
+                if(note.length>4000 || (kind in setOf("EVIDENCE","REVISE") && note.isBlank())){
+                    input.error="请填写有效内容（最多 4000 字）";return@setOnClickListener
+                }
+                entry.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=false
+                worker.execute{
+                    val saved=runCatching{journal.decide(e.id,kind,note)}
+                    host.runOnUiThread{if(!host.isDestroyed){
+                        if(saved.isSuccess){entry.dismiss();done();toast("已保存到本机")}
+                        else{entry.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=true;input.error="保存失败，原记录未改"}
+                    }}
+                    if(saved.isSuccess)syncDecision()
+                }
+            }
+        }.show()
+    }
+    private fun toast(text:String){Toast.makeText(host,text,Toast.LENGTH_SHORT).show()}
+    private fun syncDecision(){
+        val result=runCatching{journal.syncDecisions(true)}
+        host.runOnUiThread{if(!host.isDestroyed)toast(if(result.isSuccess)"私有日记已同步" else "尚未同步；本机记录保留，可重试")}
+    }
+    private val actions=ThinkActionPanel(host,worker,journal)
     private fun detail(data:AtlasCorrections,e:CorrectionEvent){
         val user=data.messages.getValue(e.correction)
         lateinit var sheet:AlertDialog
@@ -105,10 +153,21 @@ internal class AtlasCorrectionDialog(
             label(e.quote)
             label("AI 解读",true)
             label(e.interpretation)
-            label("核验记录",true)
+            val human=vertical()
+            addView(human)
+            displayDecisions(human,e.id)
+            action("确认、否认、修正或补证据"){editDecision(e){displayDecisions(human,e.id)}}
+            action("同步本人处理记录"){worker.execute{syncDecision();host.runOnUiThread{if(!host.isDestroyed)displayDecisions(human,e.id)}}}
+            label("原记录中的核验说明",true)
             label(e.verification)
             label("知识差距 · "+gaps[e.gap],true)
-            e.action?.let{label(it)}
+            e.assessment?.let{aid->
+                val m=data.messages.getValue(aid)
+                if(m.role=="assistant")label("本次判断对应模型："+(m.model?:"未注明")+"（只指这一条答复）")
+            }
+            e.action?.let{label("建议行动（未创建）："+it)}
+            action("有事要做：建立或查看关联行动"){actions.handoff(e.id,"correction",e.action.orEmpty())}
+            action("查看这条行动已归档的结果"){actions.openResults(e.id,"correction")}
             label("会话原文 · "+user.source+" · "+e.group,true)
             fun original(name:String,id:String){
                 val message=data.messages.getValue(id)
