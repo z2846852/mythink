@@ -31,4 +31,28 @@ class CorrectionDecisionTest {
         assertEquals(ActionBridge.taskId("a"),ActionBridge.taskId("a"))
         assertFalse(ActionBridge.valid("bad\nkey"))
     }
+
+    @Test fun offlineDecisionStaysPendingUntilConfirmedByReadback(){
+        val d=row(1,"REVISE","Correct fixture");var cloud=emptyList<CorrectionDecision>();val local=listOf(d)
+        var ack=emptyList<CorrectionDecision>();var writes=0
+        fun cycle(writeOk:Boolean,readBackOk:Boolean)=CorrectionSync.run(true,{null to cloud},
+            {CorrectionDecisions.merge(it,local)},{ack=it}){_,rows->
+            ++writes;check(writeOk){"offline"};if(readBackOk)cloud=rows
+        }
+        assertTrue(runCatching{cycle(false,false)}.isFailure);assertTrue(ack.isEmpty())
+        assertTrue(runCatching{cycle(true,false)}.isFailure);assertTrue(ack.isEmpty())
+        cycle(true,true);assertEquals(local,ack);val before=writes
+        cycle(true,true);assertEquals(before,writes);assertEquals(local,cloud)
+    }
+    @Test fun archivePagingReadsAll1001UuidFilesWithoutLoadingThemAtOnce(){
+        val names=(1..1001).map{row(it,"CONFIRM").id+".json"}.reversed()
+        val catalog=ActionArchive.index(names)
+        val seen=mutableListOf<String>();var offset=0
+        while(offset<catalog.size){
+            val p=ActionArchive.page(catalog,offset){name->seen.add(name);1L to name}
+            assertTrue(p.rows.size in 1..12);offset=p.end
+        }
+        assertEquals(catalog,seen);assertEquals(names.toSet(),seen.toSet())
+        assertTrue(runCatching{ActionArchive.index(listOf("../outside.json"))}.isFailure)
+    }
 }

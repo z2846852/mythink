@@ -28,6 +28,15 @@ assert.equal(aiFilter,'PENDING');assert.equal(focus.id,'d');assert.deepEqual([ya
 assert($('top').innerHTML.includes('刷新失败 · 保留上次图谱'))
 global.fetch=async()=>({ok:true,text:async()=>JSON.stringify({nodes:[{id:'d',title:'Demo',kind:'CLAIM',status:'冲突'}]})})
 await pull();assert.equal(aiFilter,'PENDING');assert.equal(focus.id,'d');assert(!$('top').innerHTML.includes('刷新失败'))
+// Two refreshes of the same pairing: late successes and stale authentication failures must be ignored.
+for(const rejected of [false,true]){
+ const requests=[];global.fetch=()=>new Promise(resolve=>requests.push(resolve))
+ const old=pull(),recent=pull()
+ const reply=title=>({ok:true,text:async()=>JSON.stringify({nodes:[{id:'d',title,kind:'CLAIM'}]})})
+ requests[1](reply('Latest'));await recent
+ requests[0](rejected?{ok:false,status:403,text:async()=>'old'}:reply('Outdated'));await old
+ assert.equal(session,'SYNTHETIC');assert.equal(db.nodes[0].title,'Latest')
+}
 // An explicitly rejected pairing token still locks and releases local view state.
 global.fetch=async()=>({ok:false,status:403,text:async()=>'forbidden'})
 await pull();assert(!session);assert.equal(db.nodes.length,0)

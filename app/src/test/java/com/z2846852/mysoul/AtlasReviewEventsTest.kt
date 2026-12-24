@@ -52,4 +52,29 @@ class AtlasReviewEventsTest {
         AtlasReviewEvents.decorate(g,AtlasReviewEvents.merge(history,listOf(next)),setOf(next.id))
         assertEquals("OK",g.getJSONArray("nodes").getJSONObject(0).getString("reviewStatus"))
     }
+
+    @Test fun humanJudgmentAppliesToSeenEvidenceNotJustNodeId(){
+        val g=graph();val n=g.getJSONArray("nodes").getJSONObject(0)
+        val first=event("one","OK").copy(fingerprint=AtlasAIReview.fingerprint(n))
+        assertEquals(first,AtlasReviewEvents.parse(AtlasReviewEvents.encode(listOf(first))).single())
+        AtlasReviewEvents.decorate(g,listOf(first))
+        assertFalse(n.getBoolean("humanReviewStale"))
+        n.put("status","疑似过期")
+        AtlasReviewEvents.decorate(g,listOf(first))
+        assertTrue(n.getBoolean("humanReviewStale"))
+        assertEquals(1,n.getJSONArray("reviewHistory").length())
+        val second=event("two","NO","2026-01-02T00:00:00Z").copy(fingerprint=AtlasAIReview.fingerprint(n))
+        AtlasReviewEvents.decorate(g,listOf(first,second))
+        assertFalse(n.getBoolean("humanReviewStale"));assertEquals(2,n.getJSONArray("reviewHistory").length())
+    }
+    @Test fun unversionedJudgmentsOnlyReopenWithConcreteReason(){
+        val old=event("old","OK");val g=graph();val n=g.getJSONArray("nodes").getJSONObject(0)
+        n.put("status","普通");AtlasReviewEvents.decorate(g,listOf(old))
+        assertFalse(n.getBoolean("humanReviewStale"));assertFalse(AtlasReviewEvents.row(old).has("evidence_fingerprint"))
+        val next=JSONObject(g.toString());val nn=next.getJSONArray("nodes").getJSONObject(0)
+        nn.put("summary","different evidence")
+        AtlasReviewEvents.decorate(next,listOf(old),previous=g);assertTrue(nn.getBoolean("humanReviewStale"))
+        AtlasReviewEvents.decorate(next,listOf(old));assertTrue(nn.getBoolean("humanReviewStale"))
+        n.put("status","疑似过期");AtlasReviewEvents.decorate(g,listOf(old));assertTrue(n.getBoolean("humanReviewStale"))
+    }
 }

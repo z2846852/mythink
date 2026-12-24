@@ -46,3 +46,22 @@ internal object CorrectionDecisions {
         return body
     }
 }
+
+/** Upload is complete only after a verified snapshot contains every event we sent. */
+internal object CorrectionSync {
+    fun run(upload:Boolean,snapshot:()->Pair<String?,List<CorrectionDecision>>,
+            mergeLocal:(List<CorrectionDecision>)->List<CorrectionDecision>,
+            receipt:(List<CorrectionDecision>)->Unit,
+            write:(String?,List<CorrectionDecision>)->Unit){
+        for(attempt in 1..3){
+            val (sha,remote)=snapshot()
+            val all=mergeLocal(remote);receipt(remote)
+            if(!upload||all==remote)return
+            try{write(sha,all)}
+            catch(e:IllegalStateException){if(attempt<3&&e.message in listOf("HTTP 409","HTTP 422"))continue else throw e}
+            val verified=snapshot().second
+            check(CorrectionDecisions.merge(verified,all)==verified){"私仓回读未确认"}
+            mergeLocal(verified);receipt(verified);return
+        }
+    }
+}

@@ -112,31 +112,36 @@ internal class AtlasCorrectionDialog(
         }
     }
     private fun editDecision(e:CorrectionEvent,done:()->Unit){
-        AlertDialog.Builder(host).setTitle("处理这条解读，不改原话").setItems(CorrectionDecisions.labels.values.toTypedArray()){_,index->
-            val kind=CorrectionDecisions.labels.keys.elementAt(index)
-            val input=EditText(host).apply{
-                hint=when(kind){"REVISE"->"写下正确表述";"EVIDENCE"->"补上原文、来源或依据";else->"备注（选填）"}
-                maxLines=8
+        val keys=CorrectionDecisions.labels.keys.toList()
+        val choices=RadioGroup(host).apply{orientation=RadioGroup.HORIZONTAL}
+        keys.forEach{key->choices.addView(RadioButton(host).apply{
+            id=android.view.View.generateViewId();tag=key;text=CorrectionDecisions.labels[key];textSize=13f
+        },RadioGroup.LayoutParams(0,-2,1f))}
+        val input=EditText(host).apply{maxLines=8;hint="备注（选填）"}
+        choices.setOnCheckedChangeListener{_,checked->
+            val key=choices.findViewById<RadioButton>(checked)?.tag
+            input.hint=when(key){"REVISE"->"写下正确表述";"EVIDENCE"->"补上原文、来源或依据";else->"备注（选填）"}
+        }
+        val content=vertical().apply{setPadding(dp(12),0,dp(12),0);addView(choices);addView(input)}
+        val entry=AlertDialog.Builder(host).setTitle("处理这条解读，不改原话").setView(content)
+            .setNegativeButton("取消",null).setPositiveButton("保存",null).show()
+        entry.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            val kind=choices.findViewById<RadioButton>(choices.checkedRadioButtonId)?.tag as? String
+            if(kind==null){toast("请选本人判断");return@setOnClickListener}
+            val note=input.text.toString().trim()
+            if(note.length>4000 || (kind in setOf("EVIDENCE","REVISE") && note.isBlank())){
+                input.error="请填写有效内容（最多 4000 字）";return@setOnClickListener
             }
-            val entry=AlertDialog.Builder(host).setTitle(CorrectionDecisions.labels.getValue(kind)).setView(input)
-                .setMessage("保存本人判断，保留原记录。已配置私有 My Diary 时会同步。")
-                .setNegativeButton("取消",null).setPositiveButton("保存",null).show()
-            entry.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-                val note=input.text.toString().trim()
-                if(note.length>4000 || (kind in setOf("EVIDENCE","REVISE") && note.isBlank())){
-                    input.error="请填写有效内容（最多 4000 字）";return@setOnClickListener
-                }
-                entry.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=false
-                worker.execute{
-                    val saved=runCatching{journal.decide(e.id,kind,note)}
-                    host.runOnUiThread{if(!host.isDestroyed){
-                        if(saved.isSuccess){entry.dismiss();done();toast("已保存到本机")}
-                        else{entry.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=true;input.error="保存失败，原记录未改"}
-                    }}
-                    if(saved.isSuccess)syncDecision()
-                }
+            entry.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=false
+            worker.execute{
+                val saved=runCatching{journal.decide(e.id,kind,note)}
+                host.runOnUiThread{if(!host.isDestroyed){
+                    if(saved.isSuccess){entry.dismiss();done();toast("已保存到本机")}
+                    else{entry.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=true;input.error="保存失败，原记录未改"}
+                }}
+                if(saved.isSuccess)syncDecision()
             }
-        }.show()
+        }
     }
     private fun toast(text:String){Toast.makeText(host,text,Toast.LENGTH_SHORT).show()}
     private fun syncDecision(){

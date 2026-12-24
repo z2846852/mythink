@@ -2457,6 +2457,13 @@ class MainActivity:Activity() {
         val reviewStore=MonthlyReviewStore(this)
         val pending=runCatching{reviewStore.pending().size}.getOrDefault(0)
         actionCard(body,"月度认知复盘",reviewStore.due().toString()+" · "+if(pending>0)"待完成 "+pending+" 期" else "已完成 · 查看历史",if(pending>0)Color.rgb(215,65,65) else colors.green){openMonthlyReview()}
+        val extraKey="think_cognition_show_secondary_v1"
+        val expanded=prefs.getBoolean(extraKey,false)
+        body.addView(diaryTap(if(expanded)"收起辅助资料 ▴" else "辅助资料 ▾",
+            "福利星球、研究资料、实验历史和 AI 问卷",14f){
+            prefs.edit().putBoolean(extraKey,!expanded).apply();show(3)
+        })
+        if(!expanded)return
         welfarePanel()
         actionCard(body,"研究资料总览","有效记录 · 批量归类 · 删除与 MD 预览",colors.purple){
             val catalog=WelfareSync(this,prefs,"").cachedCatalog()?.map{WelfareCatalog.Option(it.id,it.category,it.title,it.keyword?:it.title.take(3))}?:WelfareCatalog.options

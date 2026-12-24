@@ -187,18 +187,20 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         retry.isEnabled=false
         retry.text="同步中"
         network.execute{
-            val before=runCatching{AtlasQueue.pendingNotes(journal.read())+journal.pendingReviewCount()}.getOrDefault(0)
-            host.runOnUiThread{if(dialog.isShowing)syncText.text="正在同步 · 待上传 "+before}
+            val before=runCatching{journal.pendingSyncCount()}.getOrNull()
+            host.runOnUiThread{if(dialog.isShowing)syncText.text=before?.let{"正在同步 · 待上传 "+it}?:"正在核对本机记录…"}
             val pushReview=runCatching{journal.uploadReviews()}
             val push=runCatching{journal.uploadNotes()}
+            val corrections=runCatching{journal.syncDecisions(true)}
             val pull=runCatching{journal.download()}
             val rows=runCatching{journal.read()}.getOrNull()
-            val count=(rows?.let{AtlasQueue.pendingNotes(it)}?:0)+runCatching{journal.pendingReviewCount()}.getOrDefault(0)
+            val pendingCount=runCatching{journal.pendingSyncCount()}
+            val count=pendingCount.getOrNull()
             val waiting=rows?.objects()?.count{AtlasQueue.isNote(it) && it.optString("_sync")=="sent" && state(it)=="待处理"}?:0
             host.runOnUiThread{
                 syncing=false
                 if(!dialog.isShowing||host.isDestroyed)return@runOnUiThread
-                val error=pushReview.exceptionOrNull()?:push.exceptionOrNull()?:pull.exceptionOrNull()
+                val error=pushReview.exceptionOrNull()?:push.exceptionOrNull()?:corrections.exceptionOrNull()?:pull.exceptionOrNull()?:pendingCount.exceptionOrNull()
                 retry.isEnabled=true
                 retry.text=if(error==null)"立即同步" else "重试"
                 syncText.setTextColor(if(error==null)Color.rgb(112,231,204) else Color.rgb(255,187,107))
@@ -208,10 +210,12 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                     else->if(error is IllegalStateException)msg?.take(28)?:"失败" else "检查网络或数据"
                 }
                 syncText.text=when{
+                    pendingCount.isFailure->"本机待同步数无法核对 · "+reason
+                    corrections.isFailure->"纠偏同步失败 · 待同步 "+count+" · "+reason
                     (pushReview.isFailure||push.isFailure)->"待同步 "+count+" · "+reason
                     pull.isFailure->"读取失败 · "+(if(displayed==null)"无可用图谱" else "保留缓存")
                     pull.getOrNull()==null->"私仓暂无图谱"
-                    count>0->"待同步 "+count
+                    count!=null && count>0->"待同步 "+count
                     waiting>0->"已同步 · 备注待处理 "+waiting
                     else->"私仓已同步"
                 }
@@ -321,7 +325,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         web.evaluateJavascript("window.getNote("+key+")"){encoded->
             val note=runCatching{JSONArray("["+encoded+"]").getString(0)}.getOrDefault("")
             worker.execute{
-                val result=runCatching{journal.markReviewed(nodeId,decision,note)}
+                val result=runCatching{journal.markReviewed(nodeId,decision,note,AtlasAIReview.fingerprint(node))}
                 host.runOnUiThread{
                     reviewing=false
                     if(!dialog.isShowing||host.isDestroyed)return@runOnUiThread
@@ -342,7 +346,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         val graph=JSONObject(raw)
         graph.remove("aiReviewOrphanHistory")
         for(node in graph.getJSONArray("nodes").objects()){
-            node.remove("reviewHistory")
+            node.remove("reviewHistory");node.remove("legacyChangedFor")
             node.remove("aiReviewHistory")
             node.remove("reviewPending")
         }

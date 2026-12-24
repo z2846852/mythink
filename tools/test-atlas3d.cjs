@@ -254,5 +254,12 @@ pendingOnly=true;window.noteRows([{id:'r2',state:'待处理',pending:true,text:'
 assert.deepEqual(visible.map(n=>n.id),['r2']);select(all.findIndex(n=>n.id==='r2'))
 window.noteRows([]);assert(pendingOnly);assert.equal(visible.length,0);assert(!focus)
 clearFilters()
+const staleHuman={id:'real',title:'Fixture',reviewStatus:'OK',reviewedAt:'2026-12-01T00:00:00Z',status:'疑似过期',humanReviewStale:true}
+freshFixture(JSON.stringify({origin:'My Diary',nodes:[staleHuman]}))
+assert.equal(reviewState(all[0]),'EXPIRED');assert.equal(tint(all[0]),'#ff545f')
+changeReviewFilter('human','RECHECK');assert.equal(visible.length,1);closeModal();focusNode(all[0]);assert($('card').innerHTML.includes('待人工复核'))
+const independent=aiState(all[0]);assert.equal(independent,'UNREVIEWED')
+receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[{...staleHuman,reviewStatus:'NO',humanReviewStale:false}]}))
+assert.equal(visible.length,0);assert.equal(humanFilter,'RECHECK');clearFilters();assert.equal(reviewState(all[0]),'NO')
 console.log('Review navigation regressions PASS: continuous review, sync, stale selection, search, tabs, demo and empty filtered queue')
 `)
