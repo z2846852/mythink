@@ -4,7 +4,8 @@ const els={}
 global.window=global;global.document={getElementById:id=>els[id]??={getContext:()=>ctx,style:{},focus:noop,value:"",getBoundingClientRect:()=>({width:390,height:400,left:0,top:0})}}
 global.devicePixelRatio=2;global.requestAnimationFrame=()=>1;global.addEventListener=noop
 eval(fs.readFileSync('app/src/main/assets/atlas3d.html','utf8').split('<script>')[1].split('</script>')[0]+ `
-assert(receiveAtlas(JSON.stringify({origin:'本机',nodes:[{id:'a',title:'<img src=x>',topic:'test'}]})))
+const freshFixture=raw=>{original=null;db=null;return receiveAtlas(raw)}
+assert(freshFixture(JSON.stringify({origin:'本机',nodes:[{id:'a',title:'<img src=x>',topic:'test'}]})))
 toggleDemo()
 for(let i of [1,0,2,3,4]){
  switchTo(i);draw();console.log($('top').innerHTML.slice(0,55))
@@ -14,7 +15,7 @@ for(let i of [1,0,2,3,4]){
 assert($('tree').innerHTML.includes('个提交'));expanded=true;timeline();review(1)
 search();$('q').value='DFX';results();jump(0);draw();assert(focus.title==='DFX');evidence()
 toggleDemo();assert(db===original);select(0);draw();assert(!$('card').innerHTML.includes('<img'))
-assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
+assert(freshFixture(JSON.stringify({origin:'My Diary',nodes:[
  {id:'a',kind:'CLAIM',title:'one',reviewRequired:true,status:'冲突',reviewStatus:'OK',sources:[{date:'2025-04-12',quote:'first'},{date:'2025-04-13',quote:'second'}]},
  {id:'b',kind:'RECORD',title:'two',sources:[{date:'2024-02-02'}]}],edges:[['a','b','source']]})))
 select(0)
@@ -61,7 +62,7 @@ assert.equal(tint({status:'正常',col:'#123456'}),'#123456')
 assert.equal(chronology(db.nodes[0]).length,3)
 switchTo(4);assert($('tree').innerHTML.includes('2025-04-12'))
 openRecord(1);assert.equal(focus.id,'b')
-assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[{id:'c',kind:'CLAIM',title:'ordinary'}]})))
+assert(freshFixture(JSON.stringify({origin:'My Diary',nodes:[{id:'c',kind:'CLAIM',title:'ordinary'}]})))
 select(0);clickAction('card','确认');assert(location.href.endsWith('decision=OK'))
 window.finishNote('c',true)
 $('noteBody').value='修正原因 <sample>'
@@ -87,7 +88,7 @@ for(const state of ['OK','NO','DENIED','MISATTRIBUTED','UNVERIFIED']){
 assert(pulse({status:'冲突',conflictAt:'2025-03-01',reviewedAt:'2025-03-02',reviewSource:'legacy',reviewStatus:'NO'}))
 
 assert(!receiveAtlas('{"nodes":[{}]}'))
-assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
+assert(freshFixture(JSON.stringify({origin:'My Diary',nodes:[
  {id:'expired',kind:'CLAIM',title:'confirmed expiry',status:'疑似过期',reviewStatus:'NO',domains:['one','two']},
  {id:'suspect',kind:'CLAIM',title:'suspected expiry',status:'疑似过期'},
  {id:'noted',kind:'CLAIM',title:'noted dispute',status:'已说明'}]})))
@@ -95,7 +96,7 @@ select(0);assert(tint(focus)==='#aab3c0'&&$('card').innerHTML.includes('已确�
 select(1);assert(tint(focus)==='#ff545f'&&$('card').innerHTML.includes('过期待确认'))
 select(2);assert(tint(focus)==='#aab3c0'&&$('card').innerHTML.includes('已备注 · 待复核'))
 
-assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
+assert(freshFixture(JSON.stringify({origin:'My Diary',nodes:[
  {id:'x',title:'Dream',topic:'A',kind:'CLAIM'},
  {id:'y',title:'Garden',topic:'B',kind:'CLAIM'},
  {id:'z',title:'Cloud',topic:'C',kind:'CLAIM'}],edges:[['y','z','link']]})))
@@ -116,7 +117,7 @@ for(const view of [0,1,2]){
  assert.deepEqual([mode,k,yaw,pitch],[view,.76,.27,-.18])
 }
 
-assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:['a','b','c','d'].map((id,i)=>({id,title:id,topic:id,kind:'CLAIM'})),edges:[['a','b','x'],['c','b','y'],['c','d','z']]})))
+assert(freshFixture(JSON.stringify({origin:'My Diary',nodes:['a','b','c','d'].map((id,i)=>({id,title:id,topic:id,kind:'CLAIM'})),edges:[['a','b','x'],['c','b','y'],['c','d','z']]})))
 let strokes=[],alphas={},words={},at
 ctx.moveTo=(x,y)=>at=x
 ctx.lineTo=(x,y)=>strokes.push([at,x,ctx.globalAlpha])
@@ -151,7 +152,7 @@ assert.equal(focus,c,'A lit label must win over a background point')
 
 // AI review status is independent from source flag and human history.
 const aiRows=[{event_id:'a2',node_id:'exp',status:'FALSE_POSITIVE',reviewed_at:'2026-01-02T00:00:00Z',model:'synthetic <model>',basis:'independent check',graph_sha:'a'.repeat(40),evidence_fingerprint:'b'.repeat(64),evidence:[{locator:'fixture',quote:'<evidence>'}]},{event_id:'a1',node_id:'exp',status:'UNRESOLVED',reviewed_at:'2026-01-01T00:00:00Z',model:'older fixture',basis:'historical outcome',graph_sha:'a'.repeat(40),evidence_fingerprint:'b'.repeat(64),evidence:[{locator:'fixture',quote:'old'}]}]
-assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
+assert(freshFixture(JSON.stringify({origin:'My Diary',nodes:[
 {id:'exp',title:'false alarm',kind:'CLAIM',topic:'One',status:'疑似过期',aiReviewState:'FALSE_POSITIVE',aiReviewCount:2,aiReviewHistory:aiRows},
 {id:'fresh',title:'unreviewed conflict',kind:'CLAIM',topic:'One',status:'冲突',aiReviewState:'UNREVIEWED'},
 {id:'stale',title:'changed source',kind:'CLAIM',topic:'Two',aiReviewState:'STALE',aiReviewCount:1,aiReviewStaleReason:'EVIDENCE'},
@@ -177,4 +178,76 @@ reviewFilters();assert($('modal').innerHTML.includes('原始线索')&&$('modal')
 changeReviewFilter('human','NO');assert.deepEqual(visible.map(n=>n.id),['human'])
 changeReviewFilter('raw','普通知识');assert.deepEqual(visible.map(n=>n.id),['human'])
 clearFilters();closeModal();assert.equal(visible.length,7)
+
+// Native flush -> receiveAtlas is a passive replacement, never a tab/filter action.
+const navFixture={origin:'My Diary',nodes:[
+ {id:'r1',title:'review first',kind:'CLAIM',topic:'keep',status:'疑似过期'},
+ {id:'r2',title:'review second',kind:'CLAIM',topic:'keep',status:'冲突'},
+ {id:'r3',title:'review third',kind:'CLAIM',topic:'keep',status:'待核实'},
+ {id:'other',title:'outside search target',kind:'CLAIM',topic:'outside'},
+ {id:'record',title:'original text',kind:'RECORD',topic:'keep',sources:[{date:'2025-01-01',quote:'text'}]}
+],edges:[['r1','r2','related'],['r2','r3','related'],['r3','record','evidence']]}
+const syncFixture=()=>assert(receiveAtlas(JSON.stringify(navFixture)))
+assert(freshFixture(JSON.stringify(navFixture)))
+clickAction('filters','AI待复核 3')
+choose(groups.indexOf('keep'))
+select(all.findIndex(n=>n.id==='r1'))
+yaw=.42;pitch=.2;k=2;page=24;$('card').scrollTop=42;$('filters').scrollLeft=17
+$('noteBody').value='temporary draft';rememberNote('temporary draft')
+clickAction('card','确认');assert(location.href.endsWith('decision=OK'));window.finishNote('r1',true);assert.equal($('card').scrollTop,42)
+Object.assign(navFixture.nodes[0],{reviewStatus:'OK',reviewPending:true})
+syncFixture()
+assert.equal(aiFilter,'PENDING');assert.equal(filter,'keep');assert.deepEqual(visible.map(n=>n.id),['r1','r2','r3'])
+assert.equal(focus.id,'r1');assert.deepEqual([yaw,pitch,k],[.42,.2,2]);assert.equal(page,24);assert.equal($('card').scrollTop,42);assert.equal($('filters').scrollLeft,17)
+assert.equal(focus,all.find(n=>n.id==='r1'));assert(nearby.has(all.find(n=>n.id==='r2')))
+clickAction('card','下一条');assert.equal(focus.id,'r2');back();assert.equal(focus.id,'r1')
+// Once a genuine AI result removes the first item it must not stay in the queue.
+Object.assign(navFixture.nodes[0],{aiReviewState:'VERIFIED',aiReviewCount:1,reviewPending:false})
+syncFixture();assert.equal(focus.id,'r2');assert.deepEqual(visible.map(n=>n.id),['r2','r3'])
+assert.deepEqual([yaw,pitch,k],[.42,.2,2]);assert.equal(aiFilter,'PENDING')
+clickAction('card','否认');window.finishNote('r2',true)
+Object.assign(navFixture.nodes[1],{reviewStatus:'DENIED',reviewPending:true})
+syncFixture();assert.equal(focus.id,'r2');assert.equal(aiFilter,'PENDING')
+Object.assign(navFixture.nodes[1],{aiReviewState:'FALSE_POSITIVE',aiReviewCount:1,reviewPending:false})
+syncFixture();assert.equal(focus.id,'r3');assert.deepEqual(visible.map(n=>n.id),['r3'])
+Object.assign(navFixture.nodes[2],{aiReviewState:'VERIFIED',aiReviewCount:1})
+syncFixture();assert.equal(visible.length,0);assert(!focus);assert.equal(aiFilter,'PENDING');assert.equal(filter,'keep');assert.deepEqual([yaw,pitch,k],[.42,.2,2])
+assert($('card').innerHTML.includes('暂无匹配'))
+// A newly pending node appears without reopening the entire graph.
+navFixture.nodes[2].aiReviewState='STALE';navFixture.nodes[2].aiReviewStaleReason='EVIDENCE';syncFixture()
+assert.deepEqual(visible.map(n=>n.id),['r3']);assert.equal(aiFilter,'PENDING')
+select(all.findIndex(n=>n.id==='r3'))
+// Search refresh keeps query, scope and new object references; outside jump is reversible.
+search();$('q').value='outside search';results();$('modal').scrollTop=29
+navFixture.nodes.reverse();syncFixture();assert.equal($('q').value,'outside search')
+assert.equal(matches[0].id,'other');assert.equal(matches[0],db.nodes.find(n=>n.id==='other'))
+assert.equal($('modal').scrollTop,29);assert.equal(aiFilter,'PENDING')
+jump(0);assert.equal(focus.id,'other');assert.equal(aiFilter,'')
+back();assert.equal(focus.id,'r3');assert.equal(aiFilter,'PENDING');assert.equal(filter,'keep')
+assert.equal($('q').value,'outside search');assert.equal($('modal').hidden,false)
+closeModal()
+// Explicit page switches save each tab's own state. A passive refresh in a
+// synthetic summary view keeps the bucket and its camera, not knowledge mode.
+switchTo(2);select(all.findIndex(n=>n.title==='keep'));yaw=.6;pitch=-.2;k=3
+syncFixture();assert.equal(mode,2);assert.equal(focus.title,'keep');assert.deepEqual([yaw,pitch,k],[.6,-.2,3])
+switchTo(1);assert.equal(focus.id,'r3');assert.equal(aiFilter,'PENDING');assert.deepEqual([yaw,pitch,k],[.42,.2,2])
+switchTo(4);expanded=true;$('tree').scrollTop=44;$('tree').scrollLeft=12
+syncFixture();assert.equal(mode,4);assert(expanded);assert.equal($('tree').scrollTop,44);assert.equal($('tree').scrollLeft,12)
+switchTo(1);assert.equal(aiFilter,'PENDING')
+// A background refresh while demo is shown must not leave demo.
+toggleDemo();const demoOrigin=db.origin;switchTo(3);yaw=.33;syncFixture()
+assert.equal(db.origin,demoOrigin);assert.equal(mode,3);assert.equal(yaw,.33)
+toggleDemo();assert.equal(aiFilter,'PENDING');assert.equal(focus.id,'r3')
+// Domain/raw/human/AI filters combine, and an explicit filter change doesn't reset camera.
+rawFilter='待核实';humanFilter='NONE';refresh();assert.equal(focus.id,'r3');assert.equal(k,2)
+syncFixture();assert.deepEqual([rawFilter,humanFilter,aiFilter,filter],['待核实','NONE','PENDING','keep'])
+navFixture.nodes.find(n=>n.id==='r3').reviewStatus='OK';syncFixture()
+assert.equal(visible.length,0);assert.equal(humanFilter,'NONE');assert.equal(aiFilter,'PENDING')
+clearFilters();assert.equal(visible.length,4);assert.equal(filter,'');assert.equal(aiFilter,'');assert.equal(k,2)
+// A raw note-queue update that empties its scope remains a zero-result scope.
+pendingOnly=true;window.noteRows([{id:'r2',state:'待处理',pending:true,text:'note'}])
+assert.deepEqual(visible.map(n=>n.id),['r2']);select(all.findIndex(n=>n.id==='r2'))
+window.noteRows([]);assert(pendingOnly);assert.equal(visible.length,0);assert(!focus)
+clearFilters()
+console.log('Review navigation regressions PASS: continuous review, sync, stale selection, search, tabs, demo and empty filtered queue')
 `)
