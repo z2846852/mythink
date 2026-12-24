@@ -844,6 +844,7 @@ class MainActivity:Activity() {
         button(panel,"检查并更新"){dialog.dismiss();updater.menu()}
         button(panel,"更新与错误日志"){dialog.dismiss();bootApp.showDiagnostics(this)}
         button(panel,"个人记录同步"){dialog.dismiss();show(4)}
+        button(panel,"本地数据仓库"){dialog.dismiss();RepositoryBackupUi.show(this,token)}
         button(panel,"功能使用统计"){dialog.dismiss();ThinkUsageSettings.show(this,featureUsage,token)}
         button(panel,"导出旧开发配置与草稿 → My Plan"){dialog.dismiss();exportDevMigration()}
         button(panel,"My Plan 独立应用下载"){dialog.dismiss();link("https://github.com/z2846852/myplan/releases/latest")}
@@ -901,7 +902,7 @@ class MainActivity:Activity() {
         prefs.edit().putString("diary_auto_day",day).apply()
         diarySync(includeJots=false)
     }
-    override fun onResume(){super.onResume();ThinkLastTab.save(this,ThinkLastTab.main(screen));diaryDaily();featureUsage.onOpen(token)}
+    override fun onResume(){super.onResume();ThinkLastTab.save(this,ThinkLastTab.main(screen));diaryDaily();featureUsage.onOpen(token);RepositoryBackupUi.auto(this,token)}
     override fun onPause(){diaryFlush?.invoke();super.onPause()}
     private fun diarySync(includeJots:Boolean=true,onlyJots:Boolean=false,refreshFinance:Boolean=false){
         if(diaryRunning||diaryFlush!=null)return
