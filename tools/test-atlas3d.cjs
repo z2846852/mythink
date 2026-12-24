@@ -18,7 +18,7 @@ assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
  {id:'a',kind:'CLAIM',title:'one',reviewRequired:true,status:'冲突',reviewStatus:'OK',sources:[{date:'2025-04-12',quote:'first'},{date:'2025-04-13',quote:'second'}]},
  {id:'b',kind:'RECORD',title:'two',sources:[{date:'2024-02-02'}]}],edges:[['a','b','source']]})))
 select(0)
-assert(!$('card').innerHTML.includes('markReview('))
+assert($('card').innerHTML.includes('markReview('))
 assert($('card').innerHTML.includes('first')&&$('card').innerHTML.includes('second'))
 assert($('card').innerHTML.includes('noteBody'))
 const clickAction=(id,label)=>{
@@ -63,7 +63,22 @@ switchTo(4);assert($('tree').innerHTML.includes('2025-04-12'))
 openRecord(1);assert.equal(focus.id,'b')
 assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[{id:'c',kind:'CLAIM',title:'ordinary'}]})))
 select(0);clickAction('card','确认');assert(location.href.endsWith('decision=OK'))
+window.finishNote('c',true)
+$('noteBody').value='修正原因 <sample>'
 clickAction('card','过期');assert(location.href.endsWith('decision=NO'))
+assert.equal(window.getNote('c'),'修正原因 <sample>')
+window.finishNote('c',false);assert($('card').innerHTML.includes('修正原因 &#60;sample&#62;'))
+for(const [label,decision] of [['否认','DENIED'],['归属错误','MISATTRIBUTED'],['证据不足','UNVERIFIED']]){
+ clickAction('card',label);assert(location.href.endsWith('decision='+decision));window.finishNote('c',true)
+ assert.equal(tint({reviewStatus:decision}),'#aab3c0')
+}
+const history=[{event_id:'test2',node_id:'c',status:'DENIED',reviewed_at:'2025-03-02T00:00:00Z',source:'human',pending:true,note:'<unsafe>'},{event_id:'test1',node_id:'c',status:'NO',reviewed_at:'2025-03-01T00:00:00Z',source:'legacy',note:''}]
+assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[{id:'c',title:'ordinary',kind:'CLAIM',reviewStatus:'DENIED',reviewedAt:history[0].reviewed_at,reviewHistory:history,reviewSource:'human',reviewPending:true}]})))
+assert.equal(focus.id,'c');assert($('card').innerHTML.includes('人工复核历史 2 条')&&$('card').innerHTML.includes('待同步')&&$('card').innerHTML.includes('&#60;unsafe&#62;'));assert(!$('card').innerHTML.includes('<unsafe>'))
+assert(!pulse({status:'冲突',conflictAt:'2025-03-01',reviewedAt:'2025-03-02',reviewSource:'human',reviewStatus:'DENIED'}))
+assert(pulse({status:'冲突',conflictAt:'2025-03-03',reviewedAt:'2025-03-02',reviewSource:'human',reviewStatus:'DENIED'}))
+assert(pulse({status:'冲突',conflictAt:'2025-03-01',reviewedAt:'2025-03-02',reviewSource:'legacy',reviewStatus:'NO'}))
+
 assert(!receiveAtlas('{"nodes":[{}]}'))
 assert(receiveAtlas(JSON.stringify({origin:'My Diary',nodes:[
  {id:'expired',kind:'CLAIM',title:'confirmed expiry',status:'疑似过期',reviewStatus:'NO',domains:['one','two']},

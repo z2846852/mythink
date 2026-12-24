@@ -101,7 +101,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                     }else if(uri.scheme=="atlas-review"&&uri.host=="node"){
                         val key=uri.getQueryParameter("id").orEmpty()
                         val decision=uri.getQueryParameter("decision").orEmpty()
-                        if(key.length in 1..500&&key.none{it.isISOControl()}&&decision in setOf("OK","NO"))
+                        if(key.length in 1..500&&key.none{it.isISOControl()}&&decision in AtlasReviewEvents.decisions)
                             reviewNode(key,decision)
                     }
                 }
@@ -170,17 +170,18 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
         retry.isEnabled=false
         retry.text="同步中"
         network.execute{
-            val before=runCatching{AtlasQueue.pendingNotes(journal.read())}.getOrDefault(0)
+            val before=runCatching{AtlasQueue.pendingNotes(journal.read())+journal.pendingReviewCount()}.getOrDefault(0)
             host.runOnUiThread{if(dialog.isShowing)syncText.text="正在同步 · 待上传 "+before}
+            val pushReview=runCatching{journal.uploadReviews()}
             val push=runCatching{journal.uploadNotes()}
             val pull=runCatching{journal.download()}
             val rows=runCatching{journal.read()}.getOrNull()
-            val count=rows?.let{AtlasQueue.pendingNotes(it)}?:0
+            val count=(rows?.let{AtlasQueue.pendingNotes(it)}?:0)+runCatching{journal.pendingReviewCount()}.getOrDefault(0)
             val waiting=rows?.objects()?.count{AtlasQueue.isNote(it) && it.optString("_sync")=="sent" && state(it)=="待处理"}?:0
             host.runOnUiThread{
                 syncing=false
                 if(!dialog.isShowing||host.isDestroyed)return@runOnUiThread
-                val error=push.exceptionOrNull()?:pull.exceptionOrNull()
+                val error=pushReview.exceptionOrNull()?:push.exceptionOrNull()?:pull.exceptionOrNull()
                 retry.isEnabled=true
                 retry.text=if(error==null)"立即同步" else "重试"
                 syncText.setTextColor(if(error==null)Color.rgb(112,231,204) else Color.rgb(255,187,107))
@@ -190,7 +191,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                     else->if(error is IllegalStateException)msg?.take(28)?:"失败" else "检查网络或数据"
                 }
                 syncText.text=when{
-                    push.isFailure->"待同步 "+count+" · "+reason
+                    (pushReview.isFailure||push.isFailure)->"待同步 "+count+" · "+reason
                     pull.isFailure->"读取失败 · "+(if(displayed==null)"无可用图谱" else "保留缓存")
                     pull.getOrNull()==null->"私仓暂无图谱"
                     count>0->"待同步 "+count
@@ -198,7 +199,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                     else->"私仓已同步"
                 }
                 pull.getOrNull()?.let{cloud->
-                    lan?.graph=cloud
+                    lan?.graph=shareableGraph(cloud)
                     if(view==generation && preferCloud && displayed!=cloud){
                         generation++
                         pending=cloud
@@ -256,7 +257,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
             worker.execute{
                 val saved=runCatching{
                     val target=JSONObject(payload).getJSONArray("nodes").objects().first{it.getString("id")==node}
-                    require(target.optString("status") in setOf("冲突","已说明"))
+                    require(target.optString("kind") !in setOf("TOPIC","RECORD"))
                     journal.add("@atlas:"+node+"\n"+body)
                 }
                 host.runOnUiThread{finish(saved.isSuccess)}
@@ -288,35 +289,45 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
     private fun reviewNode(nodeId:String,decision:String){
         val payload=displayed?:return
         val graph=runCatching{JSONObject(payload)}.getOrNull()?:return
-        if(graph.optString("origin")!="My Diary"){toast("请在 AI 日记的 My Diary 私仓图谱中复核");return}
-        val nodes=runCatching{graph.getJSONArray("nodes").objects()}.getOrNull().orEmpty()
-        val node=nodes.firstOrNull{it.optString("id")==nodeId}
-        if(node==null||node.optString("status") in setOf("冲突","已说明")||node.optString("kind")=="TOPIC"||node.optString("kind")=="RECORD"){
+        if(graph.optString("origin")!="My Diary"){toast("请在 My Diary 私仓图谱中复核");return}
+        val node=runCatching{graph.getJSONArray("nodes").objects().firstOrNull{it.optString("id")==nodeId}}.getOrNull()
+        if(node==null||node.optString("kind") in setOf("TOPIC","RECORD")||decision !in AtlasReviewEvents.decisions){
             toast("只能复核知识点");return
         }
-        if(reviewing){toast("复核状态正在保存");return}
+        val key=JSONObject.quote(nodeId)
+        if(reviewing){
+            web.evaluateJavascript("window.finishNote("+key+",false)",null)
+            toast("复核状态正在保存");return
+        }
         reviewing=true
-        status.text="正在保存复核状态…"
-        network.execute{
-            val result=runCatching{journal.markReviewed(nodeId,decision)}
-            host.runOnUiThread{
-                reviewing=false
-                if(!dialog.isShowing||host.isDestroyed)return@runOnUiThread
-                status.text="3D 知识图谱"
-                result.onSuccess{cloud->
-                    lan?.graph=cloud
-                    if(preferCloud){
+        status.text="正在本机保存复核…"
+        web.evaluateJavascript("window.getNote("+key+")"){encoded->
+            val note=runCatching{JSONArray("["+encoded+"]").getString(0)}.getOrDefault("")
+            worker.execute{
+                val result=runCatching{journal.markReviewed(nodeId,decision,note)}
+                host.runOnUiThread{
+                    reviewing=false
+                    if(!dialog.isShowing||host.isDestroyed)return@runOnUiThread
+                    status.text="3D 知识图谱"
+                    web.evaluateJavascript("window.finishNote("+key+","+result.isSuccess+")",null)
+                    result.onSuccess{local->
                         generation++
-                        pending=cloud
+                        pending=local
                         flush()
-                    }
-                    toast(if(decision=="OK")"已确认"
-                        else "已标为过期，保留原记录")
-                }.onFailure{error->
-                    toast("复核未写入；原状态保留。"+(error.message?: "请检查连接").take(70))
+                        toast("已保存在本机，待同步；旧判断和原证据保留")
+                        sync()
+                    }.onFailure{toast("复核未保存，已保留输入，请重试")}
                 }
             }
         }
+    }
+    private fun shareableGraph(raw:String):String {
+        val graph=JSONObject(raw)
+        for(node in graph.getJSONArray("nodes").objects()){
+            node.remove("reviewHistory")
+            node.remove("reviewPending")
+        }
+        return graph.toString()
     }
     private fun share(){
         val active=lan
@@ -335,7 +346,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,tok
                 worker.execute{
                     val result=runCatching{
                         val html=host.assets.open("atlas3d.html").bufferedReader().use{it.readText()}
-                        AtlasLan(host.applicationContext,html).also{it.graph=journal.cached()?:error("请先同步私仓图谱");it.start()}
+                        AtlasLan(host.applicationContext,html).also{it.graph=shareableGraph(journal.cached()?:error("请先同步私仓图谱"));it.start()}
                     }
                     host.runOnUiThread{
                         starting=false
