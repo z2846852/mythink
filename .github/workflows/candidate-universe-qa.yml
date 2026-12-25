@@ -1,0 +1,56 @@
+name: My Think candidate experience (synthetic only)
+on:
+  push:
+    branches: ['qa/mythink-universe-v240-20261225']
+permissions:
+  contents: read
+concurrency:
+  group: candidate-universe-experience
+  cancel-in-progress: true
+jobs:
+  android:
+    if: github.repository == 'z2846852/mythink'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: next, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          ref: 3f8fbcd26fd8ea528b708e3e912fdb6d9f924a16
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Check current and previous debug apps, same runner debug key
+        shell: bash
+        run: |
+          set -eu
+          gradle -p previous :app:assembleDebug -PsoulVersion=239 --no-daemon
+          gradle -p next :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :mykit:testDebugUnitTest -PsoulVersion=240 --no-daemon
+          cd next
+          node tools/test-atlas3d.cjs
+          node tools/test-atlas-lan.cjs
+          python3 vendor/mykit/scripts/check_update_version_contract.py --updater vendor/mykit/mykit/src/main/java/com/z2846852/mykit/UpdateManager.kt --host app/src/main/java/com/z2846852/mysoul/MainActivity.kt
+      - name: Enable hosted KVM only for this runner user
+        run: sudo setfacl -m "u:$(whoami):rw" /dev/kvm
+      - name: Real Android UI and offline upgrade (temporary empty emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none
+          script: python3 next/tools/candidate-universe-qa.py previous/app/build/outputs/apk/debug/app-debug.apk next/app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-experience-evidence
+          path: |
+            qa-evidence/
+            next/app/build/reports/tests/
+            next/app/build/reports/lint-results-debug.html
+          retention-days: 5
