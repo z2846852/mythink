@@ -94,7 +94,7 @@ def actual_check():
     # Synthetic real v239 persistence format, including a pending edit, AI text and jot.
     def book(name,tag):
         prefix='【卷｜验收年份】\n【日记｜20261224｜'+tag+'】\n'
-        base=prefix+'Synthetic local record\n'
+        base=prefix+('Synthetic local record\n' if name=='杂记' else 'Synthetic AI draft, not an author assertion\n')
         return dict(name=name,sha='a'*40,baseline=base,draft=base+('pending local edit\n' if name=='杂记' else ''))
     state=dict(books=[book('杂记','验收原话'),book('AI日记','验收派生')],trash=[],jots=[dict(id='11111111-1111-4111-8111-111111111111',date='2026-12-24',created=1798070400000,text='synthetic unsent jot',filed=False,synced=False,targets=[])])
     path='files/diary-v1/state-v2.json'
@@ -114,6 +114,13 @@ def actual_check():
     assert 'versionCode=239' in sig_pre
     install(new,True)
     check('same installed package UID and debug-signing upgrade, no uninstall',identity==sh('cmd package list packages -U '+P) and 'versionCode=240' in sh('dumpsys package '+P+' | grep versionCode= | head -1'))
+    pkg=sh('dumpsys package '+P)
+    requested=re.search(r'(?ms)^ {4}requested permissions:\s*\n(.*?)(?=^ {0,4}\S)',pkg)
+    assert requested, 'Cannot inspect effective installed permissions'
+    names=re.findall(r'android\.permission\.[A-Z0-9_]+',requested.group(1))
+    (OUT/'installed-permissions.txt').write_text('\n'.join(sorted(set(names))))
+    check('installed APK does not request background transfer jobs or data-sync FGS privileges',
+          not set(names).intersection({'android.permission.RUN_USER_INITIATED_JOBS','android.permission.FOREGROUND_SERVICE_DATA_SYNC'}))
     cpu_start()
     surface=wait(nav)
     check('old TXT tab opens a real main surface offline, no TXT or backup tab',not any(exact(surface,s) for s in ['备份','TXT','福利清单']))
@@ -134,10 +141,20 @@ def actual_check():
     capture('04-diary-read')
     sh('input keyevent 4')
     wait(lambda r:nav(r) and anylike(r,['验收原话','时间线']))
+    tap('验收派生',partial=True)
+    ai_entry=wait(lambda r:anylike(r,['Synthetic AI draft, not an author assertion']))
+    check('derived source can be read separately; original-only text is not attributed to AI',
+          not anylike(ai_entry,['Synthetic local record','pending local edit']))
+    sh('input keyevent 4');wait(nav)
     tap('相册')
     album=wait(lambda r:nav(r) and 'GalleryActivity' in foreground())
     check('album opens before asking for media access; no backup CTA',not exact(album,'备份') and not anylike(album,['My Todo']))
     capture('05-album-empty')
+    tap('电脑相册，切换来源')
+    computer=wait(lambda r:nav(r) and 'ComputerAlbumActivity' in foreground())
+    check('unpaired computer album says it needs a connection; no transfer, no fake collection',
+          anylike(computer,['扫码','连接']) and not exact(computer,'备份'))
+    capture('05b-album-computer')
     tap('图谱')
     graph=wait(lambda r:any(n.get('class')=='android.webkit.WebView' for n in r.iter('node')) or anylike(r,['全量星图','关系图','生活图谱']))
     capture('06-graph')
@@ -152,6 +169,27 @@ def actual_check():
     cpu_start();fresh=wait(nav)
     check('fresh offline start accessible without a forced notification/settings gate',not anylike(fresh,['首页没能打开']))
     capture('07-fresh-offline')
+    tap('记一笔')
+    wait(lambda r:exact(r,'保存碎碎念'))
+    fields=[n for n in xml().iter('node') if n.get('class')=='android.widget.EditText' and n.get('enabled')=='true']
+    assert len(fields)==2, 'new jot editor must have a date and body field'
+    bounds=list(map(int,re.findall(r'\d+',fields[1].get('bounds',''))))
+    sh('input tap %d %d'%((bounds[0]+bounds[2])//2,(bounds[1]+bounds[3])//2))
+    sh('input text QA-CANDIDATE-OFFLINE-JOT')
+    # Dismiss the keyboard only if the editor actually opened it.
+    if 'mInputShown=true' in sh('dumpsys input_method'):
+        sh('input keyevent 4')
+    tap('保存碎碎念')
+    wait(lambda r:anylike(r,['本机已保存']) and anylike(r,['QA-CANDIDATE-OFFLINE-JOT']))
+    if not exact(xml(),'关闭'): sh('input keyevent 4')
+    else: tap('关闭')
+    wait(nav);tap('时间线')
+    jot=wait(lambda r:anylike(r,['QA-CANDIDATE-OFFLINE-JOT']))
+    capture('08-created-offline-jot')
+    saved=json.loads(adb('exec-out','run-as',P,'cat',path))
+    matching=[x for x in saved['jots'] if x['text']=='QA-CANDIDATE-OFFLINE-JOT']
+    check('write the first jot fully offline; it is visible in the diary timeline and unsent',
+          len(matching)==1 and not matching[0].get('synced'))
 
 if __name__=='__main__':
     try:

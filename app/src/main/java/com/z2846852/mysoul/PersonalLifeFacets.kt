@@ -108,7 +108,7 @@ internal object PersonalLifeFacets {
         val ns=g.getJSONArray("nodes").objects()
         val hidden=ns.filter{it.getString("id").startsWith(PREFIX)}.mapTo(hashSetOf()){it.getString("id")}
         val safe=ns.filterNot{it.getString("id") in hidden}.onEach{n->
-            listOf("lifeHub","lifeFacet","lifePhase","lifeDate").forEach(n::remove)
+            listOf("lifeHub","lifeFacet","lifePhase","lifeDate","lifeLedger").forEach(n::remove)
         }
         g.put("nodes",JSONArray(safe));g.remove("lifeWarnings")
         val edges=g.getJSONArray("edges");val kept=JSONArray()
@@ -151,6 +151,10 @@ internal object PersonalLifeFacets {
                 if(existing==null && id in index)continue
                 val node=existing?:JSONObject().put("id",id).put("kind","RECORD").put("topic",facet)
                     .put("title",row.title).put("summary",row.summary).put("sources",JSONArray(src)).also{nodes.put(it);index[id]=it}
+                // A restored graph can predate a locally corrected ledger. Bind the same UUID
+                // only once, and carry both versions. Never replace the imported sources.
+                if(existing!=null)node.put("lifeLedger",JSONObject().put("title",row.title)
+                    .put("summary",row.summary).put("sources",JSONArray(src)))
                 node.put("lifeFacet",facet).put("lifePhase",row.phase).put("lifeDate",row.date)
                 edges.put(JSONArray().put(id).put(hub).put("本机来源归类"))
             }

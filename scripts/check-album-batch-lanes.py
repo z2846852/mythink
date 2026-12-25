@@ -1,6 +1,7 @@
 """SQLite regression against the production v1 schema and lane queries; fixture data only."""
 import re
 import sqlite3
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 src = Path("app/src/main/java/com/z2846852/mysoul")
@@ -58,13 +59,37 @@ assert state("b.scope<>?", trial) == previous and state("b.scope=?", trial) is N
 assert local.execute("SELECT * FROM item WHERE batch='prior-full'").fetchall() == old
 print("PASS: existing schema, paused full batch and 16983-byte checkpoint unchanged by a 5-photo trial")
 
-# A deliberately paused batch is durable before the OS cancellation. A restarted
-# owner sees it as inactive, and a stale runner cannot overwrite it.
-activity = (src / "AlbumIngestActivity.kt").read_text(encoding="utf-8")
-pause = activity.split('"pause" -> checkNotNull(existing).id.also {', 1)[1].split('"retry"', 1)[0]
-assert pause.index('store.state(it, "paused")') < pause.index('IngestRuntime.stop(this)')
+# Legacy pause and offsets are still meaningful if a historical database is read.
+# The schema and guarded updates remain even though the transfer owner is retired.
 paused_guard = re.search(r'else "(id=\? AND state!=.paused.)"', store)[1]
 assert local.execute(f"UPDATE batch SET state='running' WHERE {paused_guard}", ("prior-full",)).rowcount == 0
 assert state("b.id=?", "prior-full")[4] == "paused"
 assert '"paused"' not in re.search(r'val live get\(\) = state in listOf\((.*?)\)', store)[1]
-print("PASS: explicit pause persists before OS cancellation and cannot be overwritten by a stale runner")
+print("PASS: persisted paused checkpoint cannot be changed by stale state updates")
+
+# Retirement is stronger than hiding the page: no OS component and no compiled
+# source can launch the old receiver. Tests do not touch real legacy files.
+android = "{http://schemas.android.com/apk/res/android}"
+manifest = ET.parse("app/src/main/AndroidManifest.xml").getroot()
+application = manifest.find("application")
+registered = {n.attrib.get(android + "name", "") for n in application}
+retired = {"AlbumIngestActivity", "StorageInventoryActivity",
+           "AlbumIngestJob", "AlbumIngestService"}
+assert retired.isdisjoint({name.rsplit(".", 1)[-1] for name in registered})
+assert {".GalleryActivity", ".ComputerAlbumActivity", ".MainActivity"} <= registered
+permissions = {n.attrib.get(android + "name", "") for n in manifest.findall("uses-permission")}
+assert "android.permission.RUN_USER_INITIATED_JOBS" not in permissions
+assert "android.permission.FOREGROUND_SERVICE_DATA_SYNC" not in permissions
+assert {"android.permission.READ_MEDIA_IMAGES", "android.permission.MANAGE_EXTERNAL_STORAGE"} <= permissions
+for file in ("AlbumIngestActivity.kt", "AlbumExperimentSettings.kt", "StorageInventoryActivity.kt"):
+    assert not (src / file).exists()
+worker = (src / "AlbumIngestWorker.kt").read_text(encoding="utf-8")
+assert "internal fun ingestState(" in worker and "internal fun ingestError(" in worker
+assert not re.search(r"\b(?:class|object)\s+(?:IngestRunner|IngestRuntime|AlbumIngestJob|AlbumIngestService)\b", worker)
+assert not re.search(r"\b(?:setUserInitiated|startForeground|startForegroundService|schedule)\s*\(", worker)
+for file in src.glob("*.kt"):
+    if file.name == "AlbumIngestWorker.kt":
+        continue
+    source = file.read_text(encoding="utf-8")
+    assert not re.search(r"\b(?:AlbumIngestActivity|AlbumIngestJob|AlbumIngestService|StorageInventoryActivity|IngestRuntime|IngestRunner|AlbumUploadProbe)\b", source), file
+print("PASS: old upload jobs, controls and execution paths retired; album browsing and legacy state formats retained")

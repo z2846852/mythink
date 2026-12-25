@@ -39,6 +39,8 @@ jobs:
           fi
       - name: Verify installed version update UX contract
         run: python3 vendor/mykit/scripts/check_update_version_contract.py --updater vendor/mykit/mykit/src/main/java/com/z2846852/mykit/UpdateManager.kt --host app/src/main/java/com/z2846852/mysoul/MainActivity.kt
+      - name: Keep albums read-only and preserve old checkpoints
+        run: python3 scripts/check-album-batch-lanes.py
       - name: Verify bundled Cocoon fact deck
         run: python3 scripts/check-cocoon-catalog.py
       - run: gradle :app:testDebugUnitTest :app:lintDebug :mykit:testDebugUnitTest --no-daemon
