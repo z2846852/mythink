@@ -6,8 +6,8 @@ button,input{font:inherit;color:inherit;border:0;background:none;padding:9px;cur
 nav,#top,#filters,.row{display:flex;align-items:center;gap:4px;padding:4px 10px}
 nav{border-bottom:1px solid #203047}nav button{flex:1;padding:10px 0;font-size:13px}
 #top,#filters{color:#9eb2ce;font-size:12px;white-space:nowrap;overflow:auto}#filters{min-height:36px}#filters button{padding:6px 8px}i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
-#counter{flex:1;color:#c0d2e9}main{position:relative;flex:1;min-height:80px;background:radial-gradient(ellipse,#132940,#080f1a 75%)}canvas{width:100%;height:100%;touch-action:none;display:block}
-#tools{position:absolute;bottom:9px;right:10px;display:grid;gap:5px}#tools button{background:#1c2c42df;width:37px;height:37px;font-size:18px;padding:0}
+#counter{flex:1;color:#c0d2e9}main{position:relative;flex:1;min-height:80px;background:radial-gradient(ellipse at 50% 45%,#0a1628,#060b15 78%)}canvas{width:100%;height:100%;touch-action:none;display:block}#geometry{position:absolute;inset:0;pointer-events:none}#map{position:relative}#render-mode{position:absolute;left:8px;bottom:8px;font-size:10px;color:#7791ac;pointer-events:none}
+#tools{position:absolute;bottom:9px;right:10px;display:grid;gap:5px}#tools button{background:#152438e8;border:1px solid #253b52;width:39px;height:39px;font-size:18px;padding:0;color:#d1e8f9}#tools button:active,#tools button.on{background:#21444e;color:#8df9ec}#label-toggle{font-size:14px!important}
 #card{padding:12px 16px 16px;border-top:1px solid #2c4059;border-radius:20px 20px 0 0;background:#111e2f;max-height:34vh;overflow:auto;overflow-wrap:anywhere}
 b{font-size:17px}small,p{color:#a4b8d1;line-height:1.6;font-size:12px;margin:5px 0;white-space:pre-wrap}
 .row{width:100%;border-bottom:1px solid #293a50;text-align:left;padding:11px 2px;justify-content:space-between}
@@ -65,7 +65,7 @@ section{max-width:680px;margin:10vh auto}textarea{width:100%;height:40vh;display
 @media(max-width:359px){.skyWrap{padding-inline:7px}.skyStats button,.skyDisc .name{font-size:11px}.skyLine{font-size:11px}}
 </style>
 <nav id="nav"></nav><div id="sky" hidden></div><div id="top"></div><div id="filters"></div>
-<main><canvas id="map"></canvas><div id="tools"><button onclick="zoom(1.35)">＋</button><button onclick="zoom(.74)">−</button><button onclick="reset()">◎</button></div><div id="tree" hidden></div></main>
+<main><canvas id="geometry" aria-hidden="true"></canvas><canvas id="map"></canvas><span id="render-mode"></span><div id="tools"><button onclick="zoom(1.35)">＋</button><button onclick="zoom(.74)">−</button><button onclick="reset()" aria-label="重置视角" title="重置视角">◎</button><button id="label-toggle" onclick="toggleLabels()" aria-label="收起文字悬浮" title="收起文字悬浮">Aa</button></div><div id="tree" hidden></div></main>
 <div id="card">正在准备离线图谱…</div><div id="modal" hidden></div>
 <script>
 'use strict'
@@ -75,7 +75,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
 const button=(s,fn,cl='')=>'<button class="'+cl+'" onclick="'+esc(fn)+'">'+esc(s)+'</button>'
 const uniq=a=>Array.from(new Set(a)),tabs=['全量','知识点','领域','来源','谱系','星图']
 let db,original,mode=1,all=[],edges=[],groups=[],visible=[],links=[],focus,filter='',onlyBad=false,reviewFilter='',historyStack=[]
-let yaw=0,pitch=0,k=1,w,h,hit=[],raf=0,expanded=false
+let yaw=0,pitch=0,k=1,panX=0,panY=0,labelsShown=true,w,h,hit=[],raf=0,expanded=false
 function demo(){
  const areas=['图像','系统','平台','工具开发','测试']
  const topics=['图像管线 寄存器 中断 帧同步 日志采集 图像驱动','系统 调度 进程通信 异常转储 线程 内存管理','硬件平台 复位 初始化 平台适配 设备树','工具开发 看图工具 日志解析 图像对比 自动化脚本','测试 故障注入 回归测试 稳定性 验证报告']
@@ -306,7 +306,7 @@ window.skyBack=()=>{
  return true
 }
 function skyHelp(){
- modal('星图怎么看','<p>一点代表一个图谱节点。按第一领域归盘，全部标签留在详情。圆盘按总量排序，小盘保留最小尺寸，数字是实际条数。</p><p>点圆盘查看领域，点数字筛选，再点放大的盘中亮点或列表条目查看原文。主题和记录仅计入总量。</p><p>冲突沿用当前来源与复核判定。过期待核表示仍需判断，已过期表示当前有效的人工过期判断。待复核包括证据变化和未确认的待核实知识，可能与其他项重叠。</p><p>只保存备注不会关闭冲突或使 AI 误报结论失效。待独立复核的冲突备注可在「已备注待复核」查看。人工复核保留原始证据和历史，新证据可让问题重新出现。共享端只读。</p>')
+ modal('星图怎么看','<p>一点代表一个图谱节点。按第一领域归盘，全部标签留在详情。圆盘按总量排序，小盘保留最小尺寸，数字是实际条数。</p><p>点圆盘查看领域，点数字筛选，再点放大的盘中亮点或列表条目查看原文。主题和记录仅计入总量。</p><p>冲突沿用当前来源与复核判定。过期待核表示仍需判断，已过期表示当前有效的人工过期判断。待复核包括证据变化和未确认的待核实知识，可能与其他项重叠。</p><p>只保存备注不会关闭冲突或使 AI 误报结论失效。待独立复核的冲突备注可在「已备注待复核」查看。人工复核保留原始证据和历史，新证据可让问题重新出现。共享端只读。</p><p>三维图：单指旋转、双指缩放和平移；电脑拖动旋转、滚轮缩放、右键拖动平移。◎ 重置视角，Aa 开关浮动文字。点选只高亮当前节点和直连关系，不主动改变视角。图谱可离线使用，WebGL 不可用时自动使用 Canvas；星图圆盘和复核功能不变。</p>')
 }
 function skyStats(nodes){
  const counts=skyCounts(nodes)
@@ -444,7 +444,7 @@ function restoreCard(c){
  cardEl.scrollTop=c.scroll
 }
 function snapshotView(){
- return {mode,yaw,pitch,k,expanded,filter,onlyBad,pendingOnly,reviewFilter,aiFilter,rawFilter,humanFilter,
+ return {mode,yaw,pitch,k,panX,panY,labelsShown,expanded,filter,onlyBad,pendingOnly,reviewFilter,aiFilter,rawFilter,humanFilter,
   sky:mode===5?{...sky,scroll:focus?sky.scroll:$('sky').scrollTop||0}:null,
   focusKey:nodeKey(focus),history:historyStack.map(nodeKey),visibleKeys:visible.map(nodeKey),page,
   card:captureCard(),treeTop:$('tree').scrollTop||0,treeLeft:$('tree').scrollLeft||0,filterLeft:$('filters').scrollLeft||0}
@@ -465,7 +465,7 @@ function restoreView(state,i,advance=false,modalState=null){
  const old=state?.visibleKeys||[]
  filter=state?.filter||'';onlyBad=!!state?.onlyBad;pendingOnly=!!state?.pendingOnly;reviewFilter=state?.reviewFilter||''
  aiFilter=state?.aiFilter||'';rawFilter=state?.rawFilter||'';humanFilter=state?.humanFilter||''
- yaw=state?.yaw||0;pitch=state?.pitch||0;k=state?.k||1;expanded=!!state?.expanded;page=state?.page||0
+ yaw=state?.yaw||0;pitch=state?.pitch||0;k=state?.k||1;panX=state?.panX||0;panY=state?.panY||0;labelsShown=state?.labelsShown!==false;labelForce=true;expanded=!!state?.expanded;page=state?.page||0
  focus=null;historyStack=[]
  buildView(i)
  focus=nodeForKey(state?.focusKey)
@@ -516,19 +516,104 @@ function buildView(i){
   all=Array.from(buckets.values());edges=Array.from(pairs.values()).map(([a,b,c])=>[a,b,c+(i===2?' 条跨域关联或共属':' 条共同引用')])
  }
  groups=uniq(all.flatMap(n=>n.tags))
- let idx=new Map(groups.map((s,i)=>[s,i])),count=new Map()
+ const positions=mode<2?baseLayout(db):networkLayout(all,edges)
+ const groupIndex=new Map(groups.map((g,i)=>[g,i])),degree=new Map()
+ for(const [a,b] of edges){degree.set(a,(degree.get(a)||0)+1);degree.set(b,(degree.get(b)||0)+1)}
  all.forEach(n=>{
-  let g=idx.get(n.tags[0]),j=count.get(g)||0;count.set(g,j+1)
-  let a=g*6.283/groups.length-2.25,r=groups.length===1?0:.61
-  if(i===2||i===3)r=groups.length===1?0:.72
-  let b=j*2.39996,d=j?(.08+.29*((j*.618)%1))*(groups.length===1?2.2:1):0
-  n.x=Math.cos(a)*r+Math.cos(b)*d;n.y=Math.sin(a)*r+Math.sin(b)*d;n.z=.21*Math.sin(a*2)+.28*Math.sin(j*8.12)
-  if(n.tags.length>1){n.x*=.35;n.y*=.35}
-  n.domainCol=palette[g%7];n.col=n.bad?'#ff646e':n.domainCol;n.second=n.tags.length>1?palette[idx.get(n.tags[1])%7]:null;n.big=!j||!!n.second
+  const pos=positions.get(nodeKey(n))||[0,0,0]
+  ;[n.x,n.y,n.z]=pos
+  n.domainCol=palette[groupIndex.get(n.tags[0])%palette.length]
+  n.col=n.bad?'#ff646e':n.domainCol;n.big=mode>=2||n.kind==='TOPIC'||(degree.get(n)||0)>=5
+  n.degree=degree.get(n)||0
  })
 }
-function reset(){yaw=pitch=0;k=1;focus=null;historyStack=[];page=0;refresh()}
+// Deterministic, topology-driven 3D positions. These are presentation only;
+// never synthesize relationships or rewrite any source data. A bounded force
+// iteration is done once per immutable graph, not every animation frame.
+function hashPoint(key){
+ let h=2166136261
+ for(let i=0;i<key.length;i++)h=Math.imul(h^key.charCodeAt(i),16777619)
+ const next=()=>{h=(h+0x6D2B79F5)|0;let t=Math.imul(h^h>>>15,1|h);t=t+Math.imul(t^t>>>7,61|t)^t;return ((t^t>>>14)>>>0)/4294967296}
+ return [next()*2-1,next()*2-1,next()*2-1]
+}
+function networkLayout(nodes,edges){
+ const sorted=[...nodes].sort((a,b)=>nodeKey(a).localeCompare(nodeKey(b))),n=sorted.length
+ if(!n)return new Map()
+ if(n===1)return new Map([[nodeKey(sorted[0]),[0,0,0]]])
+ const row=new Map(sorted.map((v,i)=>[v,i])),degree=new Uint32Array(n),springs=[]
+ for(const [a,b] of edges){
+  const i=row.get(a),j=row.get(b)
+  if(i===undefined||j===undefined||i===j)continue
+  degree[i]++;degree[j]++;springs.push([i,j])
+ }
+ const extent=Math.max(1.5,Math.cbrt(n)*.95),p=new Float64Array(n*3),vel=new Float64Array(n*3),f=new Float64Array(n*3)
+ sorted.forEach((v,i)=>hashPoint(nodeKey(v)).forEach((x,k)=>p[i*3+k]=x*extent))
+ const ticks=n<=80?100:n<=500?88:n<=1800?68:n<=7000?38:12
+ const sample=n<=80?n-1:n<=1800?32:n<=7000?20:8
+ for(let t=0;t<ticks;t++){
+  f.fill(0)
+  // Weak gravity gathers disconnected components without fixing domains into balls.
+  for(let i=0;i<p.length;i++)f[i]=-.012*p[i]
+  for(let i=0;i<n;i++){
+   const ii=i*3
+   for(let q=0;q<sample;q++){
+    const j=n<=80?(i+q+1)%n:((i+1+Math.imul(q+1,2654435761)+Math.imul(t+1,1597334677))>>>0)%n
+    if(i===j)continue
+    const jj=j*3,dx=p[ii]-p[jj],dy=p[ii+1]-p[jj+1],dz=p[ii+2]-p[jj+2]
+    const d2=dx*dx+dy*dy+dz*dz+.20,mag=.17*Math.min(3,Math.sqrt(n/(sample+1)))/(d2*Math.sqrt(d2))
+    f[ii]+=dx*mag;f[ii+1]+=dy*mag;f[ii+2]+=dz*mag
+   }
+  }
+  // Real links determine proximity; a small per-node weighting prevents high
+  // degree hubs from collapsing entire clusters into a single mass.
+  const stride=Math.max(1,Math.ceil(springs.length/140000))
+  for(let z=t%stride;z<springs.length;z+=stride){
+   const [a,b]=springs[z],i=a*3,j=b*3,dx=p[j]-p[i],dy=p[j+1]-p[i+1],dz=p[j+2]-p[i+2]
+   const d=Math.hypot(dx,dy,dz)||.001
+   const m=(d-1.15)*.095/d,ma=m/Math.max(1,Math.sqrt(degree[a]/4)),mb=m/Math.max(1,Math.sqrt(degree[b]/4))
+   f[i]+=dx*ma;f[i+1]+=dy*ma;f[i+2]+=dz*ma
+   f[j]-=dx*mb;f[j+1]-=dy*mb;f[j+2]-=dz*mb
+  }
+  const cool=1-.78*t/ticks
+  for(let i=0;i<p.length;i++){vel[i]=Math.max(-.42,Math.min(.42,(vel[i]+f[i]*cool)*.72));p[i]+=vel[i]}
+ }
+ // Fit the main network, not isolated extremes. The farthest points remain
+ // in the graph and may be reached by rotation, zoom-out and two-finger pan.
+ const center=[0,1,2].map(k=>{let a=sorted.map((_,i)=>p[i*3+k]).sort((x,y)=>x-y);return a[Math.floor(a.length/2)]})
+ const radii=sorted.map((_,i)=>Math.hypot(p[i*3]-center[0],p[i*3+1]-center[1],p[i*3+2]-center[2])).sort((a,b)=>a-b)
+ const last=radii[n-1],q=radii[Math.floor(.90*(n-1))],radius=n>=25&&last>q*1.5?q:last
+ const scale=.92/Math.max(radius,.001)
+ return new Map(sorted.map((v,i)=>[nodeKey(v),[0,1,2].map(k=>(p[i*3+k]-center[k])*scale)]))
+}
+const layouts=new WeakMap()
+function baseLayout(data){
+ let result=layouts.get(data)
+ if(result)return result
+ const core=data.nodes.filter(n=>n.kind!=='RECORD'),coreSet=new Set(core)
+ result=networkLayout(core.length?core:data.nodes,core.length?data.edges.filter(([a,b])=>coreSet.has(a)&&coreSet.has(b)):data.edges)
+ if(core.length){
+  const anchors=new Map(),domains=new Map()
+  const add=(r,c)=>{if(!anchors.has(r))anchors.set(r,[]);anchors.get(r).push(result.get(nodeKey(c)))}
+  for(const [a,b] of data.edges){if(a.kind==='RECORD'&&coreSet.has(b))add(a,b);if(b.kind==='RECORD'&&coreSet.has(a))add(b,a)}
+  for(const n of core){
+   const tag=n.tags[0],p=result.get(nodeKey(n)),v=domains.get(tag)||[0,0,0,0]
+   for(let i=0;i<3;i++)v[i]+=p[i];v[3]++;domains.set(tag,v)
+  }
+  for(const n of data.nodes){
+   if(coreSet.has(n))continue
+   const points=anchors.get(n),seed=hashPoint(nodeKey(n)),v=domains.get(n.tags[0])
+   const center=points?seed.map((_,i)=>points.reduce((sum,p)=>sum+p[i],0)/points.length):v?seed.map((_,i)=>v[i]/v[3]):[0,0,0]
+   result.set(nodeKey(n),seed.map((x,i)=>center[i]+x*(points?.length ? .19:.48)))
+  }
+ }
+ layouts.set(data,result)
+ return result
+}
+function reset(){yaw=pitch=panX=panY=0;k=1;focus=null;historyStack=[];page=0;labelForce=true;refresh()}
+function toggleLabels(){labelsShown=!labelsShown;labelForce=true;syncLabelButton();schedule()}
+function syncLabelButton(){const el=$('label-toggle');el.textContent=labelsShown?'Aa':'A·';el.setAttribute?.('aria-label',labelsShown?'收起文字悬浮':'显示文字悬浮');el.title=labelsShown?'收起文字悬浮':'显示文字悬浮'}
 function refresh(options={}){
+ labelForce=true;syncLabelButton()
  const before=options.cardState||captureCard(),oldKeys=options.oldKeys||visible.map(nodeKey)
  const previousKey=options.lostKey||nodeKey(focus),filterLeft=$('filters').scrollLeft||0
  $('nav').innerHTML=[5,0,1,2,3,4].map(i=>button(i===4&&!db.commits.length?'演化':tabs[i],'switchTo('+i+')',i===mode?'on':'')).join('')
@@ -660,7 +745,7 @@ function focusNode(n,toggle=false){
  if(mode===5&&!focus)sky.scroll=$('sky').scrollTop||0
  if(focus===n){if(toggle){focus=null;historyStack=[];page=0;card();schedule()}return}
  if(focus)historyStack.push(focus)
- focus=n;page=0;card();$('card').scrollTop=0;schedule()
+ focus=n;page=0;labelForce=true;card();$('card').scrollTop=0;schedule()
 }
 function select(i){focusNode(all[i],true)}
 function nextReview(){
@@ -672,7 +757,7 @@ function nextReview(){
 function back(){
  while(historyStack.length){const n=historyStack.pop();if(visible.includes(n)){focus=n;page=0;card();$('card').scrollTop=0;schedule();return}}
  if(jumpStack.length){const state=jumpStack.pop();closeModal();restoreView(state,state.mode,true,state.modal);return}
- focus=null;page=0;card();$('card').scrollTop=0;schedule()
+ focus=null;page=0;labelForce=true;card();$('card').scrollTop=0;schedule()
 }
 window.focusKnowledge=id=>{
  if(remote||!original||db!==original||db.origin!=='My Diary')return false
@@ -695,68 +780,244 @@ function jumpToNode(n){
 }
 function resize(){
  let r=canvas.getBoundingClientRect(),d=Math.min(devicePixelRatio,2)
+ if(w!==r.width||h!==r.height)labelForce=true
  w=r.width;h=r.height;canvas.width=w*d;canvas.height=h*d;ctx.setTransform(d,0,0,d,0,0);schedule()
 }
-let pulseTimer=0
-window.addEventListener('visibilitychange',()=>{if(!document.hidden)schedule()})
+// The GPU renders actual XYZ coordinates through the same perspective as the
+// transparent caption/hit-test canvas. No network dependency, imported asset or
+// new data bridge is required. Devices without WebGL2 retain the Canvas path.
+function createGeometry(){
+ if(typeof document.createElement!=='function')return null
+ const surface=$('geometry')
+ let gl
+ try{gl=surface.getContext('webgl2',{alpha:true,premultipliedAlpha:true,antialias:true,powerPreference:'low-power'})}catch(_){return null}
+ if(!gl)return null
+ const projection=`#version 300 es
+ precision highp float;
+ in vec3 aPosition;in vec4 aColor;in float aSize;
+ uniform vec2 uRot;uniform vec2 uPitch;uniform vec2 uScale;uniform vec2 uPan;
+ out vec4 vColor;
+ void main(){
+ float x=aPosition.x*uRot.x+aPosition.z*uRot.y;
+ float z=aPosition.z*uRot.x-aPosition.x*uRot.y;
+ float y=aPosition.y*uPitch.x-z*uPitch.y;
+ z=z*uPitch.x+aPosition.y*uPitch.y;
+ float depth=4.0-z;
+ gl_Position=vec4(x*4.0*uScale.x+uPan.x*depth,-y*4.0*uScale.y-uPan.y*depth,depth*(128.25/127.75)-64.0/127.75,depth);
+ gl_PointSize=aSize;vColor=aColor;
+ }`
+ const lineFragment=`#version 300 es
+ precision mediump float;in vec4 vColor;out vec4 color;
+ void main(){color=vColor;}`
+ const sphereFragment=`#version 300 es
+ precision mediump float;in vec4 vColor;out vec4 color;
+ void main(){
+ vec2 uv=(gl_PointCoord-vec2(.5))*3.4;float r=length(uv);
+ if(r>1.55)discard;
+ vec3 base=vColor.rgb;
+ if(r>1.0){float a=.28*exp(-6.0*(r-1.0))*(1.0-smoothstep(1.27,1.55,r));color=vec4(base,vColor.a*a);return;}
+ vec3 normal=vec3(uv.x,-uv.y,sqrt(max(0.0,1.0-r*r)));
+ vec3 light=normalize(vec3(-.43,.53,.82));
+ float diffuse=max(dot(normal,light),0.0);
+ float spec=pow(max(dot(normal,normalize(light+vec3(0,0,1))),0.0),24.0);
+ vec3 lit=base*(.46+.54*diffuse)+vec3(.47)*spec+base*.07;
+ color=vec4(lit,vColor.a*(1.0-smoothstep(.93,1.0,r)));
+ }`
+ function program(fragment){
+  const p=gl.createProgram()
+  for(const [kind,src] of [[gl.VERTEX_SHADER,projection],[gl.FRAGMENT_SHADER,fragment]]){
+   const sh=gl.createShader(kind);gl.shaderSource(sh,src);gl.compileShader(sh)
+   if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh))
+   gl.attachShader(p,sh);gl.deleteShader(sh)
+  }
+  gl.linkProgram(p)
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p))
+  return p
+ }
+ try{
+  const line=program(lineFragment),sphere=program(sphereFragment),buffer=gl.createBuffer()
+  const limits=gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE),colors=new Map()
+  function ink(hex){
+   if(colors.has(hex))return colors.get(hex)
+   const value=/^#[0-9a-f]{6}$/i.test(hex)?parseInt(hex.slice(1),16):0x80acd3
+   const c=[(value>>16)/255,(value>>8&255)/255,(value&255)/255];colors.set(hex,c);return c
+  }
+  function renderBatch(p,kind,values,scale){
+   if(!values.length)return
+   gl.useProgram(p);gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(values),gl.DYNAMIC_DRAW)
+   for(const [name,size,offset] of [['aPosition',3,0],['aColor',4,12],['aSize',1,28]]){
+    const at=gl.getAttribLocation(p,name);if(at>=0){gl.enableVertexAttribArray(at);gl.vertexAttribPointer(at,size,gl.FLOAT,false,32,offset)}
+   }
+   for(const [name,a,b] of [['uRot',Math.cos(yaw),Math.sin(yaw)],['uPitch',Math.cos(pitch),Math.sin(pitch)],['uScale',2*scale/w,2*scale/h],['uPan',2*panX*scale/w,2*panY*scale/h]]){
+    gl.uniform2f(gl.getUniformLocation(p,name),a,b)
+   }
+   gl.drawArrays(kind,0,values.length/8)
+  }
+  function render(points,edges,direct,scale,dense){
+   const d=Math.min(devicePixelRatio,2),width=Math.round(w*d),height=Math.round(h*d)
+   if(width<=0||height<=0||gl.isContextLost())return false
+   if(surface.width!==width||surface.height!==height){surface.width=width;surface.height=height}
+   gl.viewport(0,0,width,height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
+   gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA)
+   const regular=[],selected=[],dots=[]
+   function vertex(values,n,c,a,r=1){values.push(n.x,n.y,n.z,c[0],c[1],c[2],a,r)}
+   const baseAlpha=dense ? .055 :Math.max(.19,Math.min(.45,.24+.12*Math.log2(k+1)))
+   for(const [a,b] of edges){
+    if(a.depth<.25||b.depth<.25)continue
+    vertex(regular,a,ink(a.domainCol),baseAlpha*(focus ? .5 : 1))
+    vertex(regular,b,ink(b.domainCol),baseAlpha*(focus ? .5 : 1))
+   }
+   for(const [a,b] of direct){if(a.depth<.25||b.depth<.25)continue;vertex(selected,a,[.34,.98,.87],.93);vertex(selected,b,[.34,.98,.87],.93)}
+   renderBatch(line,gl.LINES,regular,scale);renderBatch(line,gl.LINES,selected,scale)
+   for(const n of points){
+    const group=emphasis(n),a=opacity(n),r=Math.min(limits[1],Math.max(2,n.r*3.4*d))
+    vertex(dots,n,ink(tint(n)),a,r)
+   }
+   // Back-to-front sphere compositing uses the true view-space depth. Equal
+   // coordinates retain stable ordering; selected context uses the same XYZ.
+   renderBatch(sphere,gl.POINTS,dots,scale)
+   return gl.getError()===gl.NO_ERROR
+  }
+  surface.addEventListener('webglcontextlost',e=>{e.preventDefault();surface.style.visibility='hidden';schedule()})
+  surface.addEventListener('webglcontextrestored',()=>{geometry=createGeometry();schedule()})
+  return {render}
+ }catch(_){return null}
+}
+let geometry=createGeometry(),pulseTimer=0,labelTimer=0,labelForce=true,labelPlan=[],lastLabelTime=0,lastIdle=0,lastPose='',lastLabelScene='',labelCursor=0
 function schedule(){if(!raf)raf=requestAnimationFrame(draw)}
+window.addEventListener('visibilitychange',()=>{if(!document.hidden){labelForce=true;schedule()}else{clearTimeout(labelTimer);labelTimer=0}})
 function emphasis(n){return !focus||!n?0:n===focus?2:nearby.has(n)?1:0}
 function opacity(n){return !focus||emphasis(n)?1:.5}
-function draw(){
- raf=0;if(mode===4||mode===5||!w)return
- ctx.clearRect(0,0,w,h)
- let cy=Math.cos(yaw),sy=Math.sin(yaw),cx=Math.cos(pitch),sx=Math.sin(pitch),u=Math.min(w,h)*.455*k
- function project(n){
-  let x=n.x*cy+n.z*sy,z=n.z*cy-n.x*sy,y=n.y*cx-z*sx
-  z=z*cx+n.y*sx;let f=4/(4-z)
-  n.px=x*u*f;n.py=y*u*f;n.f=f
+const starField=Array.from({length:120},(_,i)=>hashPoint('sky background '+i))
+function paintStars(){for(const [x,y,z] of starField){ctx.globalAlpha=.055+(z+1)*.045;ctx.fillStyle='#82a3c5';ctx.fillRect((x+1)*w/2,(y+1)*h/2,z>.8?1.1:.65,z>.8?1.1:.65)}ctx.globalAlpha=1}
+const spriteCache=new Map()
+function sphereSprite(color){
+ if(typeof document.createElement!=='function')return null
+ if(spriteCache.has(color))return spriteCache.get(color)
+ const c=document.createElement('canvas');c.width=c.height=72
+ const p=c.getContext('2d'),m=36,r=19
+ const halo=p.createRadialGradient(m,m,r*.55,m,m,35);halo.addColorStop(0,color+'60');halo.addColorStop(.52,color+'22');halo.addColorStop(1,color+'00')
+ p.fillStyle=halo;p.fillRect(0,0,72,72)
+ const gradient=p.createRadialGradient(m-r*.34,m-r*.42,r*.08,m,m,r*1.05)
+ gradient.addColorStop(0,'#f1fcff');gradient.addColorStop(.32,color);gradient.addColorStop(.77,color);gradient.addColorStop(1,color+'70')
+ p.fillStyle=gradient;p.beginPath();p.arc(m,m,r,0,Math.PI*2);p.fill()
+ spriteCache.set(color,c);return c
+}
+function captionBox(n){
+ const rank=emphasis(n),limit=rank===2?18:14,t=n.title.length>limit?n.title.slice(0,limit-1)+'…':n.title
+ const font=rank===2?'600 15px sans-serif':rank?'600 13px sans-serif':'13px sans-serif'
+ ctx.font=font;const l=ctx.measureText(t).width/2+3
+ // Anchor to its planet, never slide labels around while dragging. The
+ // selected title may sit above when its lower anchor is outside the screen.
+ const spots=[[n.px,n.py+n.r+14]]
+ if(rank===2)spots.push([n.px,n.py-n.r-7])
+ if(rank)spots.push([n.px,n.py-n.r-7],[n.px+n.r+l+4,n.py+5],[n.px-n.r-l-4,n.py+5])
+ return spots.map(([x,y])=>({x,y,l,n,t,font,rank})).filter(b=>b.x+b.l>4&&b.x-b.l<w-4&&b.y>12&&b.y<h+5)
+}
+function acceptCaption(n,boxes,points){
+ for(const b of captionBox(n)){
+  if(boxes.some(o=>Math.abs(o.x-b.x)<o.l+b.l+3&&Math.abs(o.y-b.y)<17))continue
+  if(focus&&n!==focus&&Math.abs(b.x-focus.px)<b.l+focus.r+3&&Math.abs(b.y-5-focus.py)<focus.r+9)continue
+  // Do not cover a nearby/selected sphere with a title.
+  if(points.some(o=>o!==n&&emphasis(o)>0&&Math.abs(b.x-o.px)<b.l+o.r&&Math.abs(b.y-5-o.py)<o.r+5))continue
+  return b
  }
- visible.forEach(project)
- let ox=w/2,oy=h/2
- visible.forEach(n=>{n.px+=ox;n.py+=oy})
- const dense=visible.length>1200
- // Paint unrelated geometry first so a busy cluster cannot cover the selected path.
- const direct=[]
- ctx.globalAlpha=focus ? .5 : 1
- ctx.beginPath()
- for(const edge of links){
-  const [a,b]=edge
-  if(focus&&(a===focus||b===focus)){direct.push(edge);continue}
-  ctx.moveTo(a.px,a.py);ctx.lineTo(b.px,b.py)
- }
- ctx.lineWidth=.9;ctx.strokeStyle=dense?'#539ad418':'#659dd679';ctx.stroke()
- hit=[];let labels=[],neighbors=[]
- function paint(n){
-  const x=n.px,y=n.py,r=n.r,on=n===focus,lit=emphasis(n)>0
-  ctx.globalAlpha=opacity(n)
-  ctx.fillStyle=tint(n)
-  if(r<2&&!lit){ctx.fillRect(x-1,y-1,r*1.7,r*1.7);return}
-  if((n.big&&!dense)||lit){ctx.shadowColor=lit?'#60f7db':tint(n);ctx.shadowBlur=on?16:lit?8:11}
-  ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();ctx.shadowBlur=0
-  if(n.second&&(!n.bad||aiState(n)==='FALSE_POSITIVE')&&!n.pending&&(n.status!=='已说明'||aiState(n)==='FALSE_POSITIVE')&&(!n.fresh||aiState(n)==='FALSE_POSITIVE')&&!reviewState(n)){ctx.fillStyle=n.second;ctx.beginPath();ctx.arc(x,y,r,-Math.PI/2,Math.PI/2);ctx.fill()}
-  if(lit){
-   ctx.beginPath();ctx.arc(x,y,r,0,7)
-   ctx.lineWidth=on?2:1.4;ctx.strokeStyle=on?'#ffffff':'#8effed';ctx.stroke()
+ return null
+}
+function captions(points,dense){
+ if(!labelsShown){labelHits=[];return}
+ const now=Date.now(),pose=[yaw.toFixed(4),pitch.toFixed(4),k.toFixed(3),panX.toFixed(3),panY.toFixed(3),w,h].join('|')
+ const scene=mode+'|'+nodeKey(focus)+'|'+visible.length
+ if(scene!==lastLabelScene){lastLabelScene=scene;labelForce=true}
+ const changed=pose!==lastPose
+ // Recompute choices on actual camera motion at most every 320ms; after a
+ // pause, settle once, then rotate one available title every 4.2 seconds.
+ const settle=changed&&now-lastLabelTime>=320
+ const idle=!changed&&now-lastIdle>=4200
+ const byKey=new Map(points.map(n=>[nodeKey(n),n]))
+ const selected=points.filter(n=>emphasis(n)>0).sort((a,b)=>emphasis(b)-emphasis(a)||b.r-a.r)
+ const cap=Math.max(8,Math.min(42,Math.floor(w*h/8500))),oldKeys=new Set(labelPlan),boxes=[]
+ function take(n){if(!n||boxes.length>=cap||boxes.some(b=>b.n===n))return;const b=acceptCaption(n,boxes,selected);if(b)boxes.push(b)}
+ selected.forEach(take)
+ if(labelForce||settle||idle){
+  const candidates=points.filter(n=>!emphasis(n)&&(!dense||n.big||n.r>=2.6||k>3))
+  candidates.sort((a,b)=>b.r-a.r||b.f-a.f||Number(b.big)-Number(a.big)||nodeKey(a).localeCompare(nodeKey(b)))
+  const edge=candidates.filter(n=>n.px<w*.20||n.px>w*.80||n.py<h*.16||n.py>h*.84)
+  // A reserved edge slot preserves visible titles near the screen boundary.
+  const idleOnly=idle&&!labelForce&&!settle
+  if(!labelForce)for(const key of labelPlan)take(byKey.get(key))
+  if(idleOnly){
+   // Find an actual spare slot, or exchange exactly one ordinary title. If
+   // no collision-free substitution exists, retain the stable visible set.
+   const offset=labelCursor++%Math.max(1,candidates.length)
+   outer:for(let j=0;j<Math.min(80,candidates.length);j++){
+    const n=candidates[(offset+j)%candidates.length]
+    if(oldKeys.has(nodeKey(n)))continue
+    if(boxes.length<cap){const size=boxes.length;take(n);if(boxes.length>size)break}
+    for(let i=boxes.length-1;i>=0;i--){
+     if(boxes[i].rank)continue
+     const alternate=acceptCaption(n,boxes.filter((_,q)=>q!==i),selected)
+     if(alternate){boxes.splice(i,1,alternate);break outer}
+    }
+   }
+  }else{
+   for(const n of edge.slice(0,Math.max(1,Math.floor(cap/5))))take(n)
+   for(const n of candidates)take(n)
   }
-  if(lit||n.big||!dense||k>3)labels.push(n)
+  labelPlan=boxes.map(b=>nodeKey(b.n));lastPose=pose;lastLabelTime=now;lastIdle=now;labelForce=false
+ }else{
+  for(const key of labelPlan)take(byKey.get(key))
  }
+ for(const b of boxes){
+  ctx.font=b.font;ctx.globalAlpha=opacity(b.n);ctx.lineWidth=2.4;ctx.strokeStyle='#07111f';ctx.strokeText(b.t,b.x,b.y)
+  ctx.fillStyle=b.rank===2?'#ffffff':b.rank?'#a7fff1':'#e4f2ff';ctx.fillText(b.t,b.x,b.y)
+ }
+ ctx.globalAlpha=1;labelHits=boxes
+ if(typeof document.createElement==='function'){
+  clearTimeout(labelTimer);labelTimer=0
+  if(!document.hidden&&mode<4&&points.length>cap){
+   const delay=pose!==lastPose?Math.max(80,320-(now-lastLabelTime)):Math.max(160,4200-(now-lastIdle))
+   labelTimer=setTimeout(()=>{labelTimer=0;schedule()},delay)
+  }
+ }
+}
+function draw(){
+ raf=0;if(mode===4||mode===5||!w||!h){clearTimeout(labelTimer);labelTimer=0;return}
+ ctx.clearRect(0,0,w,h)
+ const cy=Math.cos(yaw),sy=Math.sin(yaw),cx=Math.cos(pitch),sx=Math.sin(pitch),u=Math.min(w,h)*.455*k,dense=visible.length>1200
  for(const n of visible){
-  if(n.px<0||n.px>w||n.py<0||n.py>h)continue
-  const base=n.f*(mode>=2?14:n.big?9:n.bad||n.pending||n.fresh||pulse(n)?4:dense?1.15:4)
-  n.r=n===focus?Math.max(13,base*1.34):nearby.has(n)?Math.max(5,base):base
-  hit.push(n)
-  if(n===focus)continue
-  if(nearby.has(n))neighbors.push(n);else paint(n)
+  const x=n.x*cy+n.z*sy,y0=n.y,z0=n.z*cy-n.x*sy,y=y0*cx-z0*sx,z=z0*cx+y0*sx
+  n.depth=4-z;n.f=n.depth>=.25?4/n.depth:0
+  n.px=w/2+(x*n.f+panX)*u;n.py=h/2+(y*n.f+panY)*u
+  const base=n.f*(mode>=2?6.5:dense?(n.big?3.6:1.05):Math.min(5.7,2.1+Math.sqrt(n.degree||0)*.61))*Math.pow(k,.28)
+  n.r=n===focus?Math.max(7.5,Math.min(17,base*1.8)):nearby.has(n)?Math.max(3.2,Math.min(13,base*1.22)):Math.max(.65,Math.min(12,base))
  }
- ctx.globalAlpha=1
- if(direct.length){
-  ctx.beginPath()
-  for(const [a,b] of direct){ctx.moveTo(a.px,a.py);ctx.lineTo(b.px,b.py)}
-  ctx.strokeStyle='#71ffe3';ctx.lineWidth=direct.length>60?1.45:2.2;ctx.stroke()
+ hit=visible.filter(n=>n.f&&n.px+n.r>=0&&n.px-n.r<=w&&n.py+n.r>=0&&n.py-n.r<=h).sort((a,b)=>b.depth-a.depth||nodeKey(a).localeCompare(nodeKey(b)))
+ const direct=[],ordinary=[]
+ for(const edge of links){const [a,b]=edge;if(!a.f||!b.f)continue;if(focus&&(a===focus||b===focus))direct.push(edge);else ordinary.push(edge)}
+ const gpu=geometry?.render(hit,ordinary,direct,u,dense)===true
+ $('geometry').style.visibility=gpu?'visible':'hidden';$('render-mode').textContent=gpu?'WebGL 3D':'Canvas 3D'
+ // Canvas stars and captions are independent of the geometry path. In WebGL
+ // the clear background remains behind the transparent overlay.
+ paintStars()
+ if(!gpu){
+  ctx.globalAlpha=focus ? .5 : 1;ctx.beginPath()
+  for(const [a,b] of ordinary){ctx.moveTo(a.px,a.py);ctx.lineTo(b.px,b.py)}
+  ctx.lineWidth=Math.max(.45,Math.min(.85,.48+.14*Math.log2(k+1)));ctx.strokeStyle=dense?'#679ad918':'#759eca59';ctx.stroke()
+  function paint(n){
+   const on=n===focus,lit=emphasis(n)>0,r=n.r,color=tint(n)||'#80acd3'
+   ctx.globalAlpha=opacity(n);const sprite=r>=1.7?sphereSprite(color):null
+   if(sprite){const d=r*72/19;ctx.drawImage(sprite,n.px-d/2,n.py-d/2,d,d)}
+   else{ctx.fillStyle=color;ctx.beginPath();ctx.arc(n.px,n.py,r,0,7);ctx.fill()}
+   if(lit){ctx.beginPath();ctx.arc(n.px,n.py,r,0,7);ctx.lineWidth=on?1.5:1;ctx.strokeStyle=on?'#ffffff':'#8effed';ctx.stroke()}
+  }
+  for(const n of hit)if(!emphasis(n))paint(n)
+  ctx.globalAlpha=1
+  if(direct.length){ctx.beginPath();for(const [a,b] of direct){ctx.moveTo(a.px,a.py);ctx.lineTo(b.px,b.py)}ctx.strokeStyle='#71ffe3';ctx.lineWidth=1.6;ctx.stroke()}
+  for(const n of hit)if(emphasis(n)===1)paint(n)
+  if(focus&&hit.includes(focus))paint(focus)
  }
- neighbors.forEach(paint)
- if(focus&&hit.includes(focus))paint(focus)
- ctx.lineWidth=1.5
+ ctx.globalAlpha=1;ctx.lineWidth=1.3
  const wave=(1+Math.sin(Date.now()/330))/2
  let animate=false
  for(const n of hit)if(pulse(n)){
@@ -764,70 +1025,55 @@ function draw(){
   ctx.beginPath();ctx.arc(n.px,n.py,n.r+2+wave*4,0,7);ctx.stroke()
  }
  if(animate&&!document.hidden&&!pulseTimer)pulseTimer=setTimeout(()=>{pulseTimer=0;schedule()},90)
- ctx.globalAlpha=1;ctx.textAlign='center';let boxes=[]
- labels.sort((a,b)=>emphasis(b)-emphasis(a)||b.big-a.big||b.f-a.f)
- for(let n of labels){
-  const rank=emphasis(n),limit=rank===2?16:12
-  const t=n.title.length>limit?n.title.slice(0,limit-1)+'…':n.title
-  ctx.font=rank===2?'bold 16px sans-serif':rank||n.big?'bold 14px sans-serif':'12px sans-serif'
-  const l=ctx.measureText(t).width/2+4
-  const spots=[[n.px,n.py+n.r+19]]
-  if(rank)spots.push([n.px,n.py-n.r-9],[n.px+n.r+l+4,n.py+5],[n.px-n.r-l-4,n.py+5])
-  if(rank===1&&neighbors.length<=24){
-   for(const dy of [-20,20,-40,40])spots.push([n.px+n.r+l+4,n.py+5+dy],[n.px-n.r-l-4,n.py+5+dy])
-  }
-  for(let [x,y] of spots){
-   x=Math.max(l,Math.min(w-l,x));y=Math.max(15,Math.min(y,h-5))
-   if(boxes.some(b=>Math.abs(b.x-x)<b.l+l&&Math.abs(b.y-y)<20))continue
-   if(focus&&rank!==2&&Math.abs(x-focus.px)<l+focus.r+4&&Math.abs(y-5-focus.py)<focus.r+14)continue
-   if(rank===1&&Math.abs(x-n.px)<l+n.r&&Math.abs(y-5-n.py)<n.r+9)continue
-   if(rank===1&&neighbors.length<=24&&neighbors.some(o=>o!==n&&Math.abs(x-o.px)<l+o.r&&Math.abs(y-5-o.py)<o.r+9))continue
-   if(rank===1&&Math.abs(y-5-n.py)>n.r+17){
-    const end=Math.max(x-l,Math.min(x+l,n.px))
-    ctx.globalAlpha=.85;ctx.strokeStyle='#84ffea';ctx.lineWidth=1;ctx.beginPath()
-    ctx.moveTo(n.px,n.py);ctx.quadraticCurveTo(n.px,y-5,end,y-5);ctx.stroke()
-   }
-   boxes.push({x,y,l,n});ctx.globalAlpha=opacity(n)
-   ctx.lineWidth=4;ctx.strokeStyle='#0a1324';ctx.strokeText(t,x,y)
-   ctx.fillStyle=rank===2?'#ffffff':rank?'#84ffea':'#e8f3ff';ctx.fillText(t,x,y)
-   break
-  }
-  if(boxes.length>=35)break
- }
- ctx.globalAlpha=1
+ ctx.globalAlpha=1;ctx.textAlign='center';captions(hit,dense)
  if(focus&&hit.includes(focus)){
-  const {px,py,r}=focus
-  ctx.beginPath();ctx.arc(px,py,Math.max(7,r+4),0,Math.PI*2)
-  ctx.lineWidth=4;ctx.strokeStyle='#082033';ctx.stroke()
-  ctx.lineWidth=2;ctx.strokeStyle='#ecffff';ctx.stroke()
+  ctx.beginPath();ctx.arc(focus.px,focus.py,focus.r+3,0,Math.PI*2);ctx.lineWidth=1.6;ctx.strokeStyle='#ecffff';ctx.stroke()
  }
- labelHits=boxes
 }
-let labelHits=[],pts=new Map(),drag=false,dist=0,start
-function zoom(s){k=Math.min(16,Math.max(.36,k*s));schedule()}
-function gap(){let [a,b]=pts.values();return Math.hypot(a.x-b.x,a.y-b.y)}
-canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);pts.set(e.pointerId,e);if(pts.size===1){drag=false;start=e}else{drag=true;dist=gap()}}
+let labelHits=[],pts=new Map(),drag=false,dist=0,start,lastMid=null
+function zoom(s,x=w/2,y=h/2){
+ const prev=k;k=Math.min(32,Math.max(.19,k*s))
+ const u=Math.min(w,h)*.455
+ if(u&&prev!==k){panX+=(x-w/2)/u*(1/k-1/prev);panY+=(y-h/2)/u*(1/k-1/prev)}
+ schedule()
+}
+function point(e){const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}}
+function gap(){let [a,b]=pts.values();return Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)}
+function midpoint(){const [a,b]=Array.from(pts.values()).map(point);return {x:(a.x+b.x)/2,y:(a.y+b.y)/2}}
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);pts.set(e.pointerId,e);if(pts.size===1){drag=false;start=e}else{drag=true;dist=gap();lastMid=midpoint()}}
 canvas.onpointermove=e=>{
- let a=pts.get(e.pointerId);if(!a)return
+ const a=pts.get(e.pointerId);if(!a)return
  pts.set(e.pointerId,e)
- if(pts.size>1){let d=gap();if(dist)zoom(d/dist);dist=d;return}
- if(Math.hypot(e.x-start.x,e.y-start.y)>5)drag=true
- if(drag){yaw+=(e.x-a.x)*.009;pitch-=(e.y-a.y)*.009;schedule()}
+ if(pts.size>1){
+  const d=gap(),mid=midpoint(),u=Math.min(w,h)*.455*k
+  if(lastMid&&u){panX+=(mid.x-lastMid.x)/u;panY+=(mid.y-lastMid.y)/u}
+  if(dist&&d)zoom(d/dist,mid.x,mid.y);dist=d;lastMid=mid;return
+ }
+ if(Math.hypot(e.clientX-start.clientX,e.clientY-start.clientY)>5)drag=true
+ if(drag){
+  const dx=e.clientX-a.clientX,dy=e.clientY-a.clientY,u=Math.min(w,h)*.455*k
+  if((e.buttons===2||e.shiftKey)&&u){panX+=dx/u;panY+=dy/u}
+  else{yaw+=dx*.009;pitch-=dy*.009}
+  schedule()
+ }
 }
-canvas.onpointercancel=e=>pts.delete(e.pointerId)
+canvas.oncontextmenu=e=>e.preventDefault()
+canvas.onpointercancel=e=>{pts.delete(e.pointerId);if(!pts.size){drag=false;lastMid=null}}
 canvas.onpointerup=e=>{
- pts.delete(e.pointerId);if(drag||pts.size)return
- let r=canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,best=null,m=Infinity
- hit.forEach(n=>{let d=Math.hypot(n.px-x,n.py-y);if(nearby.has(n))d*=.72;else if(pulse(n))d*=.65;if(d<m&&d<Math.max(14,n.r+6)){best=n;m=d}})
- let label=labelHits.find(b=>Math.abs(b.x-x)<b.l&&Math.abs(b.y-y-5)<10)
+ pts.delete(e.pointerId);if(drag||pts.size){if(!pts.size)lastMid=null;return}
+ const {x,y}=point(e);let best=null,m=Infinity
+ for(const n of hit){
+  const d0=Math.hypot(n.px-x,n.py-y),d=d0*(nearby.has(n) ? .72 : pulse(n) ? .65 : 1)
+  if(d<Math.max(10,n.r+4)&&(d<m||d===m&&best&&n.depth<best.depth)){best=n;m=d}
+ }
+ const label=labelHits.find(b=>Math.abs(b.x-x)<b.l&&Math.abs(b.y-y-5)<10)
  if(label){
-  // Favor a highlighted name over background dots, even in a dense cloud.
-  const labelDistance=Math.hypot(label.x-x,label.y-y-5)
-  if(emphasis(label.n)>emphasis(best)||m>7||(emphasis(label.n)&&labelDistance<m))best=label.n
+  const distance=Math.hypot(label.x-x,label.y-y-5)
+  if(emphasis(label.n)>emphasis(best)||m>7||(emphasis(label.n)&&distance<m))best=label.n
  }
  if(best)select(all.indexOf(best));else{historyStack=[];back()}
 }
-canvas.onwheel=e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.001))}
+canvas.onwheel=e=>{e.preventDefault();const p=point(e);zoom(Math.exp(-e.deltaY*.001),p.x,p.y)}
 let modalContext=null
 function modal(t,html,context={kind:'static'}){
  modalContext=context
@@ -879,7 +1125,7 @@ function restoreModal(state){
  if($('modal').hidden===false)$('modal').scrollTop=state.scroll
 }
 function help(){
- modal('生活知识图谱','<p>私仓同步，离线使用上次缓存。知识点隐藏原始记录，演化按来源日期排列。未操作的记录按原语境采信，不等于本人确认。计划、梦境和推测保留原意。未补充说明的冲突红闪，备注提交后转灰等待核对；过期待确认红色、已确认过期灰色。任意知识点可直接写备注或选择确认、过期、否认、归属错误、证据不足；复核历史保留，可离线保存后同步。AI复核与原始线索、人工判断分别显示；证据改变则旧复核失效。刷新和同步保留筛选、视角与当前知识点。若知识点退出待复核，自动选下一点；仍待AI核查可用下一条。全局搜索临时跳出筛选可返回原视图。共享端只读。</p>')
+ modal('生活知识图谱','<p>私仓同步，离线使用上次缓存。知识点隐藏原始记录，演化按来源日期排列。未操作的记录按原语境采信，不等于本人确认。计划、梦境和推测保留原意。未补充说明的冲突红闪，备注提交后转灰等待核对；过期待确认红色、已确认过期灰色。任意知识点可直接写备注或选择确认、过期、否认、归属错误、证据不足；复核历史保留，可离线保存后同步。AI复核与原始线索、人工判断分别显示；证据改变则旧复核失效。刷新和同步保留筛选、视角与当前知识点。若知识点退出待复核，自动选下一点；仍待AI核查可用下一条。全局搜索临时跳出筛选可返回原视图。共享端只读。</p><p>三维图：单指旋转、双指缩放和平移；电脑拖动旋转、滚轮缩放、右键拖动平移。◎ 重置视角，Aa 开关浮动文字。点选只高亮当前节点和直连关系，不主动改变视角。图谱可离线使用，WebGL 不可用时自动使用 Canvas；星图圆盘和复核功能不变。</p>')
 }
 function chronology(n){
  const related=new Set([n])

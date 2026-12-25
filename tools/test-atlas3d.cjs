@@ -421,4 +421,41 @@ console.log('Sky regressions PASS: domain counts, escaping, note and review, syn
  assert.equal(outcomes.length,0,outcomes.join(' | '))
 }
 
+
+// Geometry changes only the presentation. Every real relation, primary domain
+// and record remains available; scope changes reuse the original positions.
+{
+ const fixture={origin:'My Diary',nodes:[],edges:[]}
+ for(let i=0;i<90;i++){
+  fixture.nodes.push({id:'three-'+i,title:'three '+i,kind:'CLAIM',domains:['domain '+(i%3),'cross']})
+  if(i%15)fixture.edges.push(['three-'+i,'three-'+(i-i%15),'real edge'])
+  if(i&&i%15===0)fixture.edges.push(['three-'+i,'three-'+(i-15),'cross cluster'])
+ }
+ fixture.nodes.push({id:'three-record',title:'raw fixture',kind:'RECORD',topic:'domain 0'})
+ fixture.edges.push(['three-record','three-0','real source'])
+ assert(freshFixture(JSON.stringify(fixture)));switchTo(1);draw()
+ const geometryKey=()=>all.filter(n=>n.kind!=='RECORD').map(n=>[n.id,n.x,n.y,n.z])
+ const coords=geometryKey(),keyed=new Map(coords.map(([id,...xyz])=>[id,xyz]))
+ assert.equal(all.length,90);assert.equal(links.length,fixture.edges.length-1)
+ assert(coords.every(row=>row.slice(1).every(Number.isFinite)))
+ assert(new Set(coords.map(row=>row[3].toFixed(3))).size>40,'layout must occupy actual 3D space')
+ assert(all.every(n=>n.second===undefined),'domain membership must not split spheres')
+ const dist=(a,b)=>Math.hypot(...keyed.get(a).map((x,i)=>x-keyed.get(b)[i]))
+ const actual=fixture.edges.filter(e=>e[0]!=='three-record').reduce((v,[a,b])=>v+dist(a,b),0)/(fixture.edges.length-1)
+ const arbitrary=Array.from({length:45},(_,i)=>dist('three-'+i,'three-'+(i+45))).reduce((a,b)=>a+b,0)/45
+ assert(actual<arbitrary,'real linked nodes should be closer than unrelated samples')
+ switchTo(0);draw();assert.deepEqual(geometryKey(),coords);assert.equal(all.length,91);assert.equal(links.length,fixture.edges.length)
+ switchTo(1);draw();assert.deepEqual(geometryKey(),coords)
+ yaw=.30;pitch=-.23;k=2.1;panX=.11;panY=-.16;toggleLabels();draw()
+ assert.equal(labelHits.length,0);select(0)
+ switchTo(5);switchTo(1);draw()
+ assert.deepEqual([yaw,pitch,k,panX,panY,labelsShown],[.30,-.23,2.1,.11,-.16,false])
+ assert.equal(focus.id,'three-0')
+ toggleLabels();draw();assert(labelHits.length>0)
+ assert(!labelHits.some((a,i)=>labelHits.slice(i+1).some(b=>Math.abs(a.x-b.x)<a.l+b.l&&Math.abs(a.y-b.y)<15)))
+ reset();draw();assert.deepEqual([yaw,pitch,k,panX,panY],[0,0,1,0,0])
+ assert(!focus);assert.deepEqual(geometryKey(),coords)
+ assert(receiveAtlas(JSON.stringify(fixture)));draw();assert.deepEqual(geometryKey(),coords)
+ console.log('PASS topology-driven 3D, single-color nodes, true edges, persistent camera and collision-safe labels')
+}
 `)
