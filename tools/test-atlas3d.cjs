@@ -22,6 +22,14 @@ const freshFixture=raw=>{original=null;db=null;return receiveAtlas(raw)}
  closeModal()
  console.log('PASS phone life lens: default graph hides line items; temporal drill, original, exact return and native-ledger bookmark')
 }
+{
+ const data={origin:'My Diary',nodes:[{id:'ledger:fixture',title:'旧标题',summary:'旧摘要',kind:'RECORD',lifeFacet:'财务',
+  sources:[{label:'原来源',quote:'OLD_SNAPSHOT'}],lifeLedger:{title:'本机修订',summary:'本机依据',sources:[{label:'本机账本',quote:'NEW_LOCAL_NOTE'}]}}]}
+ assert(freshFixture(JSON.stringify(data)));lifePick(0);assert.equal(focus.title,'本机修订');assert.equal(focus.summary,'本机依据')
+ assert($('card').innerHTML.includes('旧摘要'));evidence()
+ assert($('modal').innerHTML.indexOf('NEW_LOCAL_NOTE')<$('modal').innerHTML.indexOf('OLD_SNAPSHOT'));closeModal()
+ console.log('PASS same ledger ID: current local first, old source distinct, LAN ignores phone revision')
+}
 assert(freshFixture(JSON.stringify({origin:'本机',nodes:[{id:'a',title:'<img src=x>',topic:'test'}]})))
 toggleDemo()
 for(let i of [1,0,2,3,4]){

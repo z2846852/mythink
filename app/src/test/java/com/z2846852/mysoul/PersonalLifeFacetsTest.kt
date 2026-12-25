@@ -46,6 +46,24 @@ class PersonalLifeFacetsTest {
         assertTrue(rows.all{it.refs.single().locator.contains("引用")})
     }
 
+    @Test fun correctedLocalEntryKeepsSourceVersionsDistinctAndNeverSharesLocalRevision() {
+        val id="59433e45-320e-4d27-95b9-cse9127b55c0"
+        val r=FinanceLedger.Entry(id,day,FinanceLedger.Kind.TRANSFER,8134,"new fixture A","new fixture B","NEW_LOCAL_NOTE")
+        val original=JSONObject().put("origin","My Diary").put("nodes",JSONArray().put(JSONObject()
+            .put("id","ledger:"+id).put("kind","RECORD").put("title","旧标题").put("summary","旧摘要")
+            .put("sources",JSONArray().put(JSONObject().put("locator","杂记.txt · 财务流水 · "+id).put("quote","OLD_SNAPSHOT")))))
+            .put("edges",JSONArray())
+        val out=JSONObject(p.overlay(original.toString(),PersonalLifeFacets.Snapshot(p.finance(listOf(r),emptyList(),day))))
+        val n=out.getJSONArray("nodes").objects().single{it.optString("lifeFacet")=="财务"}
+        assertEquals("ledger:"+id,n.getString("id"));assertEquals("旧摘要",n.getString("summary"))
+        assertEquals("OLD_SNAPSHOT",n.getJSONArray("sources").getJSONObject(0).getString("quote"))
+        val local=n.getJSONObject("lifeLedger");assertTrue("new fixture A" in local.getString("title"))
+        val src=local.getJSONArray("sources").getJSONObject(0)
+        assertTrue("NEW_LOCAL_NOTE" in src.getString("quote") && "81.34 元" in src.getString("quote"))
+        p.stripFromShared(out);assertFalse("NEW_LOCAL_NOTE" in out.toString())
+        assertEquals(original.getJSONArray("nodes").toString(),out.getJSONArray("nodes").toString())
+    }
+
     @Test fun actualLedgerIdentityAndIsolatedPrivatePayload() {
         val e=FinanceLedger.Entry("005d9708-f452-4857-9c85-a150ab54bf20",day,FinanceLedger.Kind.TRANSFER,3741,"fixture A","fixture B","PRIVATE_SENTINEL")
         val b="【卷｜卷】\n【日记｜无｜财务流水】\n\n"

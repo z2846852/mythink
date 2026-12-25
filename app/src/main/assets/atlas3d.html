@@ -98,9 +98,13 @@ function parse(data){
   if(typeof n.id!=='string'||!n.id||ids.has(n.id)||typeof n.title!=='string')throw Error()
   let tags=uniq((n.domains||[n.topic]).filter(x=>typeof x==='string'&&x))
   if(!tags.length)tags=['未分类']
-  let refs=(n.sources||[]).map(s=>({label:String(s.label||'未注明'),locator:String(s.locator||''),quote:String(s.quote||''),date:String(s.date||'')}))
+  const ref=s=>({label:String(s.label||'未注明'),locator:String(s.locator||''),quote:String(s.quote||''),date:String(s.date||'')})
+  const local=!remote&&n.kind==='RECORD'&&n.lifeFacet==='财务'&&Array.isArray(n.lifeLedger?.sources)?n.lifeLedger:null
+  let refs=(n.sources||[]).map(ref)
+  if(local)refs=[...local.sources.map(ref),...refs.map(s=>({...s,label:'图谱快照 · '+s.label}))]
   let a={id:n.id,title:n.title,tags,refs,basis:String(n.basis||''),summary:String(n.summary||''),kind:n.kind,status:n.status,reviewStatus:n.reviewStatus,humanReviewStale:n.humanReviewStale===true,reviewedAt:n.reviewedAt,reviewHistory:Array.isArray(n.reviewHistory)?n.reviewHistory:[],reviewPending:n.reviewPending===true,reviewSource:n.reviewSource,aiReviewState:n.aiReviewState,aiReviewHistory:Array.isArray(n.aiReviewHistory)?n.aiReviewHistory:[],aiReviewCount:Number(n.aiReviewCount)||0,aiReviewStaleReason:n.aiReviewStaleReason,conflictAt:n.conflictAt,fresh:n.status==='新事实'&&Date.now()>=Date.parse(n.confirmedAt)&&Date.now()-Date.parse(n.confirmedAt)<604800000,bad:['过期','冲突','疑似过期','待核实'].includes(n.status),i}
   const facet=v=>['财务','福利'].includes(v)?v:''
+  if(local){a.snapshotTitle=a.title;a.snapshotSummary=a.summary;a.title=String(local.title||a.title);a.summary=String(local.summary||'')}
   a.lifeHub=remote?'':facet(n.lifeHub);a.lifeFacet=remote?'':facet(n.lifeFacet)
   a.lifePhase=['过去','现在','将来','时间未注明'].includes(n.lifePhase)?n.lifePhase:'时间未注明'
   a.lifeDate=/^\d{4}-\d\d-\d\d$/.test(n.lifeDate||'')?n.lifeDate:''
@@ -726,6 +730,7 @@ function card(){
   if(hasReviewFilter()&&visible.length>1)html+=button('下一条','nextReview()','mint')
   if(n.lifeFacet)html+='<small>'+esc(n.lifeFacet)+' · '+esc(n.lifePhase)+' · 本机来源记录</small>'
   html+='<p>'+esc(n.summary)+'</p>'
+  if(n.snapshotTitle)html+='<details><summary>图谱快照（可能早于本机账本）</summary><p>'+esc(n.snapshotTitle)+'<br>'+esc(n.snapshotSummary)+'</p></details>'
   if(disputed(n))html+=conflictDetails(n)
   html+=notePanel(n)+(reviewButtons?'<div class="reviewButtons">'+reviewButtons+'</div>':'')+reviewHistoryPanel(n)
   if(canReview)html+=button('建立或查看行动','linkedAction(0)','mint')+button('查看归档结果','linkedAction(1)','mint')

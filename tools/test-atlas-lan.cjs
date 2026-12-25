@@ -7,6 +7,9 @@ const code=fs.readFileSync('app/src/main/assets/atlas3d.html','utf8').split('<sc
 const run=new Function('assert','return (async()=>{'+code+`
 assert(!$('modal').hidden)
 assert(!original)
+const phoneOnly=parse({nodes:[{id:'ledger:fixture',title:'旧标题',kind:'RECORD',sources:[{quote:'OLD_SNAPSHOT'}],
+ lifeFacet:'财务',lifeLedger:{title:'private title',sources:[{quote:'PRIVATE_CHANGED_AMOUNT'}]}}]}).nodes[0]
+assert.equal(phoneOnly.title,'旧标题');assert.equal(phoneOnly.refs.length,1);assert.equal(phoneOnly.refs[0].quote,'OLD_SNAPSHOT')
 session='SYNTHETIC'
 global.fetch=async(path,args)=>{
  assert.equal(args.headers['X-Atlas'],session)
