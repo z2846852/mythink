@@ -14,7 +14,7 @@ import java.time.LocalDate
 import java.util.concurrent.Executor
 
 internal object DiaryJotDialog {
-    fun open(activity:Activity,store:DiaryStore,worker:Executor,pull:(()->Unit)?,afterSave:()->Unit){
+    fun open(activity:Activity,store:DiaryStore,worker:Executor,pull:(()->Unit)?,compose:Boolean=false,afterSave:()->Unit){
         fun dp(n:Int)=(n*activity.resources.displayMetrics.density+.5f).toInt()
         fun alive()=!activity.isDestroyed&&!activity.isFinishing
         val root=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(12),0,dp(12),dp(8))}
@@ -26,7 +26,7 @@ internal object DiaryJotDialog {
         root.addView(tabs);root.addView(status)
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         val d=AlertDialog.Builder(activity).setTitle("碎碎念").setView(root).setNegativeButton("关闭",null).create()
-        var selected=1
+        var selected=if(compose)0 else 1
         var busy=false
         var message=if(pull==null)"未配置 PAT，仅显示本机缓存" else "本机缓存"
         var dateDraft=LocalDate.now().toString()
@@ -138,6 +138,6 @@ internal object DiaryJotDialog {
         d.window?.setLayout(-1,(activity.resources.displayMetrics.heightPixels*.82).toInt())
         d.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         render()
-        refresh()
+        if(!compose)refresh()
     }
 }

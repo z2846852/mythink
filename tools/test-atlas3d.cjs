@@ -5,6 +5,23 @@ global.window=global;global.document={getElementById:id=>els[id]??={getContext:(
 global.devicePixelRatio=2;global.requestAnimationFrame=()=>1;global.addEventListener=noop
 eval(fs.readFileSync('app/src/main/assets/atlas3d.html','utf8').split('<script>')[1].split('</script>')[0]+ `
 const freshFixture=raw=>{original=null;db=null;return receiveAtlas(raw)}
+// Phone-only life lens exercises actual UI entry, facet drill-down, source and return.
+{
+ const h='local-life:v1:facet-money',r='local-life:v1:passage-x',f='local-life:v1:forecast'
+ assert(freshFixture(JSON.stringify({origin:'My Diary',nodes:[
+ {id:h,title:'财务',kind:'TOPIC',lifeHub:'财务'},
+ {id:r,title:'fixture old entry',kind:'RECORD',lifeFacet:'财务',lifePhase:'过去',lifeDate:'2025-01-01',sources:[{label:'合成原文',quote:'PAST_FIXTURE'}]},
+ {id:f,title:'fixture forecast',kind:'RECORD',lifeFacet:'财务',lifePhase:'将来',lifeDate:'2027-01-01',sources:[{label:'合成计划',quote:'FUTURE_FIXTURE'}]}],edges:[[r,h,'归类'],[f,h,'归类']]})))
+ assert.equal(mode,1);assert.equal(visible.length,1);assert($('top').innerHTML.includes('我的生活'))
+ select(0);assert($('card').innerHTML.includes('按时间查看 2'))
+ lifeLens('财务','将来');assert($('modal').innerHTML.includes('fixture forecast'));assert(!$('modal').innerHTML.includes('fixture old entry'))
+ lifePick(2);assert.equal(focus.id,f);assert.equal(mode,0);evidence();assert($('modal').innerHTML.includes('FUTURE_FIXTURE'));closeModal()
+ back();assert.equal(mode,1);assert.equal(focus.id,h);assert.equal(modalContext.kind,'life');assert.equal(modalContext.phase,'将来')
+ yaw=.38;k=1.4;const bookmark=JSON.stringify(lifePlace());closeModal();reset();restoreLifePlace(bookmark)
+ assert.equal(modalContext.phase,'将来');assert.equal(focus.id,h);assert.equal(yaw,.38);assert.equal(k,1.4)
+ closeModal()
+ console.log('PASS phone life lens: default graph hides line items; temporal drill, original, exact return and native-ledger bookmark')
+}
 assert(freshFixture(JSON.stringify({origin:'本机',nodes:[{id:'a',title:'<img src=x>',topic:'test'}]})))
 toggleDemo()
 for(let i of [1,0,2,3,4]){
@@ -459,3 +476,73 @@ console.log('Sky regressions PASS: domain counts, escaping, note and review, syn
  console.log('PASS topology-driven 3D, single-color nodes, true edges, persistent camera and collision-safe labels')
 }
 `)
+
+// Boot the real packed script with a single persistent canvas and a synthetic
+// WebGL context. A restore replaces GPU resources, not the graph, camera or
+// caption layer. Repeated recovery used to register another pair of listeners.
+{
+ const vm=require('node:vm'),listeners=new Map(),els={}
+ const recovery={lost:false,fail:false,builds:0}
+ const gradient={addColorStop(){}}
+ const drawContext=new Proxy({
+  measureText:t=>({width:t.length*8}),
+  createRadialGradient:()=>gradient
+ },{get:(o,k)=>o[k]||(()=>{})})
+ const mockGL=new Proxy({
+  NO_ERROR:0,isContextLost:()=>recovery.lost,
+  createProgram:()=>({}),createShader:()=>({}),createBuffer:()=>({}),
+  getShaderParameter:()=>true,getProgramParameter:()=>true,
+  getParameter:()=>[1,256],getAttribLocation:()=>0,getUniformLocation:()=>({}),
+  getError:()=>0
+ },{get:(o,k)=>k in o?o[k]:(()=>{})})
+ const element=()=>({style:{},value:'',getContext:()=>drawContext,
+  getBoundingClientRect:()=>({width:390,height:400,left:0,top:0})})
+ const gpu=element()
+ gpu.getContext=()=>{recovery.builds++;return recovery.fail?null:mockGL}
+ gpu.addEventListener=(type,fn)=>{if(!listeners.has(type))listeners.set(type,[]);listeners.get(type).push(fn)}
+ const dispatch=type=>{
+  let prevented=false
+  for(const fn of [...(listeners.get(type)||[])])fn({preventDefault:()=>{prevented=true}})
+  return prevented
+ }
+ const env={assert,console,recovery,dispatch,listenerCount:type=>(listeners.get(type)||[]).length,
+  document:{hidden:true,createElement:()=>element(),getElementById:id=>id==='geometry'?gpu:els[id]??=element()},
+  devicePixelRatio:2,requestAnimationFrame:()=>1,addEventListener(){},setTimeout:()=>1,clearTimeout(){}}
+ env.window=env
+ const source=fs.readFileSync('app/src/main/assets/atlas3d.html','utf8').split('<script>')[1].split('</script>')[0]
+ vm.runInNewContext(source+`
+  const data={origin:'My Diary',nodes:[{id:'center',title:'Selected',kind:'CLAIM',topic:'A'},
+   {id:'peer',title:'Related',kind:'CLAIM',topic:'B'},{id:'other',title:'Other',kind:'CLAIM',topic:'A'}],
+   edges:[['center','peer','test']]}
+  assert(receiveAtlas(JSON.stringify(data)));select(0)
+  yaw=.3;pitch=-.2;k=1.3;panX=.02;panY=-.04;draw()
+  assert.equal($('render-mode').textContent,'WebGL 3D')
+  assert(labelHits.length>0)
+  const state=()=>JSON.stringify({camera:[yaw,pitch,k,panX,panY],focus:focus?.id,
+   links:links.length,nodes:all.map(n=>[n.id,n.x,n.y,n.z]),labels:labelsShown,
+   labelIds:labelHits.map(b=>b.n.id)})
+  const initial=state(),increments=[]
+  assert.equal(recovery.builds,1)
+  for(let i=0;i<5;i++){
+   recovery.lost=true;assert(dispatch('webglcontextlost'));draw()
+   assert.equal($('render-mode').textContent,'Canvas 3D')
+   assert.equal(state(),initial)
+   const before=recovery.builds
+   recovery.lost=false;dispatch('webglcontextrestored');draw()
+   increments.push(recovery.builds-before)
+   assert.equal($('render-mode').textContent,'WebGL 3D')
+   assert.equal(state(),initial)
+  }
+  assert.equal(JSON.stringify(increments),'[1,1,1,1,1]','one GPU rebuild per context restore, actual '+increments)
+  assert.equal(listenerCount('webglcontextlost'),1);assert.equal(listenerCount('webglcontextrestored'),1)
+  const beforeDuplicate=recovery.builds;dispatch('webglcontextrestored');assert.equal(recovery.builds,beforeDuplicate)
+  // Failed recreation must remain a usable Canvas graph, then recover on the
+  // next genuine event; it must not install more callbacks.
+  recovery.lost=true;dispatch('webglcontextlost');recovery.lost=false;recovery.fail=true
+  dispatch('webglcontextrestored');draw();assert.equal($('render-mode').textContent,'Canvas 3D');assert.equal(state(),initial)
+  recovery.lost=true;dispatch('webglcontextlost');recovery.lost=false;recovery.fail=false
+  dispatch('webglcontextrestored');draw();assert.equal($('render-mode').textContent,'WebGL 3D');assert.equal(state(),initial)
+  assert.equal(listenerCount('webglcontextrestored'),1)
+  console.log('PASS GPU context recovery 5x: one rebuild each, failure fallback, duplicate restore ignored, view and captions preserved')
+ `,env)
+}

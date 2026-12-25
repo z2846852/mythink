@@ -63,6 +63,7 @@ section{max-width:680px;margin:10vh auto}textarea{width:100%;height:40vh;display
 .compact .skyDisc .num{font-size:12px;flex-wrap:wrap;justify-content:center}
 @media(max-width:479px){.skyStats{grid-template-columns:repeat(3,minmax(0,1fr))}.skyStats button{min-height:42px}}
 @media(max-width:359px){.skyWrap{padding-inline:7px}.skyStats button,.skyDisc .name{font-size:11px}.skyLine{font-size:11px}}
+.lifeTabs{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0}.lifeTabs button{border:1px solid #334457}.lifeRow{display:block;width:100%;text-align:left;border-bottom:1px solid #263548;padding:12px 2px}.lifeRow strong,.lifeRow small{display:block}.lifeRow strong{font-size:15px}
 </style>
 <nav id="nav"></nav><div id="sky" hidden></div><div id="top"></div><div id="filters"></div>
 <main><canvas id="geometry" aria-hidden="true"></canvas><canvas id="map"></canvas><span id="render-mode"></span><div id="tools"><button onclick="zoom(1.35)">＋</button><button onclick="zoom(.74)">−</button><button onclick="reset()" aria-label="重置视角" title="重置视角">◎</button><button id="label-toggle" onclick="toggleLabels()" aria-label="收起文字悬浮" title="收起文字悬浮">Aa</button></div><div id="tree" hidden></div></main>
@@ -99,12 +100,16 @@ function parse(data){
   if(!tags.length)tags=['未分类']
   let refs=(n.sources||[]).map(s=>({label:String(s.label||'未注明'),locator:String(s.locator||''),quote:String(s.quote||''),date:String(s.date||'')}))
   let a={id:n.id,title:n.title,tags,refs,basis:String(n.basis||''),summary:String(n.summary||''),kind:n.kind,status:n.status,reviewStatus:n.reviewStatus,humanReviewStale:n.humanReviewStale===true,reviewedAt:n.reviewedAt,reviewHistory:Array.isArray(n.reviewHistory)?n.reviewHistory:[],reviewPending:n.reviewPending===true,reviewSource:n.reviewSource,aiReviewState:n.aiReviewState,aiReviewHistory:Array.isArray(n.aiReviewHistory)?n.aiReviewHistory:[],aiReviewCount:Number(n.aiReviewCount)||0,aiReviewStaleReason:n.aiReviewStaleReason,conflictAt:n.conflictAt,fresh:n.status==='新事实'&&Date.now()>=Date.parse(n.confirmedAt)&&Date.now()-Date.parse(n.confirmedAt)<604800000,bad:['过期','冲突','疑似过期','待核实'].includes(n.status),i}
+  const facet=v=>['财务','福利'].includes(v)?v:''
+  a.lifeHub=remote?'':facet(n.lifeHub);a.lifeFacet=remote?'':facet(n.lifeFacet)
+  a.lifePhase=['过去','现在','将来','时间未注明'].includes(n.lifePhase)?n.lifePhase:'时间未注明'
+  a.lifeDate=/^\d{4}-\d\d-\d\d$/.test(n.lifeDate||'')?n.lifeDate:''
   a.reviewBound=remote&&n.reviewBound===true
   ids.set(n.id,a);return a
  })
  let e=(data.edges||[]).map(x=>{let a=ids.get(x.from??x[0]),b=ids.get(x.to??x[1]);if(!a||!b)throw Error();return [a,b,String(x.label??x[2]??'关联')]})
  let commits=(data.commits||[]).map(c=>{if(!c||!['id','branch','date','title'].every(f=>typeof c[f]==='string'))throw Error();return c}).sort((a,b)=>a.date.localeCompare(b.date))
- return {nodes,edges:e,origin:data.origin,commits,aiReviewTotal:typeof data.aiReviewTotal==='number'?data.aiReviewTotal:null,aiReviewOrphanCount:Number(data.aiReviewOrphanCount)||0,warnings:(data.warnings||[]).map(String)}
+ return {nodes,edges:e,origin:data.origin,commits,aiReviewTotal:typeof data.aiReviewTotal==='number'?data.aiReviewTotal:null,aiReviewOrphanCount:Number(data.aiReviewOrphanCount)||0,warnings:[...(data.warnings||[]),...(!remote&&Array.isArray(data.lifeWarnings)?data.lifeWarnings:[])].map(String)}
 }
 let queued=new Set(),pendingOnly=false,aiFilter='',rawFilter='',humanFilter=''
 const reviewable=n=>typeof n.id==='string'&&!!n.id&&n.kind!=='TOPIC'&&n.kind!=='RECORD'
@@ -641,7 +646,7 @@ function refresh(options={}){
  links=edges.filter(([a,b])=>set.has(a)&&set.has(b))
  let count=mode===4?(db.commits.length?db.commits.length+' 提交':'按记录日期浏览'):visible.length+' 点 · '+links.length+' 线'
  const reviewSummary=mode<2?((conflicts.length?' · 冲突 '+conflicts.length:'')+(aiCounts.PENDING?' · AI待复核 '+aiCounts.PENDING:'')) : ''
- $('top').innerHTML='<span id="counter">'+esc(db.origin)+' · '+count+esc(reviewSummary)+(syncNotice?' · '+esc(syncNotice):'')+'</span>'+(db===original?'':button('返回资料','toggleDemo()','mint'))+button('搜索','search()')+button('说明','help()')+(remote?button('刷新','pull()')+button('断开','lockScreen()'):'')
+ $('top').innerHTML='<span id="counter">'+esc(db.origin)+' · '+count+esc(reviewSummary)+(syncNotice?' · '+esc(syncNotice):'')+'</span>'+(original&&db!==original?button('返回资料','toggleDemo()','mint'):'')+(!remote&&db===original?button('我的生活','lifeLens()','mint'):'')+button('搜索','search()')+button('说明','help()')+(remote?button('刷新','pull()')+button('断开','lockScreen()'):'')
  $('filters').style.display=mode===4?'none':'flex'
  const reviewControls=mode<2&&conflicts.length?button('冲突 '+conflicts.length,'queueList()','red'):''
  const aiControls=mode<2&&db===original&&db.origin==='My Diary'?button('AI待复核 '+aiCounts.PENDING,'setAiFilter("PENDING")',aiFilter==='PENDING'?'on':'mint')+button('复核筛选'+((aiFilter||rawFilter||humanFilter)?' · 已选':''),'reviewFilters()',(aiFilter||rawFilter||humanFilter)?'on':'mint'):''
@@ -719,6 +724,7 @@ function card(){
   if(n.reviewStatus&&state!=='CONFLICT')html+='<p>人工最新：'+esc(decisionLabels[n.reviewStatus]||'未知')+(n.status?' · AI状态：'+esc(n.status):'')+'</p>'
   if(reviewable(n)){html+='<p>原始线索：'+esc(n.status||'普通知识')+' · 人工判断：'+esc(decisionLabels[n.reviewStatus]||'未作决定')+'</p>'+aiReviewPanel(n)}
   if(hasReviewFilter()&&visible.length>1)html+=button('下一条','nextReview()','mint')
+  if(n.lifeFacet)html+='<small>'+esc(n.lifeFacet)+' · '+esc(n.lifePhase)+' · 本机来源记录</small>'
   html+='<p>'+esc(n.summary)+'</p>'
   if(disputed(n))html+=conflictDetails(n)
   html+=notePanel(n)+(reviewButtons?'<div class="reviewButtons">'+reviewButtons+'</div>':'')+reviewHistoryPanel(n)
@@ -730,7 +736,8 @@ function card(){
   }
   if(n.kind==='TOPIC'&&n.id&&(mode===1||mode===5)){
    const sourceIds=db.edges.filter(([a,b])=>b===n&&a.kind==='RECORD').map(([a])=>a)
-   if(sourceIds.length)html+=button('查看记录 '+sourceIds.length,'topicRecords('+n.i+')','on')
+   if(n.lifeHub)html+=button('按时间查看 '+sourceIds.length,'lifeLens('+JSON.stringify(n.lifeHub)+')','on')
+   else if(sourceIds.length)html+=button('查看记录 '+sourceIds.length,'topicRecords('+n.i+')','on')
   }
   if(n.members)html+=button('浏览 '+n.members.length+' 个节点','search(true)','on')
   if(n.refs.length||(!remote&&db===original&&reviewable(n)))html+=button(n.refs.length?'证据 '+n.refs.length:'出处与备注','evidence()','on')
@@ -791,7 +798,7 @@ function createGeometry(){
  const surface=$('geometry')
  let gl
  try{gl=surface.getContext('webgl2',{alpha:true,premultipliedAlpha:true,antialias:true,powerPreference:'low-power'})}catch(_){return null}
- if(!gl)return null
+ if(!gl||gl.isContextLost())return null
  const projection=`#version 300 es
  precision highp float;
  in vec3 aPosition;in vec4 aColor;in float aSize;
@@ -878,12 +885,24 @@ function createGeometry(){
    renderBatch(sphere,gl.POINTS,dots,scale)
    return gl.getError()===gl.NO_ERROR
   }
-  surface.addEventListener('webglcontextlost',e=>{e.preventDefault();surface.style.visibility='hidden';schedule()})
-  surface.addEventListener('webglcontextrestored',()=>{geometry=createGeometry();schedule()})
   return {render}
  }catch(_){return null}
 }
 let geometry=createGeometry(),pulseTimer=0,labelTimer=0,labelForce=true,labelPlan=[],lastLabelTime=0,lastIdle=0,lastPose='',lastLabelScene='',labelCursor=0
+// The canvas survives GPU context recreation. Register its lifecycle only
+// once, outside createGeometry, so repeated restores cannot multiply handlers.
+const geometrySurface=$('geometry')
+if(typeof geometrySurface.addEventListener==='function'){
+ let contextLost=false
+ geometrySurface.addEventListener('webglcontextlost',e=>{
+  e.preventDefault();contextLost=true;geometry=null
+  geometrySurface.style.visibility='hidden';schedule()
+ })
+ geometrySurface.addEventListener('webglcontextrestored',()=>{
+  if(!contextLost)return
+  contextLost=false;geometry=createGeometry();schedule()
+ })
+}
 function schedule(){if(!raf)raf=requestAnimationFrame(draw)}
 window.addEventListener('visibilitychange',()=>{if(!document.hidden){labelForce=true;schedule()}else{clearTimeout(labelTimer);labelTimer=0}})
 function emphasis(n){return !focus||!n?0:n===focus?2:nearby.has(n)?1:0}
@@ -1097,6 +1116,42 @@ function results(limit=60){
  $('out').innerHTML='<p>匹配 '+matches.length+' 项</p>'+matches.slice(0,limit).map((n,i)=>button(n.title,'jump('+i+')','row')).join('')+(matches.length>limit?button('更多','results('+(limit+60)+')'):'')
 }
 function jump(i){jumpToNode(matches[i])}
+// This index is a reading lens, not a copy of the ledger or a list of tasks.
+// Only records with on-device evidence enter it; an untouched catalog is not a life.
+function lifeLens(facet='',phase='',limit=40){
+ if(remote||!original||db!==original)return
+ let allRows=db.nodes.filter(n=>n.lifeFacet),facetRows=allRows.filter(n=>!facet||n.lifeFacet===facet)
+ let rows=facetRows.filter(n=>!phase||n.lifePhase===phase).sort((a,b)=>b.lifeDate.localeCompare(a.lifeDate)||a.title.localeCompare(b.title)||a.id.localeCompare(b.id))
+ const ctl=(tag,f,p,count,active)=>button(tag+' '+count,'lifeLens('+JSON.stringify(f)+','+JSON.stringify(p)+')',active?'on':'')
+ let html='<p>只展示本机来源。计划不是结果，点亮也不等于领取。</p><div class="lifeTabs">'+ctl('全部','',phase,allRows.length,!facet)
+ for(const f of ['财务','福利'])html+=ctl(f,f,phase,allRows.filter(n=>n.lifeFacet===f).length,f===facet)
+ html+='</div><div class="lifeTabs">'+ctl('不限时间',facet,'',facetRows.length,!phase)
+ for(const p of ['过去','现在','将来','时间未注明']){
+  const c=facetRows.filter(n=>n.lifePhase===p).length
+  if(c||p===phase)html+=ctl(p,facet,p,c,p===phase)
+ }
+ html+='</div>'
+ if(!remote&&(!facet||facet==='财务'))html+=button('打开账本','location.href="atlas-life://ledger"','mint')
+ html+=rows.slice(0,limit).map(n=>'<button class="lifeRow" onclick="lifePick('+n.i+')"><strong>'+esc(n.title)+'</strong><small>'+esc([n.lifeFacet,n.lifePhase,n.lifeDate].filter(Boolean).join(' · '))+'</small></button>').join('')
+ if(rows.length>limit)html+=button('再看 40 条','lifeLens('+JSON.stringify(facet)+','+JSON.stringify(phase)+','+(limit+40)+')','mint')
+ if(!rows.length)html+='<p class="skyEmpty">'+(allRows.length?'这里没有匹配的记录。':'还没有本机财务或福利记录。已有杂记流水和清单标记会在这里出现；不用新建一份。')+'</p>'
+ modal('我的生活',html,{kind:'life',facet,phase,limit})
+}
+function lifePick(i){
+ const n=db.nodes[i];if(remote||!n?.lifeFacet)return
+ jumpStack.push({...snapshotView(),modal:captureModal()});closeModal();restoreView(null,0,false);focusNode(nodeForKey(nodeKey(n)))
+}
+// Session-only bookmark when native ledger temporarily takes the foreground. Raw text,
+// notes and the private source payload are deliberately not part of it.
+window.lifePlace=()=>{
+ if(remote||!original||db!==original)return null
+ return {mode,yaw,pitch,k,panX,panY,labelsShown,filter,focusKey:nodeKey(focus),life:modalContext?.kind==='life'?{facet:modalContext.facet,phase:modalContext.phase}:null}
+}
+window.restoreLifePlace=raw=>{
+ try{const v=JSON.parse(raw);if(!v||remote||!Number.isInteger(v.mode)||v.mode<0||v.mode>5)return
+  restoreView(v,v.mode,false);if(v.life)lifeLens(v.life.facet,v.life.phase)
+ }catch{}
+}
 function evidence(){
  if(!focus)return
  modal('证据与备注',(!remote&&db===original&&db.origin==='My Diary'&&reviewable(focus)?button('写备注','annotate()','mint'):'')+focus.refs.map(r=>'<div class="row">'+esc(r.label)+' '+esc(r.date)+'</div><p>'+esc(r.locator)+'<br>'+esc(r.quote)+'</p>').join(''),{kind:'evidence',key:nodeKey(focus)})
@@ -1114,6 +1169,7 @@ function restoreModal(state){
  if(!state)return
  switch(state.kind){
  case 'search':search(!!state.bucket,state);if(state.editing){$('q').focus?.({preventScroll:true});if(typeof state.start==='number')$('q').setSelectionRange?.(state.start,state.end)}break
+ case 'life':lifeLens(state.facet,state.phase,state.limit);break
  case 'queue':queueList();break
  case 'review-filters':reviewFilters();break
  case 'evidence':if(nodeKey(focus)===state.key)evidence();else closeModal();break

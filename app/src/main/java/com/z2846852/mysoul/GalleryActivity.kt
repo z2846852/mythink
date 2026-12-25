@@ -34,7 +34,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-/** Local media workspace; pending intents are never presented as remote success. */
+/** Read-only local gallery. Existing annotations are preserved as searchable history. */
 class GalleryActivity:Activity(){
     private val updater by lazy{albumUpdater(this)}
     private lateinit var appChrome:ThinkAlbumChrome
@@ -58,7 +58,7 @@ class GalleryActivity:Activity(){
     private var scrollGeometryKey:List<Int> = emptyList()
     private var rangePick=false
     private var rangeStart:String?=null
-    private var dragSelecting=false
+    private var calendarPending=false
     private val diskThumbs by lazy{GalleryThumbnailDisk(cacheDir)}
     private var restoreKey:String?=null
     private var photoGesture=false
@@ -104,8 +104,7 @@ class GalleryActivity:Activity(){
     private val mediaHandler=android.os.Handler(android.os.Looper.getMainLooper())
     private val refreshOnExternalChange=Runnable {
         if(galleryForeground&&!destroyed&&mediaDirty){
-            if(busy||advancedRunning||indexing||selectionMode){
-                if(selectionMode&&::status.isInitialized){status.text="系统相册有变动；操作前会重新核对";status.visibility=View.VISIBLE}
+            if(busy||advancedRunning||indexing){
                 scheduleExternalRefresh()
             }else refresh()
         }
@@ -120,14 +119,6 @@ class GalleryActivity:Activity(){
     private lateinit var calendar:FourQuadrantCalendar
     private lateinit var calendarHost:FrameLayout
     private lateinit var memoryButton:Button
-    private lateinit var mealButton:Button
-    private val galleryMeals by lazy { GalleryMeals(this,::updateMealBadge) }
-    private val galleryMealBatch=lazy {
-        GalleryMealBatch(this,galleryMeals,
-            thumbnail={photo,edge->if(Build.VERSION.SDK_INT>=29)contentResolver.loadThumbnail(photo.uri,Size(edge,edge),null)
-                else @Suppress("DEPRECATION") MediaStore.Images.Thumbnails.getThumbnail(contentResolver,ContentUris.parseId(photo.uri),MediaStore.Images.Thumbnails.MINI_KIND,null)},
-            preview={photo->all.firstOrNull{it.key==photo.key}?.let{preview(it)}})
-    }
     private fun toolbarChip(text:String,action:()->Unit)=button(text,action).apply{
         textSize=13f;setSingleLine(true);gravity=Gravity.CENTER
         setPadding(dp(3),0,dp(3),0)
@@ -136,27 +127,12 @@ class GalleryActivity:Activity(){
     private fun updateCalendarVisibility(){
         val show=calendarOpen||!scope.active||rangePick
         calendarHost.visibility=if(show)View.VISIBLE else View.GONE
+        if(show)ensureCalendar()
         calendarButton.isSelected=show
         calendarButton.setTextColor(if(show)SoulColors.blue else SoulColors.text)
         calendarButton.contentDescription=if(show)"日历已显示" else "展开日期日历"
         if(::filterToggle.isInitialized)filterToggle.visibility=if(show&&criteria.active)View.VISIBLE else View.GONE
         if(::memoryButton.isInitialized)updateMemory()
-    }
-    private fun openGalleryBatch(){
-        if(busy){toast("相册还在读取，请稍后");return}
-        val dated=all.asSequence().filter{!it.video&&marks[it.key]?.hidden!=true&&marks[it.key]?.state!=GalleryState.TRASH}
-            .mapNotNull{item->runCatching{LocalDate.parse(item.date)}.getOrNull()?.let{date->
-                GalleryMealBatch.Photo(item.key,item.uri,date,item.time,item.kind==GalleryTimeline.Kind.SCREENSHOT)
-            }}.toList()
-        galleryMealBatch.value.open(dated)
-    }
-    private fun mealDay()=day?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: LocalDate.now()
-    private fun updateMealBadge(){
-        if(!::mealButton.isInitialized)return
-        val date=mealDay()
-        val state=galleryMeals.cachedStatus(date)
-        mealButton.text=GalleryMeals.badge("餐照",state)
-        mealButton.contentDescription="餐照，"+date+"，"+GalleryMeals.stateLabel(state)
     }
     private var filteredCalendar:FourQuadrantCalendar?=null
     private lateinit var filterToggle:Button
@@ -184,8 +160,7 @@ class GalleryActivity:Activity(){
     private var categories=emptySet<GalleryTimeline.Kind>()
     private val categoryNames=listOf("总览","照片","截图","视频","其他")
     private val categoryColors=listOf(SoulColors.blue,0xff4caf76.toInt(),0xff42a5f5.toInt(),0xffb58af0.toInt(),0xffb0b6bf.toInt())
-    private lateinit var actions:LinearLayout
-    private lateinit var mealSelectionButton:Button
+    private lateinit var accessAction:Button
     private var matchingItems=emptyList<Item>()
     private var indexedDays=emptyList<GalleryTimeline.Day>()
     private var calendarInitialized=false
@@ -212,14 +187,14 @@ class GalleryActivity:Activity(){
     private var all=emptyList<Item>()
     private var visible=emptyList<Item>()
     private var marks=emptyMap<String,GalleryMark>()
-    private val selected=linkedSetOf<String>()
-    private var selectionMode=false
+    private var filtersRequestPermission=false
     private var busy=false
+    private var openPreview:GalleryViewerDialog?=null
     private var readingError=""
     private var revision=0
     @Volatile private var destroyed=false
     @Volatile private var phoneMarks: Map<String, PhoneMark> = emptyMap()
-    private val filters=listOf("日常图库","待整理","已整理","归档","回收区（待同步）","收藏","隐藏","全部","手机待复核","手机待发","手机已发")
+    private val filters=listOf("所有可见照片","历史收藏","历史归档")
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     private fun label(s:String)=TextView(this).apply{text=s;textSize=14f;setTextColor(SoulColors.text);setPadding(dp(6),dp(6),dp(6),dp(6))}
     private fun button(s:String,action:()->Unit)=Button(this).apply{
@@ -239,25 +214,20 @@ class GalleryActivity:Activity(){
     private fun canRead()=permissions().any{granted(it)}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
-        galleryMeals.restoreState(savedInstanceState)
+        filtersRequestPermission=savedInstanceState?.getBoolean("album_permission_requested")==true
         journal=GalleryJournal(applicationContext)
         columns=GalleryBrowseLayout.normalizeColumns(galleryPrefs.getInt("columns",GalleryBrowseLayout.COLUMNS))
         showDateOverlay=galleryPrefs.getBoolean("date_overlay",false)
         groupDates=galleryPrefs.getBoolean("group_dates",true)
-        scope=runCatching{GalleryDateScope(galleryPrefs.getBoolean("scope_all",false),galleryPrefs.getString("scope_day",null),galleryPrefs.getString("scope_start",null),galleryPrefs.getString("scope_end",null))}.getOrDefault(GalleryDateScope())
+        scope=AlbumBrowsePolicy.initialScope(galleryPrefs.getString("scope_day",null),
+            galleryPrefs.getString("scope_start",null),galleryPrefs.getString("scope_end",null))
         restoreKey=galleryPrefs.getString("anchor",null)
         val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(SoulColors.bg);isFocusableInTouchMode=true}
         val fixedTools=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         root.addView(fixedTools)
         browseHeader=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(0,dp(2),0,dp(2))}
-        header.addView(toolbarChip("电脑相册"){
-            ThinkTabChrome.open(this,ThinkLastTab.COMPUTER)
-        }.apply{
-            setTextColor(SoulColors.green)
-            setTypeface(typeface,Typeface.BOLD)
-            contentDescription="打开电脑相册，浏览和筛选照片"
-        }, LinearLayout.LayoutParams(0,dp(46),1f).apply{marginEnd=dp(5)})
+        header.addView(AlbumSourceBand.create(this, computer=false),LinearLayout.LayoutParams(0,dp(48),2f))
         header.addView(toolbarChip("搜索"){
             val show=searchPanel.visibility!=View.VISIBLE
             searchPanel.visibility=if(show)View.VISIBLE else View.GONE
@@ -281,8 +251,7 @@ class GalleryActivity:Activity(){
             filterToggleButton.setTextColor(if(filtersOpen)SoulColors.blue else SoulColors.text)
             renderDay()
         };chip(filterToggleButton)
-        mealButton=toolbarChip("餐照"){galleryMeals.open(mealDay())};chip(mealButton)
-        updateMealBadge();fixedTools.addView(controls)
+        fixedTools.addView(controls)
         searchPanel=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;visibility=View.GONE}
         search=EditText(this).apply{
             hint="搜索文件名、相册、日期或标签";isSingleLine=true;textSize=14f;setPadding(dp(9),0,dp(9),0)
@@ -292,7 +261,7 @@ class GalleryActivity:Activity(){
         val basicFilters=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         stateFilter=Spinner(this).apply{
             adapter=ArrayAdapter(this@GalleryActivity,android.R.layout.simple_spinner_dropdown_item,filters)
-            contentDescription="整理状态筛选"
+            contentDescription="照片收藏与归档筛选"
         }
         basicFilters.addView(stateFilter,LinearLayout.LayoutParams(0,dp(46),1f))
         filterButton=toolbarChip("高级"){showAdvancedFilter()}
@@ -317,6 +286,8 @@ class GalleryActivity:Activity(){
         fixedTools.addView(filterPanel)
         status=label("").apply{textSize=12f;setTextColor(SoulColors.muted);setPadding(dp(8),dp(5),dp(8),dp(5))}
         fixedTools.addView(status)
+        accessAction=toolbarChip("选择可浏览的照片"){ requestAlbumAccess() }.apply{visibility=View.GONE}
+        fixedTools.addView(accessAction,LinearLayout.LayoutParams(-1,dp(48)))
         memoryButton=button("那年今日"){openMemory()}.apply{
             visibility=View.GONE;gravity=Gravity.START or Gravity.CENTER_VERTICAL
             setTextColor(SoulColors.blue)
@@ -343,40 +314,19 @@ class GalleryActivity:Activity(){
         browseHeader.addView(categoryBar)
         selectionStatus=label("点击日历中的日期查看照片").apply{textSize=12f;setPadding(dp(5),dp(3),dp(5),dp(3))}
         browseHeader.addView(selectionStatus)
-        actions=LinearLayout(this).apply{visibility=View.GONE}
-        listOf("整理" to {chooseAction(selected.toList())},
-            "全选" to {
-                selectionMode=true
-                selected.addAll(visible.map{it.key})
-                renderSelection()
-            },
-            "取消" to {selectionMode=false;selected.clear();renderSelection()}).forEach{(name,act)->
-            actions.addView(button(name,act).apply{setPadding(dp(2),0,dp(2),0);setSingleLine(true)},
-                LinearLayout.LayoutParams(0,dp(48),1f))
-        }
-        mealSelectionButton=button("记餐"){logSelectedMeals()}.apply{
-            setSingleLine(true);setPadding(dp(1),0,dp(1),0);setTextColor(SoulColors.blue)
-        }
-        actions.addView(mealSelectionButton,LinearLayout.LayoutParams(0,dp(48),1f))
-        actions.addView(button("描述"){selected.singleOrNull()?.let{editNote(it)}}.apply{
-            setPadding(0,0,0,0);setSingleLine(true)
-        },LinearLayout.LayoutParams(0,dp(48),1f))
-        actions.addView(button("复核"){reviewSelected(selected.toList())}.apply{
-            setPadding(0,0,0,0);setSingleLine(true);setTextColor(SoulColors.green)
-        },LinearLayout.LayoutParams(0,dp(48),1f))
         val viewport=FrameLayout(this)
         grid=object:ListView(this){
             override fun dispatchTouchEvent(event:MotionEvent):Boolean{
                 when(event.actionMasked){
                     MotionEvent.ACTION_DOWN->{
                         photoGesture=pointToPosition(event.x.toInt(),event.y.toInt())>0
-                        pinching=false;pinchSpan=0f;dragSelecting=false
+                        pinching=false;pinchSpan=0f
                     }
                     MotionEvent.ACTION_POINTER_DOWN->if(photoGesture&&event.pointerCount==2){
                         val cancel=MotionEvent.obtain(event)
                         cancel.action=MotionEvent.ACTION_CANCEL
                         super.dispatchTouchEvent(cancel);cancel.recycle()
-                        pinching=true;dragSelecting=false
+                        pinching=true
                         pinchSpan=span(event)
                         return true
                     }
@@ -395,14 +345,6 @@ class GalleryActivity:Activity(){
                         MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{pinching=false;photoGesture=false;pinchSpan=0f}
                     }
                     return true
-                }
-                if(dragSelecting){
-                    if(event.actionMasked==MotionEvent.ACTION_MOVE){dragSelect(event);return true}
-                    if(event.actionMasked==MotionEvent.ACTION_UP||event.actionMasked==MotionEvent.ACTION_CANCEL){
-                        dragSelecting=false
-                        val cancel=MotionEvent.obtain(event);cancel.action=MotionEvent.ACTION_CANCEL
-                        super.dispatchTouchEvent(cancel);cancel.recycle();renderSelection();return true
-                    }
                 }
                 return super.dispatchTouchEvent(event)
             }
@@ -437,7 +379,6 @@ class GalleryActivity:Activity(){
         }
         viewport.addView(fastScroll,FrameLayout.LayoutParams(dp(104),-1,Gravity.END).apply{topMargin=dp(6);bottomMargin=dp(72)})
         root.addView(viewport,LinearLayout.LayoutParams(-1,0,1f))
-        root.addView(actions)
         adapter=object:BaseAdapter(){
             override fun getCount()=photoRows.size
             override fun getItem(position:Int)=photoRows[position]
@@ -451,10 +392,8 @@ class GalleryActivity:Activity(){
                         gravity=Gravity.CENTER_VERTICAL;setTypeface(typeface,Typeface.BOLD);textSize=13f
                         layoutParams=AbsListView.LayoutParams(-1,dp(40))
                     }
-                    val items=visible.subList(spec.start,spec.start+spec.count)
-                    val reviewed=items.count{marks[it.key]?.state==GalleryState.REVIEWED}
-                    header.text=visible[spec.start].date+" · "+spec.count+" 项 · 已整理 "+reviewed
-                    header.setOnClickListener{selectionMode=true;selected.addAll(items.map{it.key});renderSelection()}
+                    header.text=visible[spec.start].date+"   ·   "+spec.count+" 项"
+                    header.contentDescription=header.text
                     return header
                 }
                 val row=convertView as? LinearLayout?:LinearLayout(this@GalleryActivity).apply{orientation=LinearLayout.HORIZONTAL}
@@ -539,20 +478,6 @@ class GalleryActivity:Activity(){
             changeColumns(levels[i]);dialog.dismiss()
         }.setNegativeButton("取消",null).show()
     }
-    private fun dragSelect(event:MotionEvent){
-        val position=grid.pointToPosition(event.x.toInt(),event.y.toInt())
-        val spec=photoRows.getOrNull(position-1)?:return
-        if(spec.header)return
-        val row=grid.getChildAt(position-grid.firstVisiblePosition) as? LinearLayout?:return
-        val col=(0 until row.childCount).firstOrNull{val child=row.getChildAt(it);event.x>=row.left+child.left&&event.x<row.left+child.right}?:return
-        if(col>=spec.count)return
-        val item=visible.getOrNull(spec.start+col)?:return
-        if(selected.add(item.key)){
-            (row.getChildAt(col) as? FrameLayout)?.getChildAt(0)?.alpha=0.45f
-            (actions.getChildAt(0) as Button).text="整理 "+selected.size
-            mealSelectionButton.isEnabled=true
-        }
-    }
     private fun bindTile(item:Item,existing:FrameLayout?,edge:Int):FrameLayout{
                 val key=item.key;val mark=marks[key]?:GalleryMark()
                 val tile=existing?:FrameLayout(this@GalleryActivity).apply{
@@ -563,10 +488,9 @@ class GalleryActivity:Activity(){
                 val thumbEdge=GalleryBrowseLayout.thumbnailEdge(edge)
                 val cacheKey=key+"#"+thumbEdge
                 if(image.tag!=cacheKey){image.tag=cacheKey;image.setImageDrawable(null)}
-                image.alpha=if(key in selected)0.45f else 1f
+                image.alpha=1f
                 val time=if(item.time>0)Instant.ofEpochMilli(item.time).atZone(ZoneId.systemDefault()).toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) else "未知时间"
-                val delivery = when(phoneMarks[key]?.pending) { true -> "待发 "; false -> "已发 "; else -> "" }
-                val marker=delivery+(if(key in selected)"✓ " else "")+(if(mark.favorite)"★ " else "")+(if(item.video)"▶ " else "")
+                val marker=(if(mark.favorite)"★ " else "")+(if(item.video)"▶ " else "")
                 val dateText=if(GalleryBrowseLayout.showOverlay(showDateOverlay,columns)){
                     if(day!=null||groupDates)time else if(columns<=3)item.date+" "+time else item.date.takeLast(5)
                 }else ""
@@ -575,7 +499,7 @@ class GalleryActivity:Activity(){
                 caption.textSize=if(columns<=3)11f else 9f
                 caption.maxLines=if(columns<=3)2 else 1
                 caption.setPadding(dp(2),dp(1),dp(2),dp(1))
-                tile.contentDescription=item.name+" · "+item.date+" "+time+" · "+categoryNames[item.kind.ordinal+1]+(if(key in selected)" · 已选" else "")
+                tile.contentDescription=item.name+" · "+item.date+" "+time+" · "+categoryNames[item.kind.ordinal+1]
                 val bmp=cache.get(cacheKey)
                 if(bmp!=null)image.setImageBitmap(bmp)else if(!thumbs.isShutdown)thumbs.execute{
                     val loaded=runCatching{
@@ -589,9 +513,8 @@ class GalleryActivity:Activity(){
                 }
                 tile.visibility=View.VISIBLE
                 tile.isClickable=true;tile.isFocusable=true
-                tile.setOnClickListener{if(selectionMode){if(!selected.add(key))selected.remove(key);renderSelection()}else preview(item)}
-                tile.setOnLongClickListener{selectionMode=true;selected.add(key);dragSelecting=true;renderSelection();true}
-
+                tile.setOnClickListener{preview(item)}
+                tile.setOnLongClickListener(null)
         return tile
     }
     private fun updateBrowseChrome(){
@@ -616,30 +539,12 @@ class GalleryActivity:Activity(){
         }
     }
     private fun returnToTop(){grid.setSelectionFromTop(0,0);grid.post{updateBrowseChrome()}}
-    private fun openDiary(){
-        startActivity(Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT).putExtra("open_diary",true))
-    }
     private fun galleryMenu(title:String,vararg entries:Pair<String,()->Unit>){
         AlertDialog.Builder(this).setTitle(title).setItems(entries.map{it.first}.toTypedArray()){_,i->entries[i].second()}
             .setNegativeButton("关闭",null).show()
     }
-    private fun showMenu()=galleryMenu("相册工具",
-        "找照片" to {galleryMenu("找照片",
-            "搜本机照片描述 · 语义预览" to {findByNote()},
-            "批量找餐照" to {openGalleryBatch()},
-            "那年今日" to {showAnniversary()},
-            "在日历选起止日期" to {
-                rangePick=true;rangeStart=null;updateCalendarVisibility();returnToTop()
-                toast("依次点选起始和结束日期")
-            })},
-        "手机复核箱" to {reviewInbox()},
-        "整理与历史" to {galleryMenu("整理与历史",
-            "进入多选" to {
-                if(scope.active&&visible.isNotEmpty()){selectionMode=true;renderSelection()}else toast("请先选日期范围")
-            },
-            "撤销上次整理" to {undo()},
-            "查看整理历史" to {history()},
-            "整理进度" to {showReviewStats()})},
+    private fun showMenu()=galleryMenu("浏览选项",
+        "那年今日" to {showAnniversary()},
         "显示选项" to {galleryMenu("显示选项",
             "每行图片数" to {chooseColumns()},
             (if(showDateOverlay)"隐藏拍摄时间" else "显示拍摄时间") to {
@@ -651,28 +556,30 @@ class GalleryActivity:Activity(){
                 rebuildRows();adapter.notifyDataSetChanged()
                 if(photoRows.isNotEmpty())grid.setSelectionFromTop(GalleryBrowseLayout.rowFor(photoRows,anchor)+1,0)
             })},
-        "刷新相册" to {refresh();galleryMeals.refreshDay(mealDay())},
-        "权限与图库状态" to {galleryMenu("权限与图库状态",
-            "重新选择媒体权限" to {requestPermissions(permissions(),7192)},
-            "查看当前状态" to {AlertDialog.Builder(this).setTitle("图库状态").setMessage(status.text).setPositiveButton("关闭",null).show()})},
-        "打开日记" to {openDiary()}
+        "重新选择可浏览的照片" to {requestAlbumAccess()},
+        "刷新相册" to {refresh()}
     )
-    override fun onSaveInstanceState(outState:Bundle){
-        galleryMeals.saveState(outState)
-        super.onSaveInstanceState(outState)
+    private fun requestAlbumAccess(){
+        val denied=filtersRequestPermission&&!canRead()&&permissions().none{shouldShowRequestPermissionRationale(it)}
+        if(denied){
+            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+packageName)))
+        }else{
+            filtersRequestPermission=true
+            requestPermissions(permissions(),7192)
+        }
     }
-    @Deprecated("Android activity result API")
-    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
-        super.onActivityResult(requestCode,resultCode,data)
-        if(requestCode==GalleryMeals.PICK_PHOTO)galleryMeals.onPicker(if(resultCode==RESULT_OK)data?.data else null)
+    override fun onSaveInstanceState(outState:Bundle){
+        outState.putBoolean("album_permission_requested",filtersRequestPermission)
+        super.onSaveInstanceState(outState)
     }
     override fun onResume(){
         super.onResume()
         ThinkLastTab.save(this,ThinkLastTab.GALLERY)
         if(::appChrome.isInitialized)appChrome.showBars()
         galleryForeground=true
-        galleryMeals.refreshDay(mealDay(),false)
         val signature=permissions().joinToString(","){granted(it).toString()}
+        // On Android 14+ the selected media can change while the grant bits stay identical.
+        if(lastPermissionState!=null && (signature!=lastPermissionState || !fullAccess())) invalidateGrant()
         if(::grid.isInitialized&&!busy&&!waitingLocation&&!advancedRunning&&(mediaDirty||signature!=lastPermissionState))refresh()
         else if (calendarInitialized && !busy) worker.execute {
             val next = runCatching { PhoneReviewDb(this).use { it.marks() } }.getOrNull()
@@ -690,9 +597,22 @@ class GalleryActivity:Activity(){
         mediaHandler.removeCallbacks(refreshOnExternalChange)
         super.onPause()
     }
+    private fun invalidateGrant(){
+        val anchor=visible.getOrNull(anchorIndex())?.key
+        if(anchor!=null)restoreKey=anchor
+        revision++;browseFilterRequest++;filterRun++;busy=false;advancedRunning=false;cancelIndex=true
+        openPreview?.dismiss();openPreview=null
+        matchedKeys=null;visualScope=null
+        if(labels.isInitialized())labels.value.pause()
+        all=emptyList();marks=emptyMap();visible=emptyList();photoRows=emptyList();matchingItems=emptyList()
+        baseByDay=emptyMap();phoneMarks=emptyMap();indexedDays=emptyList();baseDays=emptyList()
+        if(::calendar.isInitialized)putCalendar(calendar,baseDays,"相册日历")
+        filteredCalendar?.let{putCalendar(it,baseDays,"筛选日历")}
+        thumbs.queue.clear();cache.evictAll();adapter.notifyDataSetChanged();mediaDirty=true
+    }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
-        if(requestCode==7192)refresh()
+        if(requestCode==7192){invalidateGrant();refresh()}
         if(requestCode==7193){waitingLocation=false;startAdvanced()}
         if(requestCode==7194){val items=pendingRegion;pendingRegion=null;if(items!=null&&granted(Manifest.permission.ACCESS_MEDIA_LOCATION))startIndex(items,true)else toast("未授权原始位置信息") }
     }
@@ -754,10 +674,10 @@ class GalleryActivity:Activity(){
                     if(!indexing)indexedMeta=meta;matchedKeys=null;matchedScope=null
                     prepared
                 },{readingError="读取失败，请检查媒体权限";null})
-                val selectedBefore=selected.size
-                if(data.isSuccess&&selected.isNotEmpty())selected.retainAll(all.asSequence().map{it.key}.toHashSet())
+                if(data.isFailure){
+                    all=emptyList();marks=emptyMap();phoneMarks=emptyMap();cache.evictAll()
+                }
                 applyBrowse(prepared?.takeIf{it.input==browseInput()}?:prepareBrowse(all,marks,browseInput()))
-                if(selected.size<selectedBefore)toast("有 "+(selectedBefore-selected.size)+" 项已从选区移除：照片或权限有变化")
                 if(advancedEnabled&&criteria.active&&!advancedRunning)startAdvanced()
                 if(mediaDirty)scheduleExternalRefresh()
                 if(data.isSuccess&&visualTag!=null&&scope.active)startVisualScan(false)
@@ -771,16 +691,9 @@ class GalleryActivity:Activity(){
         val matching=items.filter{item->
             val mark=state[item.key]?:GalleryMark()
             val pass=when(input.mode){
-                0->GalleryActions.active(mark)
-                1->mark.state==GalleryState.INBOX&&!mark.hidden
-                2->mark.state==GalleryState.REVIEWED&&!mark.hidden
-                3->mark.state==GalleryState.ARCHIVE
-                4->mark.state==GalleryState.TRASH
-                5->mark.favorite&&GalleryActions.active(mark)
-                6->mark.hidden&&mark.state!=GalleryState.TRASH
-                8->GalleryActions.active(mark) && !item.video && item.key !in reviews
-                9,10->GalleryActions.active(mark) && reviews[item.key]?.pending == (input.mode == 9)
-                else->true
+                1->mark.favorite&&GalleryActions.active(mark)
+                2->mark.state==GalleryState.ARCHIVE&&!mark.hidden
+                else->GalleryActions.active(mark)
             }
             pass&&tokens.all{t->item.name.contains(t,true)||item.album.contains(t,true)||item.date.contains(t,true)||mark.tags.any{it.contains(t,true)}||reviews[item.key]?.choice?.describe(PhoneReview.names)?.contains(t,true)==true||(localNotes[item.key] as? String)?.contains(t,true)==true}
         }
@@ -815,32 +728,34 @@ class GalleryActivity:Activity(){
             baseDays=prepared.days
             if(::calendar.isInitialized)putCalendar(calendar,baseDays,"相册日历")
         }
-        if(!calendarInitialized){
-            calendarInitialized=true
-            // Let the native album shell draw before WebView initialization and asset parsing.
-            calendarHost.postOnAnimation{
-                calendarHost.postOnAnimation deferred@{
-                    if(destroyed||::calendar.isInitialized)return@deferred
-                    calendar=FourQuadrantCalendar(this).apply{
-                        onDaySelected={key->openDay(if(key=="unknown")GalleryTimeline.UNKNOWN else key)}
-                        onCategorySelected={i->toggleCalendarCategory(i+1)}
-                    }
-                    calendarHost.removeViewAt(0)
-                    calendarHost.addView(calendar,0,FrameLayout.LayoutParams(-1,-1))
-                    putCalendar(calendar,baseDays,"相册日历")
-                    syncCalendar()
-                }
-            }
-        }
+        calendarInitialized=true
+        if(calendarOpen||!scope.active||rangePick)ensureCalendar()
         syncCalendar()
         renderDay(prepared)
+    }
+    private fun ensureCalendar(){
+        if(!calendarInitialized||::calendar.isInitialized||calendarPending||destroyed)return
+        calendarPending=true
+        calendarHost.postOnAnimation{
+            calendarPending=false
+            if(!destroyed&&!::calendar.isInitialized && (calendarOpen||!scope.active||rangePick)){
+                calendar=FourQuadrantCalendar(this).apply{
+                    onDaySelected={key->openDay(if(key=="unknown")GalleryTimeline.UNKNOWN else key)}
+                    onCategorySelected={i->toggleCalendarCategory(i+1)}
+                }
+                calendarHost.removeViewAt(0)
+                calendarHost.addView(calendar,0,FrameLayout.LayoutParams(-1,-1))
+                putCalendar(calendar,baseDays,"相册日历")
+                syncCalendar()
+            }
+        }
     }
     private fun chooseVisualTag(){
         startVisualScan(false)
         modelTags.open({if(labels.isInitialized())labels.value.counts() else emptyMap()},
             {if(labels.isInitialized())labels.value.progress else GalleryLabelFilter.Progress()}){selectedTag->
             visualTag=selectedTag
-            selectionMode=false;selected.clear()
+
             lastVisibleTagCount=-1
             visualTagButton.text=selectedTag?.let{modelTags.caption(it)} ?: "标签：全部 ▾"
             filterToggleButton.text=if(selectedTag!=null)"筛选 · 1" else "筛选"
@@ -882,7 +797,7 @@ class GalleryActivity:Activity(){
     private fun toggleCalendarCategory(index:Int){
         if(busy||waitingLocation)return
         categories=GalleryBrowseLayout.toggle(categories,index)
-        selectionMode=false;selected.clear();thumbs.queue.clear()
+        thumbs.queue.clear()
         redrawCalendarCategories()
         renderDay()
     }
@@ -934,13 +849,13 @@ class GalleryActivity:Activity(){
             if(!criteria.active)return
             advancedEnabled=true
         }
-        selected.clear();selectionMode=false
+
         syncCalendar();renderDay()
         if(advancedEnabled)ensureAdvanced()
     }
     private fun setScope(next:GalleryDateScope){
         if(busy||destroyed)return
-        scope=next;calendarOpen=!next.active;restoreKey=null;categories=emptySet();selectionMode=false;selected.clear();thumbs.queue.clear()
+        scope=next;calendarOpen=!next.active;restoreKey=null;categories=emptySet();thumbs.queue.clear()
         redrawCalendarCategories()
         if(!globalFilter){filterRun++;advancedRunning=false;matchedKeys=null;matchedScope=null}
         syncCalendar();renderDay();returnToTop()
@@ -1109,7 +1024,7 @@ class GalleryActivity:Activity(){
             val next=runCatching{GalleryFilter(GalleryFilter.bytesFromMiB(min.text.toString()),GalleryFilter.bytesFromMiB(max.text.toString()),LocationFilter.values()[location.selectedItemPosition],GalleryTimeline.Kind.values().filterIndexed{i,_->kinds[i].isChecked}.toSet(),facets[0],facets[1],facets[2])}.getOrElse{min.error="请输入有效大小，且最小值不大于最大值";return@setOnClickListener}
             if(!global.isChecked&&!scope.active){toast("请先选择日期范围，或勾选全局");return@setOnClickListener}
             if(next.kinds.isEmpty()){toast("至少选择一种文件类型");return@setOnClickListener}
-            filterRun++;advancedRunning=false;criteria=next;globalFilter=global.isChecked;advancedEnabled=next.active;matchedKeys=null;matchedScope=null;selected.clear();selectionMode=false
+            filterRun++;advancedRunning=false;criteria=next;globalFilter=global.isChecked;advancedEnabled=next.active;matchedKeys=null;matchedScope=null;
             dialog.dismiss();syncCalendar();renderDay()
             if(!advancedEnabled)return@setOnClickListener
             if(criteria.location!=LocationFilter.ANY&&Build.VERSION.SDK_INT>=29&&!granted(Manifest.permission.ACCESS_MEDIA_LOCATION)){
@@ -1180,9 +1095,9 @@ class GalleryActivity:Activity(){
         val labelKeys=if(labels.isInitialized())labels.value.matches(visualTag) else null
         visible=if(labelKeys==null)categorized else categorized.filter{it.key in labelKeys}
         if(prepared!=null&&!advancedEnabled&&categories.isEmpty()&&labelKeys==null)photoRows=prepared.rows else rebuildRows()
-        if(selected.isNotEmpty())selected.retainAll(visible.mapTo(HashSet()){it.key})
+
         updateMemory()
-        updateMealBadge()
+
         val short=when{
             scope.all->"全部"
             day!=null->day!!.takeLast(5)
@@ -1192,7 +1107,7 @@ class GalleryActivity:Activity(){
         scopeButton.text=short+" ▾"
         scopeButton.contentDescription="浏览范围："+scope.label()
         updateCalendarVisibility()
-        dayBack.visibility=if(current==null)View.GONE else View.VISIBLE
+        dayBack.visibility=if(current==null||scope.all)View.GONE else View.VISIBLE
         categoryBar.visibility=if(filtersOpen&&current!=null)View.VISIBLE else View.GONE
         if(current!=null){
             val countsByKind=IntArray(4);filtered.forEach{countsByKind[it.kind.ordinal]++}
@@ -1213,7 +1128,26 @@ class GalleryActivity:Activity(){
         else if(advancedRunning)status.text="正在筛选媒体…"
         else if(advancedEnabled&&criteria.location!=LocationFilter.ANY&&matchedKeys!=null)status.append(" · 位置未知 "+unknownLocations)
         status.visibility=if(busy||readingError.isNotEmpty()||!canRead()||!fullAccess()||advancedRunning||indexing)View.VISIBLE else View.GONE
-        renderSelection()
+        val access=AlbumBrowsePolicy.notice(canRead(),fullAccess(),busy,readingError,all.isEmpty(),
+            scope.active,visible.isEmpty(),search.text.isNotBlank()||stateFilter.selectedItemPosition>0||advancedEnabled||visualTag!=null||categories.isNotEmpty())
+        accessAction.visibility=if(access.action==AlbumBrowsePolicy.Action.NONE)View.GONE else View.VISIBLE
+        accessAction.text=access.button
+        accessAction.setOnClickListener{
+            when(access.action){
+                AlbumBrowsePolicy.Action.PERMISSION -> requestAlbumAccess()
+                AlbumBrowsePolicy.Action.RETRY -> refresh()
+                AlbumBrowsePolicy.Action.ALL -> {
+                    // Remove this view's filters only; do not modify any media or its evidence.
+                    visualTag=null;advancedEnabled=false;criteria=GalleryFilter();filterRun++;advancedRunning=false
+                    stateFilter.setSelection(0);search.text.clear();setScope(GalleryDateScope(all=true));filter()
+                }
+                AlbumBrowsePolicy.Action.NONE -> Unit
+            }
+        }
+        if(access.message.isNotEmpty()){status.text=access.message;status.visibility=View.VISIBLE}
+        selectionStatus.visibility=if(advancedRunning||!scope.active&&canRead()&&readingError.isBlank())View.VISIBLE else View.GONE
+        selectionStatus.text=if(advancedRunning)"正在筛选照片…" else "点一个日期，查看当天的照片"
+        adapter.notifyDataSetChanged()
         updateBrowseChrome()
         if(visible.isNotEmpty())restoreKey?.let{key->
             restoreKey=null
@@ -1237,127 +1171,20 @@ class GalleryActivity:Activity(){
     @Deprecated("Deprecated in Android")
     override fun dispatchTouchEvent(event:MotionEvent):Boolean{
         if(::appChrome.isInitialized&&::grid.isInitialized)
-            appChrome.observe(event,grid,!selectionMode&&!filtersOpen&&searchPanel.visibility!=View.VISIBLE)
+            appChrome.observe(event,grid,!filtersOpen&&searchPanel.visibility!=View.VISIBLE)
         return super.dispatchTouchEvent(event)
     }
-    override fun onBackPressed(){if(::appChrome.isInitialized&&appChrome.immersive){appChrome.showBars();return};if(selectionMode){selectionMode=false;selected.clear();renderSelection()}else if(scope.active)closeDay()else super.onBackPressed()}
-    private fun logSelectedMeals(){
-        if(!selectionMode||selected.isEmpty())return
-        if(galleryMeals.hasBatch()){galleryMeals.offerBatchResume();return}
-        val picked=visible.filter{it.key in selected}
-        val photos=picked.mapNotNull{item->
-            if(item.video||item.fallback||item.time<=0)return@mapNotNull null
-            val day=runCatching{LocalDate.parse(item.date)}.getOrNull()?:return@mapNotNull null
-            GalleryMealBatch.Photo(item.key,item.uri,day,item.time,item.kind==GalleryTimeline.Kind.SCREENSHOT)
+    override fun onBackPressed(){
+        when{
+            appChrome.immersive->appChrome.showBars()
+            searchPanel.visibility==View.VISIBLE->{searchPanel.visibility=View.GONE;search.text.clear()}
+            filtersOpen->{filtersOpen=false;filterPanel.visibility=View.GONE;renderDay()}
+            calendarOpen||!scope.active->{calendarOpen=false;setScope(GalleryDateScope(all=true))}
+            !scope.all->setScope(GalleryDateScope(all=true))
+            else->super.onBackPressed()
         }
-        val skipped=picked.size-photos.size
-        if(photos.isEmpty()){toast("只能批量记有拍摄时间的照片；可打开原图手动记餐");return}
-        val range=photos.minOf{it.date}.let{first->photos.maxOf{it.date}.let{last->if(first==last)first.toString() else "$first 至 $last"}}
-        AlertDialog.Builder(this).setTitle("记录 "+photos.size+" 张餐照")
-            .setMessage(range+"。按每张照片的拍摄时间自动归档，只上传已选的压缩图。"+
-                if(skipped>0)"\n跳过 "+skipped+" 项视频或没有拍摄时间的照片。" else "")
-            .setNegativeButton("取消",null)
-            .setPositiveButton("确认上传"){_,_->
-                if(galleryMeals.submitBatch(photos)){selectionMode=false;selected.clear();renderSelection()}
-            }.show()
     }
     private val photoNotes by lazy { getSharedPreferences("photo_manual_notes_v1",MODE_PRIVATE) }
-    private val noteWorker = Executors.newSingleThreadExecutor()
-
-    private fun editNote(key:String) {
-        if(busy || destroyed)return
-        if(GalleryExternalAccess.check(contentResolver,key)!=GalleryExternalAccess.Outcome.MATCH){
-            toast("无法核对照片，请刷新相册");return
-        }
-        val old=photoNotes.getString(key,null)
-        val field=EditText(this).apply {
-            hint="记一件照片里看不出来的事"
-            minLines=2
-            maxLines=5
-            importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
-            imeOptions=android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            setText(old)
-        }
-        val dialog=AlertDialog.Builder(this).setTitle("本机描述").setMessage("仅保存在此手机。留空删除，不修改原图。")
-            .setView(field).setNegativeButton("取消",null).setPositiveButton("保存",null).show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val text=field.text.toString().trim()
-            if(text.length>500){field.error="最多 500 字";return@setOnClickListener}
-            if(photoNotes.getString(key,null)!=old || GalleryExternalAccess.check(contentResolver,key)!=GalleryExternalAccess.Outcome.MATCH){
-                toast("照片或描述已变化，请重新打开");dialog.dismiss();return@setOnClickListener
-            }
-            if(text.isEmpty()) photoNotes.edit().remove(key).apply() else photoNotes.edit().putString(key,text).apply()
-            dialog.dismiss();filter();toast(if(text.isEmpty())"描述已删除" else "已保存本机描述")
-        }
-    }
-
-    private fun findByNote(){
-        val input=EditText(this).apply{
-            hint="描述想找的照片"
-            setSingleLine()
-            importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
-            imeOptions=android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-        }
-        AlertDialog.Builder(this).setTitle("搜本机照片描述").setView(input)
-            .setMessage("仅在当前可见的未隐藏、未归档照片中搜索手写描述，不会上传。")
-            .setNegativeButton("取消",null).setPositiveButton("语义预览"){_,_->
-                val query=input.text.toString().trim()
-                if(query.length !in 1..256){toast("请输入 1–256 字");return@setPositiveButton}
-                val current=visible
-                val state=marks
-                val scope=current.filter{!it.video && GalleryActions.active(state[it.key]?:GalleryMark())}
-                val dialog=AlertDialog.Builder(this).setMessage("正在手机上查找…").setNegativeButton("取消",null).show()
-                val job=noteWorker.submit {
-                    val result=runCatching {
-                        val saved=photoNotes.all
-                        val docs=scope.mapNotNull { photo ->
-                            val text=saved[photo.key] as? String?:return@mapNotNull null
-                            if(Thread.currentThread().isInterrupted) throw InterruptedException()
-                            if(GalleryExternalAccess.check(contentResolver,photo.key)==GalleryExternalAccess.Outcome.MATCH)photo to text else null
-                        }
-                        val hits=if(docs.isEmpty())emptyList() else {
-                            val vocab=assets.open("semantic/vocab.txt").bufferedReader().use{it.readLines()}
-                            MeaningEncoder(assets.open("semantic/model.onnx").use{it.readBytes()},vocab).use { encoder ->
-                                MeaningIndex().rank(docs,query,{it.second},encoder::embed){}
-                            }
-                        }
-                        docs.size to hits
-                    }
-                    runOnUiThread{
-                        if(!destroyed && !isFinishing && dialog.isShowing){
-                            dialog.dismiss()
-                            if(current!==visible || state!==marks){toast("范围已变化，请重新搜索");return@runOnUiThread}
-                            result.onSuccess{(count,hits)->
-                                if(hits.isEmpty())toast(if(count==0)"当前范围暂无描述，请先长按单张照片添加" else "已搜 "+count+" 条描述，无足够相近结果")
-                                else AlertDialog.Builder(this).setTitle("语义预览 · 已搜 "+count+" 条描述")
-                                    .setItems(hits.map{it.first.date+" · "+it.second.take(60)}.toTypedArray()){_,i->
-                                        val (photo,note)=hits[i]
-                                        if(current===visible && state===marks && note==photoNotes.getString(photo.key,null) &&
-                                            GalleryExternalAccess.check(contentResolver,photo.key)==GalleryExternalAccess.Outcome.MATCH) preview(photo)
-                                        else toast("照片或描述已变化，请重新搜索")
-                                    }.show()
-                            }.onFailure{toast("本机语义搜索未完成")}
-                        }
-                    }
-                }
-                dialog.setOnDismissListener{job.cancel(true)}
-            }.show()
-    }
-
-    private fun renderSelection(){
-        actions.visibility=if(selectionMode)View.VISIBLE else View.GONE
-        mealSelectionButton.isEnabled=selectionMode&&selected.isNotEmpty()
-        mealSelectionButton.contentDescription="记餐，当前选中 "+selected.size+" 项"
-        actions.getChildAt(0).isEnabled=selectionMode&&selected.isNotEmpty()
-        actions.getChildAt(5).isEnabled = selectionMode && selected.isNotEmpty()
-        actions.getChildAt(4).visibility=if(selectionMode && selected.size==1 && visible.any{it.key in selected && !it.video}) View.VISIBLE else View.GONE
-        actions.getChildAt(1).isEnabled=visible.isNotEmpty()
-        actions.getChildAt(2).isEnabled=visible.isNotEmpty()||selectionMode
-        selectionStatus.text=if(advancedRunning)"正在筛选，切回原始可取消" else if(!scope.active)"选择日期、全部或时间范围查看图片" else if(selectionMode)"已选 "+selected.size+" / "+visible.size+" 项" else if(visible.isEmpty())"当前分类没有媒体" else "当前显示 "+visible.size+" 项"
-        selectionStatus.visibility=if(!scope.active||visible.isEmpty()||advancedRunning)View.VISIBLE else View.GONE
-        if(selectionMode)(actions.getChildAt(0) as Button).text="整理 "+selected.size
-        adapter.notifyDataSetChanged()
-    }
     private fun saveBrowse(){
         if(!::grid.isInitialized)return
         galleryPrefs.edit().putBoolean("scope_all",scope.all).putString("scope_day",scope.day)
@@ -1387,14 +1214,9 @@ class GalleryActivity:Activity(){
         else dialog.setItems(dates.toTypedArray()){_,i->dates.getOrNull(i)?.let{setScope(GalleryDateScope(day=it))}}
         dialog.show()
     }
-    private fun showReviewStats(){
-        val items=if(scope.active)visible else matchingItems
-        val reviewed=items.count{marks[it.key]?.state==GalleryState.REVIEWED}
-        val pending=items.count{(marks[it.key]?.state?:GalleryState.INBOX)==GalleryState.INBOX}
-        AlertDialog.Builder(this).setTitle("当前范围整理进度").setMessage("共 "+items.size+" 项\n已整理 "+reviewed+" 项\n待整理 "+pending+" 项\n其他状态 "+(items.size-reviewed-pending)+" 项").setPositiveButton("关闭",null).show()
-    }
     private fun preview(item:Item){
         val dialog=GalleryViewerDialog(this)
+        openPreview=dialog
         val panel=dialog.panel
         val toolbar=dialog.toolbar
         toolbar.addView(button("‹"){dialog.dismiss()}.apply{contentDescription="返回相册"},LinearLayout.LayoutParams(dp(48),dp(48)))
@@ -1404,33 +1226,28 @@ class GalleryActivity:Activity(){
         var detail=if(item.video)"原视频" else "正在读取原图…"
         fun updateInfo(){
             val mark=marks[item.key]?:GalleryMark()
-            info.text=item.album+" · "+item.date+(if(item.fallback)"（入库时间）" else "")+" · "+detail+"\n"+mark.state.name+(if(mark.favorite)" · 收藏" else "")+(if(mark.hidden)" · 隐藏" else "")+(if(mark.tags.isEmpty())"" else " · "+mark.tags.sorted().joinToString("、")) +
-                phoneMarks[item.key]?.let { "\n手机复核 · " + it.choice.describe(PhoneReview.names) + if (it.pending) " · 待发" else " · 已发" }.orEmpty()
+            val tags=mark.tags.sorted().joinToString("、")
+            val note=photoNotes.getString(item.key,null).orEmpty()
+            info.text=listOf(item.date+(if(item.fallback)"（入库时间）" else ""),item.album,detail,
+                tags.takeIf{it.isNotBlank()},note.takeIf{it.isNotBlank()}).filterNotNull().joinToString(" · ")
+            info.maxLines=3
+            info.ellipsize=android.text.TextUtils.TruncateAt.END
         }
         val video=if(item.video)VideoView(this) else null
-        toolbar.addView(button("整理"){
-            if(video?.isPlaying==true)video.pause()
-            chooseAction(listOf(item.key)){if(dialog.isShowing)updateInfo()}
-        },LinearLayout.LayoutParams(dp(64),dp(48)))
-        if(!item.video)toolbar.addView(button("记餐"){
-            val date=runCatching { LocalDate.parse(item.date) }.getOrElse { mealDay() }
-            galleryMeals.add(date,item.uri,if(item.fallback)0 else item.time,item.key)
-        },LinearLayout.LayoutParams(dp(58),dp(48)))
-        toolbar.addView(button("⋯"){
-            AlertDialog.Builder(this).setItems(arrayOf("使用其他应用打开原件","撤销最近整理")){_,i->
-                if(i==0)runCatching{
-                    if(video?.isPlaying==true)video.pause()
-                    startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(item.uri,if(item.video)"video/*" else "image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                }.onFailure{toast("无法打开原件")}
-                else undo{if(dialog.isShowing)updateInfo()}
-            }.show()
-        }.apply{contentDescription="原件更多操作"},LinearLayout.LayoutParams(dp(48),dp(48)))
+        toolbar.addView(button("打开原件"){
+            runCatching{
+                if(video?.isPlaying==true)video.pause()
+                startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(item.uri,if(item.video)"video/*" else "image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            }.onFailure{toast("无法打开原件")}
+        },LinearLayout.LayoutParams(-2,dp(48)))
         panel.addView(info,LinearLayout.LayoutParams(-1,-2))
         val nextRow=LinearLayout(this)
         listOf(-1 to "上一张",1 to "下一张").forEach{(direction,name)->
             nextRow.addView(button(name){
                 val index=visible.indexOfFirst{it.key==item.key}
                 if(index>=0)visible.getOrNull(index+direction)?.let{next->dialog.dismiss();preview(next)}
+            }.apply{
+                isEnabled=visible.getOrNull(visible.indexOfFirst{it.key==item.key}+direction)!=null
             },LinearLayout.LayoutParams(0,dp(48),1f))
         }
         panel.addView(nextRow)
@@ -1469,201 +1286,27 @@ class GalleryActivity:Activity(){
                 }
             }
         }
-        dialog.setOnDismissListener{load?.cancel(true);video?.stopPlayback()}
+        dialog.setOnDismissListener{
+            if(openPreview===dialog)openPreview=null
+            load?.cancel(true);video?.stopPlayback()
+            val index=visible.indexOfFirst{it.key==item.key}
+            if(index>=0){
+                val row=GalleryBrowseLayout.rowFor(photoRows,index)+1
+                if(row !in grid.firstVisiblePosition..grid.lastVisiblePosition)grid.setSelectionFromTop(row,0)
+            }
+        }
         dialog.show()
-    }
-    private fun reviewInbox() {
-        val count = phoneMarks.values.filter { it.pending }.distinctBy { it.photo.id }.size
-        val options = arrayOf("待复核的手机照片", "手机待发 · $count 项", "已发到电脑", "打开电脑相册 → 文件互传")
-        showSecureReviewDialog(AlertDialog.Builder(this).setTitle("手机复核箱")
-            .setItems(options) { _, index ->
-                if (index == 3) ThinkTabChrome.open(this,ThinkLastTab.COMPUTER)
-                else {
-                    stateFilter.setSelection(index + 8)
-                    filtersOpen = true
-                    filterPanel.visibility = View.VISIBLE
-                    filterToggleButton.setTextColor(SoulColors.blue)
-                    setScope(GalleryDateScope(all = true))
-                    filter()
-                }
-            }.setNegativeButton("关闭", null))
-    }
-
-    private fun reviewSelected(keys: List<String>, changed: () -> Unit = {}) {
-        if (busy || keys.isEmpty()) return
-        val wanted = keys.toHashSet()
-        val photos = visible.filter { it.key in wanted && !it.video && GalleryActions.active(marks[it.key] ?: GalleryMark()) }
-        if (photos.isEmpty()) { toast("请选日常图库里的照片，视频不参与复核"); return }
-        if (photos.size != wanted.size) {
-            showSecureReviewDialog(AlertDialog.Builder(this).setTitle("只复核 ${photos.size} 张照片？")
-                .setMessage("跳过视频、隐藏、归档或不可见的 ${wanted.size - photos.size} 项。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("继续") { _, _ -> reviewSelected(photos.map { it.key }, changed) })
-            return
-        }
-        busy = true
-        val stop = java.util.concurrent.atomic.AtomicBoolean()
-        val dialog = showSecureReviewDialog(AlertDialog.Builder(this).setTitle("手机复核 · ${photos.size} 张")
-            .setMessage("正在手机上核对原图，不会上传照片…")
-            .setNegativeButton("取消") { _, _ -> stop.set(true) }
-            .setOnCancelListener { stop.set(true) })
-        worker.execute {
-            val result = runCatching {
-                verifyMedia(keys)
-                val ids = LinkedHashMap<String, PhonePhoto>()
-                for ((index, photo) in photos.withIndex()) {
-                    if (index % 10 == 0) runOnUiThread {
-                        if (!destroyed && dialog.isShowing) dialog.setMessage("正在本机核对 ${index + 1} / ${photos.size}，不上传原图")
-                    }
-                    ids[photo.key] = reviewFingerprint(photo.observation) { check(!stop.get() && !destroyed) }
-                }
-                verifyMedia(keys)
-                val before = PhoneReviewDb(this).use { it.marks().values.associateBy { mark -> mark.photo.id } }
-                ids to before
-            }
-            runOnUiThread {
-                if (destroyed) return@runOnUiThread
-                dialog.dismiss()
-                busy = false
-                if (!stop.get()) result.onSuccess { (ids, before) ->
-                    phoneReviewForm(ids, before) { change ->
-                        editReviews(keys, changed) { it.save(ids, before, change) }
-                    }
-                }.onFailure { toast("无法核对原图。请检查权限、文件是否变动或超过 256 MiB，本批未保存") }
-                if (mediaDirty) scheduleExternalRefresh()
-            }
-        }
-    }
-
-    private fun editReviews(keys: List<String>, changed: () -> Unit, edit: (PhoneReviewDb) -> Unit) {
-        if (busy || destroyed) { toast("相册正在刷新，请重试"); return }
-        busy = true
-        worker.execute {
-            val result = runCatching {
-                verifyMedia(keys)
-                PhoneReviewDb(this).use { db -> edit(db); db.marks() }
-            }
-            runOnUiThread {
-                if (destroyed) return@runOnUiThread
-                busy = false
-                result.onSuccess { saved ->
-                    phoneMarks = saved
-                    selected.clear()
-                    selectionMode = false
-                    changed()
-                    val count = saved.values.filter { it.pending }.distinctBy { it.photo.id }.size
-                    toast("手机复核箱已更新 · 待发 $count 项")
-                    renderSelection()
-                    filter()
-                }.onFailure { toast("无法更新复核箱，请刷新相册后检查权限或复核记录") }
-                if (mediaDirty) scheduleExternalRefresh()
-            }
-        }
-    }
-
-    private fun withdrawReviews(keys: List<String>, changed: () -> Unit) {
-        val rows = keys.mapNotNull { phoneMarks[it] }.distinctBy { it.photo.id }
-        if (rows.isEmpty()) { toast("所选照片没有手机复核记录"); return }
-        showSecureReviewDialog(AlertDialog.Builder(this).setTitle("撤下 ${rows.size} 项手机复核？")
-            .setMessage("同内容副本的手机复核记录也会移除，不改原图、普通标签或已传到电脑的记录。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("仅从手机撤下") { _, _ -> editReviews(keys, changed) { it.withdraw(rows) } })
-    }
-
-    private fun chooseAction(keys:List<String>,onChanged:()->Unit={}){
-        if(busy||keys.isEmpty()){toast(if(busy)"请等待当前操作完成" else "请先选择媒体");return}
-        val names=arrayOf("设为待整理","标记已整理","归档（退出整理集合）","移入回收区（仅暂存意图）","收藏","取消收藏","隐藏","取消隐藏","添加标签","移除标签","手机复核","撤下手机复核")
-        val commands=arrayOf("inbox","reviewed","archive","trash","favorite","favorite","hidden","hidden","tag_add","tag_remove")
-        AlertDialog.Builder(this).setTitle("整理 "+keys.size+" 项 · 尚未同步").setItems(names){_,i->
-            when(i){
-                3->AlertDialog.Builder(this).setTitle("移入本地回收区？").setMessage("仅记录可撤销的整理意图，不会删除系统相册文件。不会改动电脑相册。").setNegativeButton("取消",null).setPositiveButton("暂存"){_,_->apply(keys,commands[i],"",onChanged)}.show()
-                10 -> reviewSelected(keys,onChanged)
-                11 -> withdrawReviews(keys,onChanged)
-                8,9->{val input=EditText(this).apply{hint="标签";isSingleLine=true}
-                    AlertDialog.Builder(this).setTitle(names[i]).setView(input).setNegativeButton("取消",null).setPositiveButton("确定"){_,_->apply(keys,commands[i],input.text.toString(),onChanged)}.show()}
-                else->apply(keys,commands[i],if(i==4||i==6)"true" else if(i==5||i==7)"false" else "",onChanged)
-            }
-        }.show()
-    }
-    private fun verifyMedia(keys:List<String>){
-        if(keys.size<=32){GalleryExternalAccess.requireMatch(contentResolver,keys);return}
-        val report=runCatching{
-            val current=scan().associate{it.uri.toString() to it.key}
-            GalleryExternalAccess.inspect(keys){key->GalleryExternalAccess.compare(key,current[key.substringBefore('|')])}
-        }.getOrElse{GalleryExternalAccess.Report(unverified=keys.size)}
-        if(report.blocked>0)throw GalleryExternalAccess.Blocked(report)
-    }
-    private fun apply(keys:List<String>,action:String,value:String,onChanged:()->Unit={})=write(onChanged){
-        verifyMedia(keys)
-        journal.apply(keys,action,value)
-    }
-    private fun undo(after:()->Unit={})=write(after,isUndo=true){journal.undo(::verifyMedia)}
-    private fun write(onChanged:()->Unit={},isUndo:Boolean=false,op:()->Int){
-        if(busy||destroyed)return
-        busy=true;status.visibility=View.VISIBLE;status.text=if(isUndo)"正在核对原照片和撤销记录…" else "正在核对照片并保存…"
-        worker.execute{
-            val result=runCatching{op() to journal.marks()}
-            runOnUiThread{if(!destroyed){
-                busy=false
-                result.onSuccess{(count,state)->
-                    marks=state
-                    if(count>0){selected.clear();selectionMode=false}
-                    toast(if(isUndo)if(count==0)"没有可撤销的整理" else "已撤销 "+count+" 项本机整理"
-                        else if(count==0)"没有需要修改的项目" else "已整理 "+count+" 项 · 仅本机")
-                    onChanged()
-                }.onFailure{error->
-                    when(error){
-                        is GalleryExternalAccess.Blocked,is GalleryJournal.UndoConflict->{
-                            val detail=error.message.orEmpty()
-                            AlertDialog.Builder(this).setTitle(if(isUndo)"已阻止撤销" else "已阻止整理")
-                                .setMessage(detail+"。这一批没有改动，请刷新后再检查。原文件和历史不会被删除。")
-                                .setNegativeButton("关闭",null).setNeutralButton("看历史"){_,_->history()}
-                                .setPositiveButton("刷新相册"){_,_->refresh()}.show()
-                        }
-                        else->toast(if(isUndo)"撤销未完成，历史未改动" else "保存失败，没有修改")
-                    }
-                }
-                filter()
-                if(mediaDirty)scheduleExternalRefresh()
-            }}
-        }
-    }
-    private fun history(){
-        if(busy||destroyed)return
-        val snapshot=all
-        val stale=mediaDirty
-        worker.execute{
-            val result=runCatching{journal.history(snapshot.asSequence().map{it.key}.toHashSet())}
-            runOnUiThread{if(!destroyed){
-                val entries=result.getOrNull()
-                val labels=mapOf("inbox" to "待整理","reviewed" to "已整理","archive" to "归档","trash" to "本机回收标记","favorite" to "收藏状态","hidden" to "隐藏状态","tag_add" to "添加标签","tag_remove" to "移除标签","undo" to "撤销")
-                val lines=entries?.map{entry->
-                    val stamp=Instant.ofEpochMilli(entry.time).atZone(ZoneId.systemDefault()).toLocalDateTime().toString().replace('T',' ').take(16)
-                    stamp+" · "+(labels[entry.action]?:entry.action)+" · "+entry.count+" 项\n"+
-                        entry.state+(if(entry.unavailable>0)" · ⚠ "+entry.unavailable+" 项与当前相册对不上" else "")
-                }
-                val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(15),dp(5),dp(15),dp(5))}
-                panel.addView(label("只记录本机标记，不能撤销其他相册 App 的删改。"+if(stale)"相册有变动，撤销前会重新核对。" else ""))
-                val list=ListView(this)
-                list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,lines?.ifEmpty{listOf("暂无操作")}?:listOf("读取失败"))
-                panel.addView(list,LinearLayout.LayoutParams(-1,(resources.displayMetrics.heightPixels*0.54).toInt()))
-                AlertDialog.Builder(this).setTitle("整理历史").setView(panel)
-                    .setNegativeButton("关闭",null).setPositiveButton("撤销上次"){_,_->undo()}.show()
-            }}
-        }
     }
     private fun toast(text:String)=Toast.makeText(this,text,Toast.LENGTH_SHORT).show()
     override fun onDestroy(){
         mediaHandler.removeCallbacks(refreshOnExternalChange)
         mediaHandler.removeCallbacks(searchDebounce)
-        noteWorker.shutdownNow()
         destroyed=true;revision++;filterRun++;cancelIndex=true;indexWorker.shutdownNow();thumbs.shutdownNow();previewWorker.shutdownNow();cache.evictAll()
         runCatching{contentResolver.unregisterContentObserver(mediaObserver)}
         filteredCalendar?.let{it.onDaySelected=null;(it.parent as? ViewGroup)?.removeView(it);it.destroy()}
         if(::calendar.isInitialized){calendar.onDaySelected=null;(calendar.parent as? ViewGroup)?.removeView(calendar);calendar.destroy()}
-        if(galleryMealBatch.isInitialized())galleryMealBatch.value.close()
         if(labels.isInitialized())labels.value.close()
-        galleryMeals.close();worker.execute{journal.close()};worker.shutdown();super.onDestroy()
+        worker.execute{journal.close()};worker.shutdown();super.onDestroy()
     }
 }
 

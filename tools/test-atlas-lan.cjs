@@ -79,19 +79,20 @@ run(assert).catch(e=>{console.error(e);process.exitCode=1})
   assert.fail('unclosed '+name)
  }
  const host=kt('Atlas3D'),intake=kt('CocoonGraphIntake'),wire=kt('CocoonIntake')
- const load=readFn(host,'loadCache'),pull=readFn(intake,'pull'),confirm=readFn(host,'confirmLegacyBackup')
+ const load=readFn(host,'loadCache'),pull=readFn(intake,'pull')
  const automatic=[...load.matchAll(/\bsync\(([^)]*)\)/g)].map(x=>x[1].replace(/\s+/g,''))
  assert(automatic.length>0&&automatic.every(x=>x==='allowUpload=false'),'open with or without cache must be read-only')
  assert(!/\b(upload|backupLocalOnce)\s*\(/.test(pull),'migration refresh must not publish local snapshots')
  const allPrivateUploads=(intake.match(/\bcloud\.upload\s*\(/g)||[]).length
  assert.equal(allPrivateUploads,1,'there must be exactly one authorized publishing path')
  assert(/\bcloud\.upload\s*\(/.test(readFn(intake,'backupLocalOnce')))
- assert.equal((host.match(/CocoonGraphIntake\.backupLocalOnce\s*\(/g)||[]).length,1)
- assert(/setPositiveButton\("备份这一次"\)[\s\S]+CocoonGraphIntake\.backupLocalOnce\s*\(/.test(confirm))
- assert(/setNegativeButton\("取消",null\)/.test(confirm))
+ assert(!host.includes('CocoonGraphIntake.backupLocalOnce('),'the Think UI no longer offers a backup path')
+ assert(host.includes('PersonalLifeFacets.stripFromShared(graph)'))
+ assert(host.includes('lan?.graph=shareableGraph(cloud)'),'only approved cloud snapshots reach live sharing')
+ assert(!readFn(host,'share').includes('privateScreen('),'family sharing must not read the phone-only life view')
  for(const fetchName of ['download','oldSources']){
   const code=readFn(wire,fetchName)
   assert(!/\b(upload|backupLocalOnce)\s*\(|"PUT"|\bbody\s*=/.test(code),'private '+fetchName+' must only read source files')
  }
- console.log('PASS native atlas: cached and cold opens read only; old records need a separate affirmative export.')
+ console.log('PASS native atlas: cached and cold opens read only; no Think backup entry; local life stays outside shared snapshots.')
 }

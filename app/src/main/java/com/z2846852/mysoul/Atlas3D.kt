@@ -11,8 +11,10 @@ import org.json.JSONObject
 import java.util.concurrent.Executor
 
 /** WebView renders graph data and requests actions; native controls private-repo reads and writes. */
-internal class Atlas3D(private val host:Activity,private val worker:Executor,private val token:String,private val archive:()->Unit) {
+internal class Atlas3D(private val host:Activity,private val worker:Executor,private val token:String,private var initialPlace:String?=null,private val onOpenLedger:((String?)->Unit)?=null,private val moreHistory:(()->Unit)?=null,private val archive:()->Unit) {
     private val journal=AtlasJournal(host.applicationContext,token)
+    private val personal by lazy { PersonalLifeFacets.read(host.applicationContext) }
+    private fun privateScreen(base:String?):String=PersonalLifeFacets.overlay(base,personal)
     private val actions=ThinkActionPanel(host,worker,journal)
     private var lan:AtlasLan?=null
     private var starting=false
@@ -71,14 +73,20 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,pri
                 }
             }.show()
         }
-        button("旧模型"){archive()}
-        button("导入旧资料"){
-            @Suppress("DEPRECATION")
-            host.startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
-                .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType("application/json"),7103)
+        button("更多"){
+            val anchor=bar.getChildAt(bar.childCount-2)?:bar
+            PopupMenu(host,anchor).apply{
+                menu.add("月度复盘与旧记录").setOnMenuItemClickListener{moreHistory?.invoke();true}
+                menu.add("旧认知模型").setOnMenuItemClickListener{archive();true}
+                menu.add("导入旧资料").setOnMenuItemClickListener{
+                    @Suppress("DEPRECATION")
+                    host.startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType("application/json"),7103)
+                    true
+                }
+                menu.add("家庭只读共享").setOnMenuItemClickListener{share();true}
+            }.show()
         }
-        button("备份旧资料"){confirmLegacyBackup()}
-        button("共享"){share()}
         button("关闭"){dialog.dismiss()}
         col.addView(HorizontalScrollView(host).apply{addView(bar)})
         val strip=LinearLayout(host).apply{
@@ -115,7 +123,11 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,pri
             override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean{
                 val uri=request.url
                 if(request.isForMainFrame&&request.hasGesture()){
-                    if(uri.scheme=="atlas-note"&&uri.host=="node"){
+                    if(uri.scheme=="atlas-life" && uri.host=="ledger" && onOpenLedger!=null){
+                        web.evaluateJavascript("window.lifePlace()"){ place->
+                            if(dialog.isShowing && !host.isDestroyed){dialog.dismiss();onOpenLedger.invoke(place)}
+                        }
+                    }else if(uri.scheme=="atlas-note"&&uri.host=="node"){
                         val key=uri.getQueryParameter("id").orEmpty()
                         if(key.length in 1..500&&key.none{it.isISOControl()}){
                             if(uri.getQueryParameter("inline")=="1")saveInline(key) else input(key)
@@ -165,26 +177,13 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,pri
         syncText.text="正在读取缓存…"
         loadCache()
     }
-    private fun confirmLegacyBackup(){
-        if(token.isBlank()){toast("请先配置 My Diary 私仓连接");return}
-        android.app.AlertDialog.Builder(host).setTitle("仅这一次备份旧资料？")
-            .setMessage("把本机保留的 My Think 旧茧房快照（笔记、反应、卡片及关联行动）写入已连接的 My Diary 私仓。不包含 My Todo 快照。取消后仍可在本机查看；日后刷新不会自动上传。")
-            .setNegativeButton("取消",null).setPositiveButton("备份这一次"){_,_->
-                network.execute{
-                    val result=runCatching{CocoonGraphIntake.backupLocalOnce(host.applicationContext,token)}
-                    host.runOnUiThread{if(dialog.isShowing)result.fold(
-                        {n->toast(if(n==0)"没有待备份的旧资料" else "私仓已确认 "+n+" 份旧资料快照")},
-                        {toast("备份未全部确认，本机资料保留")})}
-                }
-            }.show()
-    }
     fun importRetained(uri:android.net.Uri){
         if(uri.scheme!="content")return
         worker.execute{
             val imported=runCatching{
                 val raw=requireNotNull(host.contentResolver.openInputStream(uri)).use(CocoonGraphIntake::readBounded)
                 CocoonIntake.retain(host.applicationContext,raw)
-                journal.cached()?:error("未生成图谱")
+                privateScreen(journal.cached())
             }
             host.runOnUiThread{
                 if(dialog.isShowing)imported.fold({ pending=it;flush();toast("旧资料已入本机图谱，原文件保留") },
@@ -200,6 +199,10 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,pri
         web.evaluateJavascript("window.receiveAtlas("+JSONObject.quote(payload)+")"){
             if(it=="true" && dialog.isShowing){
                 displayed=payload;refreshNotes()
+                initialPlace?.let{place->
+                    initialPlace=null
+                    if(place.length in 2..12000)web.evaluateJavascript("window.restoreLifePlace("+JSONObject.quote(place)+")",null)
+                }
                 val old=runCatching{JSONObject(payload).getJSONArray("nodes").objects().count{n->n.optString("id").startsWith("horizon:")}}.getOrDefault(0)
                 if(old>0)syncText.text=syncText.text.toString().substringBefore(" · 已载入旧线索")+" · 已载入旧线索 "+old+" 条"
             }
@@ -210,15 +213,15 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,pri
         val id=++generation
         worker.execute{
             val cached=runCatching{journal.cached()}.getOrNull()
+            val local=runCatching{privateScreen(cached)}
             host.runOnUiThread{
                 if(id==generation && dialog.isShowing && !syncing){
-                    if(cached.isNullOrBlank())sync(allowUpload=false)
-                    else{
-                        syncText.text="本地图谱缓存"
-                        pending=cached
-                        flush()
-                        if(token.isNotBlank())sync(allowUpload=false)
+                    syncText.text=if(cached!=null)"本地图谱缓存" else "本机生活记录"
+                    local.onSuccess{pending=it;flush()}.onFailure{
+                        syncText.text="部分本机来源暂不可读，原记录保留"
+                        cached?.let{pending=it;flush()}
                     }
+                    if(token.isNotBlank())sync(allowUpload=false)
                 }
             }
         }
@@ -239,6 +242,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,pri
             val push=runCatching{if(allowUpload)journal.uploadNotes()}
             val corrections=runCatching{journal.syncDecisions(allowUpload)}
             val pull=runCatching{journal.download()}
+            val screen=pull.mapCatching{cloud->cloud?.let(::privateScreen)}
             val rows=runCatching{journal.read()}.getOrNull()
             val pendingCount=runCatching{journal.pendingSyncCount()}
             val count=pendingCount.getOrNull()
@@ -268,9 +272,11 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,pri
                 }
                 pull.getOrNull()?.let{cloud->
                     lan?.graph=shareableGraph(cloud)
-                    if(view==generation && preferCloud && displayed!=cloud){
+                    val local=screen.getOrNull()
+                    if(screen.isFailure)syncText.text="本机生活资料暂不可读，保留上个视图"
+                    if(local!=null && view==generation && preferCloud && displayed!=local){
                         generation++
-                        pending=cloud
+                        pending=local
                         status.text="3D 知识图谱"
                         flush()
                     }
@@ -376,7 +382,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,pri
         web.evaluateJavascript("window.getNote("+key+")"){encoded->
             val note=runCatching{JSONArray("["+encoded+"]").getString(0)}.getOrDefault("")
             worker.execute{
-                val result=runCatching{journal.markReviewed(nodeId,decision,note,AtlasAIReview.fingerprint(node))}
+                val result=runCatching{journal.markReviewed(nodeId,decision,note,AtlasAIReview.fingerprint(node))}.mapCatching(::privateScreen)
                 host.runOnUiThread{
                     reviewing=false
                     if(!dialog.isShowing||host.isDestroyed)return@runOnUiThread
@@ -395,6 +401,7 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,pri
     }
     private fun shareableGraph(raw:String):String {
         val graph=JSONObject(raw)
+        PersonalLifeFacets.stripFromShared(graph)
         // Local intake contains personal unsynced records; home share remains the original cloud cache scope.
         val nodes=graph.getJSONArray("nodes")
         val hidden=nodes.objects().filter{it.optString("id").startsWith("horizon:")}.mapTo(hashSetOf()){it.getString("id")}

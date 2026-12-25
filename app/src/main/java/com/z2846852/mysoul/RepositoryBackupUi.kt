@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -11,6 +12,7 @@ import android.provider.Settings
 import android.widget.*
 import java.io.File
 import java.time.LocalDate
+import java.time.ZoneId
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
@@ -36,27 +38,50 @@ internal object RepositoryBackupUi {
     private fun successful(r:LocalRepositoryBackup.Result)=r in setOf(
         LocalRepositoryBackup.Result.CLONED,LocalRepositoryBackup.Result.UPDATED,LocalRepositoryBackup.Result.CURRENT)
 
+    private fun retryState(p:SharedPreferences,spec:BackupRepository):RepositoryBackupRetry.State {
+        val key=spec.name
+        return RepositoryBackupRetry.State(
+            successDay=p.getString("success_day_"+key,null)
+                ?:RepositoryBackupRetry.legacySuccessDay(p.getLong("last_"+key,0),ZoneId.systemDefault()),
+            failureDay=p.getString("failure_day_"+key,null),
+            failedAt=p.getLong("failed_at_"+key,0),
+            failures=p.getInt("failures_"+key,0))
+    }
+
     private fun update(context:Context,token:String,force:Boolean,report:(()->Unit)?=null):Boolean {
         if(!permitted()||token.isBlank())return false
         val app=context.applicationContext
         val p=prefs(app)
-        val day=LocalDate.now().toString()
-        if(!force&&(!p.getBoolean("enabled",false)||p.getString("attempt_day",null)==day))return false
+        if(!force&&!p.getBoolean("enabled",false))return false
         if(!busy.compareAndSet(false,true))return false
-        if(!p.edit().putString("attempt_day",day).commit()){busy.set(false);return false}
-        worker.execute{
-            try{
-                val credentials=LocalRepositoryBackup.githubCredentials(token)
-                for(spec in BackupRepository.known){
-                    val r=runCatching{LocalRepositoryBackup.update(root(),spec,credentials)}
-                    val status=r.fold(::message){"失败；已有副本保留。请检查存储权限、网络及私库 PAT。"}
-                    val edit=p.edit().putString("status_"+spec.name,status)
-                    if(r.getOrNull()?.let(::successful)==true)edit.putLong("last_"+spec.name,System.currentTimeMillis())
-                    edit.apply()
-                    report?.invoke()
-                }
-            }finally{busy.set(false);report?.invoke()}
+        val now=System.currentTimeMillis()
+        val day=LocalDate.now()
+        val eligible=BackupRepository.known.filter{spec->
+            RepositoryBackupRetry.due(retryState(p,spec),day,now,force)
         }
+        if(eligible.isEmpty()){busy.set(false);return false}
+        try {
+            worker.execute{
+                try{
+                    val credentials=LocalRepositoryBackup.githubCredentials(token)
+                    for(spec in eligible){
+                        val r=runCatching{LocalRepositoryBackup.update(root(),spec,credentials)}
+                        val status=r.fold(::message){"失败；已有副本保留。请检查存储权限、网络及私库 PAT。"}
+                        val finished=System.currentTimeMillis()
+                        val ok=r.getOrNull()?.let(::successful)==true
+                        val next=RepositoryBackupRetry.complete(retryState(p,spec),LocalDate.now(),finished,ok)
+                        val edit=p.edit().putString("status_"+spec.name,status)
+                            .putString("success_day_"+spec.name,next.successDay)
+                            .putString("failure_day_"+spec.name,next.failureDay)
+                            .putLong("failed_at_"+spec.name,next.failedAt)
+                            .putInt("failures_"+spec.name,next.failures)
+                        if(ok)edit.putLong("last_"+spec.name,finished)
+                        edit.apply()
+                        report?.invoke()
+                    }
+                }finally{busy.set(false);report?.invoke()}
+            }
+        }catch(e:java.util.concurrent.RejectedExecutionException){busy.set(false);return false}
         return true
     }
     fun auto(context:Context,token:String){update(context,token,false)}
@@ -80,8 +105,8 @@ internal object RepositoryBackupUi {
         val status=TextView(activity).apply{setTextIsSelectable(true)}
         panel.addView(status)
         val automatic=CheckBox(activity).apply{
-            text="每天首次打开 My Think 时更新"
-            isChecked=p.getBoolean("enabled",true)
+            text="每天打开时更新；失败后下次打开重试"
+            isChecked=p.getBoolean("enabled",false)
             setOnCheckedChangeListener{_,checked->p.edit().putBoolean("enabled",checked).apply()}
         }
         panel.addView(automatic)
@@ -90,7 +115,7 @@ internal object RepositoryBackupUi {
         val run=Button(activity).apply{text="完整克隆 / 立即更新两个仓库"}
         panel.addView(run)
         val scroll=ScrollView(activity).apply{addView(panel)}
-        val dialog=AlertDialog.Builder(activity).setTitle("本地数据仓库").setView(scroll)
+        val dialog=AlertDialog.Builder(activity).setTitle("本地资料来源 · 日记与健康").setView(scroll)
             .setPositiveButton("关闭",null).create()
         fun render(){
             if(activity.isDestroyed||!dialog.isShowing)return

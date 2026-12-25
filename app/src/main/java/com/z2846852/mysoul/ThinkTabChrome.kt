@@ -2,7 +2,9 @@ package com.z2846852.mysoul
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -20,17 +22,13 @@ import kotlin.math.abs
 internal object ThinkTabChrome {
     const val MAIN_EXTRA = "think_main_tab"
     const val SETTINGS_EXTRA = "think_settings_from_tab"
-    data class Tab(val entry: String, val title: String, val symbol: String)
+    data class Tab(val entry: String, val title: String)
     val tabs = listOf(
-        Tab(ThinkLastTab.main(0), "时间线", "◉"),
-        Tab(ThinkLastTab.main(2), "日记", "▤"),
-        Tab(ThinkLastTab.GALLERY, "相册", "▧"),
-        Tab(ThinkLastTab.BACKUP, "备份", "⇧"),
-        Tab(ThinkLastTab.main(3), "认知", "◇"),
-        Tab(ThinkLastTab.main(5), "财务", "¥"),
-        Tab(ThinkLastTab.main(7), "TXT", "▥")
+        Tab(ThinkLastTab.DIARY, "日记"),
+        Tab(ThinkLastTab.GRAPH, "图谱"),
+        Tab(ThinkLastTab.GALLERY, "相册")
     )
-    fun selected(entry: String) = if (entry == ThinkLastTab.COMPUTER) ThinkLastTab.GALLERY else entry
+    fun selected(entry: String) = ThinkLastTab.parent(entry)
     fun dp(a: Activity, value: Int) = (a.resources.displayMetrics.density * value + .5f).toInt()
     private fun shape(a: Activity, fill: Int, radius: Int, stroke: Int? = null) =
         GradientDrawable().apply {
@@ -67,40 +65,67 @@ internal object ThinkTabChrome {
         background = shape(a, SoulColors.panel, 22, SoulColors.line)
         setPadding(dp(a, 4), dp(a, 5), dp(a, 4), dp(a, 5))
         val selected = selected(active)
-        val pending = runCatching { MonthlyReviewStore(a).pending().isNotEmpty() }.getOrDefault(false)
         for (tab in tabs) {
-            val overdue = tab.entry == ThinkLastTab.main(3) && pending
             val activeTab = tab.entry == selected
-            val caption = tab.title + if (overdue) " ●" else ""
             val item = LinearLayout(a).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-                setPadding(0, dp(a, 6), 0, dp(a, 6))
-                isFocusable = true; isClickable = true; contentDescription = caption; isSelected = activeTab
-                if (activeTab) background = shape(a, SoulColors.selected, 16)
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+                minimumHeight = dp(a, 48); isFocusable = true; isClickable = true
+                contentDescription = tab.title; isSelected = activeTab
+                if (activeTab) background = shape(a, SoulColors.selected, 17)
                 setOnClickListener { open(tab.entry) }
             }
-            item.addView(text(a, tab.symbol, 20f,
-                if (overdue) Color.rgb(215, 65, 65) else if (activeTab) SoulColors.purple else SoulColors.muted)
-                .apply { gravity = Gravity.CENTER })
-            item.addView(text(a, caption, 11f, if (activeTab) SoulColors.text else SoulColors.muted).apply {
+            val tone = if (activeTab) SoulColors.text else SoulColors.muted
+            item.addView(NavGlyph(a, tab.entry, if (activeTab) SoulColors.purple else tone),
+                LinearLayout.LayoutParams(dp(a, 21), dp(a, 21)).apply { marginEnd = dp(a, 7) })
+            item.addView(text(a, tab.title, 14f, tone, activeTab).apply {
                 gravity = Gravity.CENTER; maxLines = 1
-                setAutoSizeTextTypeUniformWithConfiguration(9, 11, 1, TypedValue.COMPLEX_UNIT_SP)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             })
             addView(item, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+    }
+    /** Draw at a stable 24-unit viewport instead of depending on individual OEM emoji fonts. */
+    private class NavGlyph(activity: Activity, private val entry: String, ink: Int): View(activity) {
+        private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color=ink; style=Paint.Style.STROKE; strokeWidth=1.7f
+            strokeCap=Paint.Cap.ROUND; strokeJoin=Paint.Join.ROUND
+        }
+        private val zig = Path().apply {
+            moveTo(4f,16.5f); lineTo(9f,11f); lineTo(13f,15f); lineTo(16f,12f); lineTo(20f,16f)
+        }
+        init { importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO }
+        override fun onDraw(c: Canvas) {
+            super.onDraw(c); c.save(); c.scale(width/24f,height/24f)
+            when(entry){
+                ThinkLastTab.DIARY->{
+                    c.drawRoundRect(4f,3f,20f,21f,2.5f,2.5f,pen)
+                    c.drawLine(8f,4f,8f,20f,pen);c.drawLine(11f,9f,16.5f,9f,pen)
+                    c.drawLine(11f,13f,15f,13f,pen)
+                }
+                ThinkLastTab.GRAPH->{
+                    c.drawLine(6f,14.5f,11f,6.5f,pen);c.drawLine(13f,7f,18f,15f,pen)
+                    c.drawLine(8f,16.5f,16f,17f,pen)
+                    c.drawCircle(5.5f,16.5f,2.3f,pen);c.drawCircle(12f,5f,2.4f,pen);c.drawCircle(18.5f,17f,2.3f,pen)
+                }
+                else->{
+                    c.drawRoundRect(3f,4f,21f,20f,2.5f,2.5f,pen);c.drawCircle(15.8f,8.5f,1.3f,pen);c.drawPath(zig,pen)
+                }
+            }
+            c.restore()
         }
     }
     /** Existing native activities retain their permission, viewer and transfer lifecycles. */
     fun open(a: Activity, entry: String) {
         if (!ThinkLastTab.valid(entry)) return
-        val target = when (entry) {
+        val destination = ThinkLastTab.canonical(entry) ?: return
+        val target = when (destination) {
             ThinkLastTab.GALLERY -> GalleryActivity::class.java
             ThinkLastTab.COMPUTER -> ComputerAlbumActivity::class.java
-            ThinkLastTab.BACKUP -> AlbumIngestActivity::class.java
             else -> MainActivity::class.java
         }
         val intent = Intent(a, target).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-        if (target == MainActivity::class.java) intent.putExtra(MAIN_EXTRA, entry)
-        ThinkLastTab.save(a, entry)
+        if (target == MainActivity::class.java) intent.putExtra(MAIN_EXTRA, destination)
+        ThinkLastTab.save(a, destination)
         a.startActivity(intent)
     }
     fun settings(a: Activity, from: String) {
