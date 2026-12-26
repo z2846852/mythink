@@ -35,24 +35,30 @@ internal class DiaryPhotoGallery(private val activity:Activity,private val prefs
     fun hasAccess()=permissions().any{activity.checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
     private fun fullAccess()=activity.checkSelfPermission(permissions().first())==PackageManager.PERMISSION_GRANTED
     private fun collection()=if(Build.VERSION.SDK_INT>=29)MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL) else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-    private fun query(day:LocalDate,radius:Int):List<Photo>{
+    private fun query(day:LocalDate,radius:Int,marks:Map<String,GalleryMark>?=null):List<Photo>{
         val (from,until)=DiaryPhotoDates.window(day,radius,ZoneId.systemDefault())
         val id=MediaStore.Images.Media._ID;val taken=MediaStore.Images.Media.DATE_TAKEN;val added=MediaStore.Images.Media.DATE_ADDED
         val selection="(($taken >= ? AND $taken < ?) OR (($taken IS NULL OR $taken <= 0) AND $added >= ? AND $added < ?))"
         val args=arrayOf(from.toString(),until.toString(),(from/1000).toString(),(until/1000).toString())
         val result=ArrayList<Photo>()
-        val projection=if(Build.VERSION.SDK_INT>=29)arrayOf(id,taken,added,MediaStore.Images.Media.VOLUME_NAME) else arrayOf(id,taken,added)
-        activity.contentResolver.query(collection(),projection,selection,args,null)?.use{c->
+        val projection=mutableListOf(id,taken,added,MediaStore.Images.Media.DATE_MODIFIED,MediaStore.Images.Media.SIZE)
+        if(Build.VERSION.SDK_INT>=29)projection.add(MediaStore.Images.Media.VOLUME_NAME)
+        activity.contentResolver.query(collection(),projection.toTypedArray(),selection,args,null)?.use{c->
             while(c.moveToNext()){
                 val time=c.getLong(1);val fallback=time<=0
-                val volume=if(Build.VERSION.SDK_INT>=29)c.getString(3) else null
+                val volume=if(Build.VERSION.SDK_INT>=29)c.getString(5) else null
                 val source=if(Build.VERSION.SDK_INT>=29&&!volume.isNullOrBlank())MediaStore.Images.Media.getContentUri(volume) else collection()
-                result.add(Photo(ContentUris.withAppendedId(source,c.getLong(0)),if(fallback)c.getLong(2)*1000 else time,fallback))
+                val uri=ContentUris.withAppendedId(source,c.getLong(0))
+                if(marks!=null){
+                    val key=MediaObservation(uri.toString(),c.getLong(2),c.getLong(3),if(c.isNull(4))-1L else c.getLong(4)).key()
+                    if(marks[key]?.let{!GalleryActions.active(it)}==true)continue
+                }
+                result.add(Photo(uri,if(fallback)c.getLong(2)*1000 else time,fallback))
             }
         }?:error("相册不可读取")
         return result.sortedBy{it.time}
     }
-    fun memories(day:LocalDate):List<Photo> = query(day,0).filter{!it.fallback}.take(3)
+    fun memories(day:LocalDate,marks:Map<String,GalleryMark>):List<Photo> = query(day,0,marks).filter{!it.fallback}
 
     @Suppress("DEPRECATION")
     internal fun thumbnail(uri:Uri,size:Int):Bitmap?{

@@ -259,7 +259,7 @@ class MainActivity:Activity() {
                 val book=runCatching{diaryStore.read(entry.book)}.getOrNull()
                 if(book==null||diaryRunning||diaryFlush!=null||
                     entry.section !in DiaryFormat.parse(book.draft).sections){
-                    toast("日记已变化，请重新打开回放")
+                    toast("日记已变化，请重新打开那年今日")
                 }else editDiary(book,entry.section,startEditing=false,returnScreen=0)
             },
             openPhotos={date->diaryPhotos(date.toString()){ }})
@@ -1271,26 +1271,19 @@ class MainActivity:Activity() {
         }
         return s
     }
-    private fun diaryEntryList(title:String,entries:List<DiaryIndex.Entry>,query:String="",page:Int=0){
-        diaryPanel(title+" · "+entries.size+" 条"){p,d->
-            val books=diaryStore.books()
-            if(entries.isEmpty())label(p,"没有匹配记录")
-            for(e in entries.drop(page*60).take(60)){
-                val c=card(p)
-                label(c,e.book+" / "+e.volume+" · "+e.section.date,12f)
-                label(c,e.title,16f).text=diaryHighlight(e.title,query)
-                val summary=if(query.isBlank())e.body.take(100)else DiaryIndex.snippet(e,query)
-                label(c,summary,13f).text=diaryHighlight(summary,query)
-                button(c,"打开章节"){
-                    val b=books.firstOrNull{it.name==e.book}?:return@button
-                    if(diaryRunning||diaryStore.read(b.name)!=b||e.section !in DiaryFormat.parse(b.draft).sections||DiaryFormat.displayBody(b.draft,e.section)!=e.body){toast("日记已变化，请重新搜索");return@button}
-                    d.dismiss();diaryBook=b.name;diaryVolume=e.section.volume;diaryQuery=""
-                    editDiary(b,e.section)
-                }
-            }
-            if(page>0)button(p,"上一页"){d.dismiss();diaryEntryList(title,entries,query,page-1)}
-            if((page+1)*60<entries.size)button(p,"下一页"){d.dismiss();diaryEntryList(title,entries,query,page+1)}
+    private fun openIndexedDiary(e:DiaryIndex.Entry){
+        val book=runCatching{diaryStore.read(e.book)}.getOrNull()
+        if(book==null||diaryRunning||diaryFlush!=null||e.section !in DiaryFormat.parse(book.draft).sections||
+            DiaryFormat.displayBody(book.draft,e.section)!=e.body){
+            toast("日记已变化，请重新打开列表")
+            return
         }
+        editDiary(book,e.section,startEditing=false)
+    }
+    private fun diaryEntryList(title:String,entries:List<DiaryIndex.Entry>){
+        RecallFeed<DiaryIndex.Entry>(this,"diary_entries",title,{it.book},{e->
+            RecallFeed.Row(e.book+" · "+e.section.date,e.title,e.body.trim().take(440))
+        }){rows,i->openIndexedDiary(rows[i])}.submit(entries)
     }
     private val meaningIndex = MeaningIndex()
     private val meaningWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -1329,7 +1322,7 @@ class MainActivity:Activity() {
                     if(match){
                         count++
                         val list=exact.getOrPut(h.source){mutableListOf()}
-                        if(list.size<60)list.add(h)
+                        list.add(h)
                     }
                     if(!semantic)return
                     val score=if(match)100 else terms.count{value.contains(it,true)}
@@ -1350,9 +1343,9 @@ class MainActivity:Activity() {
                     if(DiaryPhotoGallery(this,prefs,diaryExecutor).hasAccess())source("照片"){MemorySources.photos(this,::row)}
                     else warnings.add("照片未授权")
                 }
-                val direct=(0 until 60).flatMap{i->exact.values.mapNotNull{it.getOrNull(i)}}
+                val direct=exact.values.flatten()
                 val entries=pools.values.flatMap{pool->pool.map{it.second}}
-                if(entries.isEmpty())return@runCatching direct.take(60)
+                if(entries.isEmpty())return@runCatching direct
                 val ranked=runCatching{
                 val vocab=assets.open("semantic/vocab.txt").bufferedReader().use{it.readLines()}
                 MeaningEncoder(assets.open("semantic/model.onnx").use{it.readBytes()},vocab).use { encoder ->
@@ -1362,24 +1355,22 @@ class MainActivity:Activity() {
                     }
                 }
                 }.getOrElse{warnings.add("语义匹配中断，仅显示关键词");emptyList()}
-                (ranked+direct).distinct().take(60)
+                ranked+direct.filterNot{it in ranked}
             }
             runOnUiThread {
                 if(!isDestroyed && !isFinishing && dialog.isShowing){
                     dialog.dismiss()
                     results.onSuccess { hits ->
-                        diaryPanel("全局搜索 · "+query.take(18)){p,_->
-                            label(p,(if(semantic)"语义优先 · " else "")+"关键词命中 $count 条 · 最多展示 60 条",13f)
-                            if(warnings.isNotEmpty())label(p,warnings.joinToString(" · "),13f)
-                            if(hits.isEmpty())label(p,"没有足够相近的内容，试试换一种说法或用关键词")
-                            hits.forEach{hit->
-                                val c=card(p)
-                                label(c,hit.source+" · "+hit.heading,14f)
-                                val offset=(hit.text.indexOf(query,ignoreCase=true)-24).coerceAtLeast(0)
-                                label(c,hit.text.drop(offset).take(100),13f)
-                                button(c,if(hit.key!=null)"查看照片" else "查看原文"){openSearchHit(hit,query)}
-                            }
-                        }
+                        val feed=RecallFeed<LocalHit>(this,"search",query,{it.source},{h->
+                            val offset=(h.text.indexOf(query,ignoreCase=true)-24).coerceAtLeast(0)
+                            val snippet=h.text.substring(offset,minOf(h.text.length,offset+380))
+                            RecallFeed.Row(h.source,diaryHighlight(h.heading,query),diaryHighlight(snippet,query),
+                                h.key?.let{Uri.parse(it.substringBefore('|'))})
+                        }){rows,i->openSearchHit(rows[i])}
+                        feed.submit(hits)
+                        if(semantic)feed.message("语义优先 · 关键词命中 $count 条")
+                        if(warnings.isNotEmpty())feed.message(warnings.joinToString(" · "))
+                        if(hits.isEmpty())feed.message("没有找到相关内容，试试换个词或扩大范围。")
                     }.onFailure { toast("语义搜索未完成，请重试或改用关键词") }
                 }
             }
@@ -1405,7 +1396,8 @@ class MainActivity:Activity() {
             .setNegativeButton("取消",null).show()
     }
 
-    private fun openSearchHit(h:LocalHit,query:String){
+    private fun openSearchHit(h:LocalHit){
+        if(h.entry!=null){openIndexedDiary(h.entry);return}
         meaningWorker.execute{
             val key=h.key
             val photo=if(key==null)null else runCatching{
@@ -1418,13 +1410,12 @@ class MainActivity:Activity() {
                 when(h.source){
                     "手机照片"->photo!=null
                     "图谱快照","图谱来源","账本"->true
-                    else->h in localHits(h.entry!=null,h.source=="碎碎念",h.source=="茧房笔记")
+                    else->h in localHits(false,h.source=="碎碎念",h.source=="茧房笔记")
                 }
             }.getOrDefault(false)
             runOnUiThread{
                 if(isFinishing||isDestroyed)return@runOnUiThread
                 if(!valid)toast("记录已变化或不可用，请重新搜索")
-                else if(h.entry!=null)diaryEntryList(h.heading,listOf(h.entry),query)
                 else diaryPanel(h.heading){box,_->
                     if(photo!=null)box.addView(ImageView(this).apply{adjustViewBounds=true;setImageBitmap(photo)})
                     label(box,h.source+" · 搜索时的本机记录",13f)

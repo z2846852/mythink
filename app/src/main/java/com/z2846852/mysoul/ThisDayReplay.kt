@@ -28,6 +28,87 @@ internal object ThisDayReplay {
     fun open(activity:Activity,worker:Executor,store:DiaryStore,gallery:DiaryPhotoGallery,
              requestPhotos:(()->Unit)->Unit,openDiary:(DiaryIndex.Entry)->Unit,openPhotos:(LocalDate)->Unit){
         val today=LocalDate.now()
+        fun show(rows:List<Frame>,i:Int,play:Boolean)=detailView(activity,worker,gallery,openDiary,openPhotos,rows,i,play,today)
+        val feed=RecallFeed<Frame>(activity,"today","那年今日",kind={f->when(f){
+            is Frame.Diary->"日记"
+            is Frame.Photo->"照片"
+            is Frame.Memory->f.row.source
+        }},describe={f->
+            val date=f.date.toString()
+            when(f){
+                is Frame.Diary->RecallFeed.Row(date+"   ·   "+f.entry.book,f.entry.title,f.entry.body.trim().take(440))
+                is Frame.Photo->RecallFeed.Row(date+"   ·   照片","","",f.picture.uri)
+                is Frame.Memory->if(f.row.source=="账本")RecallFeed.Row(date+"   ·   账本","一笔出账","点开查看金额和明细")
+                    else RecallFeed.Row(date+"   ·   "+f.row.source,f.row.heading.substringBeforeLast(" · "),f.row.text.take(440))
+            }
+        }){rows,i->when(val f=rows[i]){
+            is Frame.Diary->openDiary(f.entry)
+            is Frame.Photo->show(rows,i,false)
+            is Frame.Memory->android.app.AlertDialog.Builder(activity).setTitle(f.row.heading)
+                .setMessage(f.row.text).setPositiveButton("关闭",null).show()
+        }}
+        val info=feed.message("")
+        var scan=0
+        lateinit var refresh:()->Unit
+        val year=feed.extra("年份"){feed.jumpBy{it.date.year.toString()+" 年"}}.apply{visibility=View.GONE}
+        val play=feed.extra("播放"){feed.fromTop{show(it,0,true)}}.apply{visibility=View.GONE}
+        val allow=feed.extra("授权照片"){requestPhotos{refresh()}}
+        refresh=load@{
+            if(!feed.showing)return@load
+            val request=++scan
+            info.text="正在整理往年同一天的记录…";info.visibility=View.VISIBLE
+            allow.visibility=View.GONE
+            worker.execute{
+                val journals=runCatching{
+                    DiaryIndex.onThisDay(DiaryIndex.entries(store.books().associate{it.name to it.draft}),today)
+                        .mapNotNull{e->e.date?.let{day->Frame.Diary(day,e)}}
+                        .filter{it.entry.body.isNotBlank()}.groupBy{it.date}
+                }
+                val photos=runCatching{
+                    if(!gallery.hasAccess())emptyMap()
+                    else {
+                        val marks=GalleryJournal(activity).use{it.marks()}
+                        ThisDayReplayPlan.photoDates(today).associateWith{day->
+                            gallery.memories(day,marks).map{Frame.Photo(day,it)}
+                        }
+                    }
+                }
+                val extra=mutableListOf<Frame.Memory>()
+                fun add(row:MemorySources.Row){
+                    val day=row.day?:return
+                    if(day.year<today.year&&day.month==today.month&&day.dayOfMonth==today.dayOfMonth)
+                        extra.add(Frame.Memory(day,row))
+                }
+                val ledger=runCatching{MemorySources.ledger(store,::add)}
+                val graph=runCatching{MemorySources.graph(activity,::add)}
+                val base=ThisDayReplayPlan.interleave<Frame>(journals.getOrDefault(emptyMap()),photos.getOrDefault(emptyMap()))
+                val combined=(base+extra.distinct()).sortedByDescending{it.date}
+                activity.runOnUiThread{
+                    if(!feed.showing||request!=scan)return@runOnUiThread
+                    feed.submit(combined)
+                    year.visibility=if(combined.firstOrNull()?.date!=combined.lastOrNull()?.date)View.VISIBLE else View.GONE
+                    play.visibility=if(combined.isEmpty())View.GONE else View.VISIBLE
+                    allow.visibility=if(gallery.hasAccess())View.GONE else View.VISIBLE
+                    val problem=listOfNotNull(
+                        if(ledger.isFailure)"账本读取失败" else null,
+                        if(graph.isFailure)"图谱读取失败" else null,
+                        if(journals.isFailure)"日记读取失败" else null,
+                        if(photos.isFailure)"照片读取失败" else null
+                    ).joinToString("、")
+                    info.text=listOfNotNull(
+                        if(combined.isEmpty())"往年同一天还没有可展示的记录。" else null,
+                        problem.takeIf{it.isNotEmpty()}
+                    ).joinToString(" ")
+                    info.visibility=if(info.text.isEmpty())View.GONE else View.VISIBLE
+                }
+            }
+        }
+        refresh()
+    }
+
+    private fun detailView(activity:Activity,worker:Executor,gallery:DiaryPhotoGallery,
+        openDiary:(DiaryIndex.Entry)->Unit,openPhotos:(LocalDate)->Unit,
+        frames:List<Frame>,start:Int,autoplay:Boolean,today:LocalDate){
         val handler=Handler(Looper.getMainLooper())
         fun dp(n:Int)=(n*activity.resources.displayMetrics.density+.5f).toInt()
         fun text(value:String,size:Float,tone:Int=Color.WHITE)=TextView(activity).apply{
@@ -54,17 +135,12 @@ internal object ThisDayReplay {
         val image=ImageView(activity).apply{scaleType=ImageView.ScaleType.FIT_CENTER;contentDescription="当年这一天的照片"}
         stage.addView(storyScroll,android.widget.FrameLayout.LayoutParams(-1,-1))
         stage.addView(image,android.widget.FrameLayout.LayoutParams(-1,-1))
-        lateinit var refresh:()->Unit
-        val allow=button("允许读取本机照片"){requestPhotos{refresh()}}
-        root.addView(allow)
         val controls=LinearLayout(activity)
         root.addView(controls)
-        var frames=emptyList<Frame>()
-        var index=0
-        var playing=false
-        var loading=true
-        var problem=""
-        var scan=0
+
+        var index=start
+        var playing=autoplay
+
         var revision=0
         var frameImageReady=false
         lateinit var move:(Int)->Unit
@@ -120,18 +196,16 @@ internal object ThisDayReplay {
             handler.removeCallbacks(tick)
             image.setImageDrawable(null);image.visibility=View.GONE
             storyScroll.visibility=View.VISIBLE;storyScroll.scrollTo(0,0)
-            allow.visibility=if(gallery.hasAccess())View.GONE else View.VISIBLE
+
             buttons()
             val frame=frames.getOrNull(index)
-            note.text=if(loading)"正在读取往年同一天的本地记录…" else
-                (if(frames.isEmpty())"没有找到片段" else "${index+1} / ${frames.size} 段")+ 
-                (if(problem.isEmpty())"" else " · "+problem)
+            note.text=(index+1).toString()+" / "+frames.size+" 段"
             progress.max=frames.size.coerceAtLeast(1);progress.progress=if(frame==null)0 else index+1
             when(frame){
                 is Frame.Diary->{
                     title.text="${frame.date.year} 年 · ${frame.entry.title}"
                     storyText.text=frame.entry.book+"\n\n"+frame.entry.body.trim().let{
-                        if(it.length<=260)it else it.take(260)+"…"
+                        it
                     }
                     detail.text="在日记中打开"
                 }
@@ -139,7 +213,7 @@ internal object ThisDayReplay {
                     val row=frame.row
                     title.text=frame.date.year.toString()+" 年 · "+row.source
                     storyText.text=if(row.source=="账本")"当天有一笔出账，点下方查看详情。" else
-                        row.heading+"\n\n"+row.text.take(260)+"\n\n来源摘录，仅供回顾"
+                        row.heading+"\n\n"+row.text+"\n\n来源摘录，仅供回顾"
                     detail.text=if(row.source=="账本")"查看出账详情" else "查看来源摘录"
                 }
                 is Frame.Photo->{
@@ -162,61 +236,23 @@ internal object ThisDayReplay {
                 }
                 null->{
                     title.text="往年同一天"
-                    storyText.text=if(loading)"" else "只回看往年同一天。照片查找最近 25 年有拍摄日期的本机照片。"
+                    storyText.text="只回看往年同一天。照片查找最近 25 年有拍摄日期的本机照片。"
                 }
             }
             arm()
         }
         move={to->if(to in frames.indices){index=to;render()}}
-        refresh={
-            val request=++scan
-            playing=false;loading=true;frames=emptyList();index=0;problem="";render()
-            worker.execute{
-                val journals=runCatching{
-                    DiaryIndex.onThisDay(DiaryIndex.entries(store.books().associate{it.name to it.draft}),today)
-                        .mapNotNull{e->e.date?.let{day->Frame.Diary(day,e)}}
-                        .filter{it.entry.body.isNotBlank()}.groupBy{it.date}
-                }
-                val photos=runCatching{
-                    if(!gallery.hasAccess())emptyMap()
-                    else ThisDayReplayPlan.photoDates(today).associateWith{day->
-                        gallery.memories(day).map{Frame.Photo(day,it)}
-                    }
-                }
-                val extra=mutableListOf<Frame.Memory>()
-                fun add(row:MemorySources.Row){
-                    val day=row.day?:return
-                    if(day.year<today.year&&day.month==today.month&&day.dayOfMonth==today.dayOfMonth)
-                        extra.add(Frame.Memory(day,row))
-                }
-                val ledger=runCatching{MemorySources.ledger(store,::add)}
-                val graph=runCatching{MemorySources.graph(activity,::add)}
-                val base=ThisDayReplayPlan.interleave<Frame>(journals.getOrDefault(emptyMap()),photos.getOrDefault(emptyMap()))
-                val combined=(base+extra.distinct()).sortedByDescending{it.date}
-                activity.runOnUiThread{
-                    if(!dialog.isShowing||request!=scan)return@runOnUiThread
-                    loading=false;frames=combined
-                    problem=listOfNotNull(
-                        if(ledger.isFailure)"账本读取失败" else null,
-                        if(graph.isFailure)"图谱读取失败" else null,
-                        if(journals.isFailure)"日记读取失败" else null,
-                        if(photos.isFailure)"照片读取失败" else null
-                    ).joinToString("、")
-                    render()
-                }
-            }
-        }
         val focus=ViewTreeObserver.OnWindowFocusChangeListener{hasFocus->
             if(!hasFocus&&playing){playing=false;handler.removeCallbacks(tick);buttons()}
         }
         root.viewTreeObserver.addOnWindowFocusChangeListener(focus)
         dialog.setContentView(root)
         dialog.setOnDismissListener{
-            ++scan;++revision;playing=false;handler.removeCallbacks(tick)
+            ++revision;playing=false;handler.removeCallbacks(tick)
             image.setImageDrawable(null)
             if(root.viewTreeObserver.isAlive)root.viewTreeObserver.removeOnWindowFocusChangeListener(focus)
         }
         dialog.show();dialog.window?.setLayout(-1,-1)
-        refresh()
+        render()
     }
 }

@@ -13,8 +13,8 @@ internal object ThisDayReplayPlan {
 
     fun <T:Any> interleave(diaries:Map<LocalDate,List<T>>,photos:Map<LocalDate,List<T>>):List<T> =
         (diaries.keys+photos.keys).sortedDescending().flatMap{day->
-            val text=diaries[day].orEmpty().take(2)
-            val pictures=photos[day].orEmpty().take(3)
+            val text=diaries[day].orEmpty()
+            val pictures=photos[day].orEmpty()
             (0 until maxOf(text.size,pictures.size)).flatMap{i->listOfNotNull(text.getOrNull(i),pictures.getOrNull(i))}
         }
 }

@@ -45,7 +45,7 @@ internal class DiaryChronicleView(private val a:Activity,container:LinearLayout)
         val toolbar=LinearLayout(a).apply{gravity=Gravity.CENTER_VERTICAL}
         toolbar.addView(button(scope+" ▾","日期范围，当前$scope",action=onScope),LinearLayout.LayoutParams(0,-2,1f))
         toolbar.addView(button((if(kind=="全部")"所有来源" else kind)+" ▾","记录来源，当前$kind",action=onKind),LinearLayout.LayoutParams(0,-2,1f))
-        toolbar.addView(button("那年今日","回放往年今天的日记和照片",c.purple,onReplay))
+        toolbar.addView(button("那年今日","浏览往年同日的日记、照片、出账和图谱摘录",c.purple,onReplay))
         root.addView(toolbar)
         val filtered=scope!="全部日期"||kind!="全部"
         root.addView(text(if(page.records>0)"${page.records} 条记录 · "+(if(filtered)"当前筛选" else "全部本地来源") else

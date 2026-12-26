@@ -12,7 +12,18 @@ class ThisDayReplayPlanTest {
     }
     @Test fun alternatesMediaAndIncludesDatesWithOnlyOneSource(){
         val recent=LocalDate.of(2025,12,6);val old=recent.minusYears(1)
-        assertEquals(listOf("d1","p1","d2","p2","p3","older"),ThisDayReplayPlan.interleave(
-            mapOf(recent to listOf("d1","d2","excluded")),mapOf(recent to listOf("p1","p2","p3","excluded"),old to listOf("older"))))
+        assertEquals(listOf("d1","p1","d2","p2","d3","p3","p4","older"),ThisDayReplayPlan.interleave(
+            mapOf(recent to listOf("d1","d2","d3")),mapOf(recent to listOf("p1","p2","p3","p4"),old to listOf("older"))))
+    }
+    @Test fun noSampleLimitForBusyDays(){
+        val day=LocalDate.of(2025,12,26)
+        for(n in listOf(0,1,26,61,500)){
+            val entries=(1..n).map{"entry-"+it}
+            val photos=(1..n).map{"image-"+it}
+            val rows=ThisDayReplayPlan.interleave(mapOf(day to entries),mapOf(day to photos))
+            assertEquals(entries.zip(photos).flatMap{listOf(it.first,it.second)},rows)
+            assertEquals(photos,ThisDayReplayPlan.interleave(emptyMap(),mapOf(day to photos)))
+            assertEquals(entries,ThisDayReplayPlan.interleave(mapOf(day to entries),emptyMap()))
+        }
     }
 }
