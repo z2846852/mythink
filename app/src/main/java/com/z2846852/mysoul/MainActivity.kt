@@ -143,7 +143,11 @@ class MainActivity:Activity() {
         intent.removeExtra(ThinkTabChrome.SETTINGS_EXTRA)
         if(intent.getBooleanExtra("open_diary",false)&&screen!=2)show(2)
         else if(next==ThinkLastTab.GALLERY||next==ThinkLastTab.COMPUTER)ThinkTabChrome.open(this,next)
-        else if(next!=null)openFeatureTab(ThinkLastTab.mainIndex(next))
+        else if(next!=null){
+            val index=ThinkLastTab.mainIndex(next)
+            if(index==screen)ThinkFeature.forTabEntry(-1,index)?.let(featureUsage::record)
+            openFeatureTab(index)
+        }
         intent.removeExtra("open_diary")
         if(from!=null)settings(from)
     }
@@ -1290,7 +1294,7 @@ class MainActivity:Activity() {
     }
     private val meaningIndex = MeaningIndex()
     private val meaningWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private data class LocalHit(val source:String,val heading:String,val text:String,val entry:DiaryIndex.Entry?=null)
+    private data class LocalHit(val source:String,val heading:String,val text:String,val entry:DiaryIndex.Entry?=null,val key:String?=null)
     private fun localHits(books:Boolean,jots:Boolean,notes:Boolean)=buildList {
         if(books) diaryStore.books().filter{it.name in DiaryFormat.books}.let{ allowed ->
             DiaryIndex.entries(allowed.associate{it.name to it.draft}).forEach {
@@ -1306,42 +1310,74 @@ class MainActivity:Activity() {
         }
     }
 
-    private fun localMeaning(query:String,books:Boolean,jots:Boolean,notes:Boolean){
+    private fun localMeaning(query:String,books:Boolean,jots:Boolean,notes:Boolean,graph:Boolean,ledger:Boolean,photos:Boolean,semantic:Boolean){
         if(query.isBlank() || query.length > 256){toast("请输入 1–256 字");return}
-        if(!books && !jots && !notes){toast("请选择搜索范围");return}
-        val dialog=AlertDialog.Builder(this).setTitle("本机语义搜索")
-            .setMessage("加载本机模型，首次搜索会慢一些").setNegativeButton("取消",null).show()
+        if(!books && !jots && !notes && !graph && !ledger && !photos){toast("请选择搜索范围");return}
+        val dialog=AlertDialog.Builder(this).setTitle("全局搜索")
+            .setMessage("正在查找本机记录…").setNegativeButton("取消",null).show()
         val job=meaningWorker.submit {
+            val warnings=mutableListOf<String>()
+            var count=0
             val results=runCatching {
-                val entries=localHits(books,jots,notes)
+                val exact=linkedMapOf<String,MutableList<LocalHit>>()
+                val pools=mutableMapOf<String,java.util.PriorityQueue<Pair<Int,LocalHit>>>()
+                val terms=query.filter{it.isLetterOrDigit()}.toSet().take(24)
+                fun accept(h:LocalHit){
+                    if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                    val value=h.heading+" "+h.text
+                    val match=value.contains(query,true)||h.source.contains(query,true)
+                    if(match){
+                        count++
+                        val list=exact.getOrPut(h.source){mutableListOf()}
+                        if(list.size<60)list.add(h)
+                    }
+                    if(!semantic)return
+                    val score=if(match)100 else terms.count{value.contains(it,true)}
+                    val pool=pools.getOrPut(h.source){java.util.PriorityQueue(compareBy<Pair<Int,LocalHit>>{it.first})}
+                    if(pool.size<32||pool.peek().first<score){
+                        pool.add(score to h)
+                        if(pool.size>32)pool.poll()
+                    }
+                }
+                fun source(name:String,read:()->Unit){
+                    try{read()}catch(e:InterruptedException){throw e}catch(_:Exception){warnings.add(name+"未能完整读取")}
+                }
+                fun row(r:MemorySources.Row)=accept(LocalHit(r.source,r.heading,r.text,key=r.key))
+                source("日记与笔记"){localHits(books,jots,notes).forEach(::accept)}
+                if(graph)source("图谱"){MemorySources.graph(this,::row)}
+                if(ledger)source("账本"){MemorySources.ledger(diaryStore,::row)}
+                if(photos){
+                    if(DiaryPhotoGallery(this,prefs,diaryExecutor).hasAccess())source("照片"){MemorySources.photos(this,::row)}
+                    else warnings.add("照片未授权")
+                }
+                val direct=(0 until 60).flatMap{i->exact.values.mapNotNull{it.getOrNull(i)}}
+                val entries=pools.values.flatMap{pool->pool.map{it.second}}
+                if(entries.isEmpty())return@runCatching direct.take(60)
+                val ranked=runCatching{
                 val vocab=assets.open("semantic/vocab.txt").bufferedReader().use{it.readLines()}
-                val hits=MeaningEncoder(assets.open("semantic/model.onnx").use{it.readBytes()},vocab).use { encoder ->
-                    meaningIndex.rank(entries,query,{it.heading+" "+it.text},encoder::embed){i->
+                MeaningEncoder(assets.open("semantic/model.onnx").use{it.readBytes()},vocab).use { encoder ->
+                    meaningIndex.rank(entries,query,{it.heading+" "+it.text.take(600)},encoder::embed){i->
                         if(Thread.currentThread().isInterrupted)throw InterruptedException()
                         if(i%10==0)runOnUiThread { if(dialog.isShowing)dialog.setMessage("已处理 "+i+" / "+entries.size+" 条 · 不上传原文") }
                     }
                 }
-                check(entries==localHits(books,jots,notes)){"changed"}
-                hits
+                }.getOrElse{warnings.add("语义匹配中断，仅显示关键词");emptyList()}
+                (ranked+direct).distinct().take(60)
             }
             runOnUiThread {
                 if(!isDestroyed && !isFinishing && dialog.isShowing){
                     dialog.dismiss()
                     results.onSuccess { hits ->
-                        diaryPanel("语义相近 · 非精确匹配"){p,d->
+                        diaryPanel("全局搜索 · "+query.take(18)){p,_->
+                            label(p,(if(semantic)"语义优先 · " else "")+"关键词命中 $count 条 · 最多展示 60 条",13f)
+                            if(warnings.isNotEmpty())label(p,warnings.joinToString(" · "),13f)
                             if(hits.isEmpty())label(p,"没有足够相近的内容，试试换一种说法或用关键词")
                             hits.forEach{hit->
                                 val c=card(p)
                                 label(c,hit.source+" · "+hit.heading,14f)
-                                label(c,hit.text.take(120),13f)
-                                button(c,"查看原文"){
-                                    if(runCatching{hit !in localHits(books,jots,notes)}.getOrDefault(true)){
-                                        toast("内容已变化，请重新搜索");return@button
-                                    }
-                                    d.dismiss()
-                                    if(hit.entry!=null)diaryEntryList(hit.heading,listOf(hit.entry),query)
-                                    else diaryPanel(hit.heading){box,_->label(box,hit.text,16f)}
-                                }
+                                val offset=(hit.text.indexOf(query,ignoreCase=true)-24).coerceAtLeast(0)
+                                label(c,hit.text.drop(offset).take(100),13f)
+                                button(c,if(hit.key!=null)"查看照片" else "查看原文"){openSearchHit(hit,query)}
                             }
                         }
                     }.onFailure { toast("语义搜索未完成，请重试或改用关键词") }
@@ -1357,31 +1393,45 @@ class MainActivity:Activity() {
         box.addView(f)
         fun scope(title:String,selected:Boolean)=CheckBox(this).apply{text=title;isChecked=selected;box.addView(this)}
         val books=scope("四本书 · 回忆录、梦、杂记、AI日记",true)
-        val jots=scope("未归档碎碎念",false)
-        val notes=scope("茧房笔记",false)
-        label(box,"仅本机。语义预览会有错漏，首次较慢；具体字词请选关键词。",12f)
-        AlertDialog.Builder(this).setTitle("本机搜索").setView(box)
-            .setNeutralButton("语义预览"){_,_->localMeaning(f.text.toString().trim(),books.isChecked,jots.isChecked,notes.isChecked)}
-            .setPositiveButton("关键词"){_,_->
-                val q=f.text.toString().trim()
-                if(q.isNotEmpty()){
-                    if(books.isChecked&&!notes.isChecked&&!jots.isChecked)
-                        diaryEntryList("搜索："+q,DiaryIndex.search(diaryEntries().filter{it.book in DiaryFormat.books},q),q)
-                    else {
-                        val matching=runCatching{localHits(books.isChecked,jots.isChecked,notes.isChecked)
-                            .filter{it.heading.contains(q,true)||it.text.contains(q,true)||it.source.contains(q,true)}}
-                        matching.onSuccess{hits->diaryPanel("关键词 · "+hits.size+" 条"){p,_->
-                            if(hits.isEmpty())label(p,"没有匹配记录")
-                            hits.take(60).forEach{h->button(p,h.source+" · "+h.heading+"\n"+h.text.take(58)){
-                                if(runCatching{h in localHits(books.isChecked,jots.isChecked,notes.isChecked)}.getOrDefault(false))
-                                    diaryPanel(h.heading){box,_->label(box,h.text,16f)}
-                                else toast("内容已变化，请重新搜索")
-                            }}
-                            if(hits.size>60)label(p,"仅显示前 60 条，请缩小范围")
-                        }}.onFailure{toast("本机记录读取失败")}
-                    }
+        val jots=scope("未归档碎碎念",true)
+        val graph=scope("认知图谱",true)
+        val ledger=scope("账本",true)
+        val photos=scope("手机照片",true)
+        val notes=scope("旧笔记",false)
+        label(box,"仅本机 · 照片按日期、文件名、相册、备注和已有标签查找。语义搜索先筛选候选，可能漏掉相近内容。",12f)
+        fun start(semantic:Boolean)=localMeaning(f.text.toString().trim(),books.isChecked,jots.isChecked,notes.isChecked,graph.isChecked,ledger.isChecked,photos.isChecked,semantic)
+        AlertDialog.Builder(this).setTitle("全局搜索").setView(ScrollView(this).apply{addView(box)})
+            .setNeutralButton("语义搜索"){_,_->start(true)}.setPositiveButton("关键词"){_,_->start(false)}
+            .setNegativeButton("取消",null).show()
+    }
+
+    private fun openSearchHit(h:LocalHit,query:String){
+        meaningWorker.execute{
+            val key=h.key
+            val photo=if(key==null)null else runCatching{
+                check(GalleryExternalAccess.check(contentResolver,key)==GalleryExternalAccess.Outcome.MATCH)
+                val mark=GalleryJournal(this).use{it.marks()[key]}
+                check(mark==null||GalleryActions.active(mark))
+                DiaryPhotoGallery(this,prefs,diaryExecutor).thumbnail(Uri.parse(key.substringBefore('|')),1200)
+            }.getOrNull()
+            val valid=runCatching{
+                when(h.source){
+                    "手机照片"->photo!=null
+                    "图谱快照","图谱来源","账本"->true
+                    else->h in localHits(h.entry!=null,h.source=="碎碎念",h.source=="茧房笔记")
                 }
-            }.setNegativeButton("取消",null).show()
+            }.getOrDefault(false)
+            runOnUiThread{
+                if(isFinishing||isDestroyed)return@runOnUiThread
+                if(!valid)toast("记录已变化或不可用，请重新搜索")
+                else if(h.entry!=null)diaryEntryList(h.heading,listOf(h.entry),query)
+                else diaryPanel(h.heading){box,_->
+                    if(photo!=null)box.addView(ImageView(this).apply{adjustViewBounds=true;setImageBitmap(photo)})
+                    label(box,h.source+" · 搜索时的本机记录",13f)
+                    label(box,h.text,16f).setTextIsSelectable(true)
+                }
+            }
+        }
     }
 
     private fun diaryHeatmap(parent:LinearLayout,entries:List<DiaryIndex.Entry>){
@@ -2080,7 +2130,7 @@ class MainActivity:Activity() {
                     holder.addView(spinner,FrameLayout.LayoutParams(dp(22),dp(22),Gravity.CENTER))
                     row.addView(holder,LinearLayout.LayoutParams(dp(52),dp(44)))
                 }else row.addView(diaryTap("同步",syncDescription,14f,syncTint){diarySync()},LinearLayout.LayoutParams(dp(52),dp(44)))
-                row.addView(diaryTap("搜索","全局搜索",14f){diaryGlobalSearch()},LinearLayout.LayoutParams(dp(46),dp(44)))
+
                 row.addView(diaryTap("⋯","更多日记功能",24f){
                     val actions=mutableListOf<Pair<String,()->Unit>>(
                         "查看待上传的改动" to {diaryPendingDiff()},
@@ -2092,6 +2142,10 @@ class MainActivity:Activity() {
                     if(editable.size==3)actions.add("三本书统一排版" to {diaryFormatBooks(editable)})
                     diaryMenu("日记工具",actions)
                 },LinearLayout.LayoutParams(dp(44),dp(44)))
+            }
+            diaryToolbar(chrome){row->
+                row.addView(diaryTap("全局搜索","搜索全部本机记录",15f){diaryGlobalSearch()},LinearLayout.LayoutParams(0,dp(44),1f))
+                row.addView(diaryTap("那年今日","回看往年同一天",15f,colors.green){openThisDayReplay()},LinearLayout.LayoutParams(0,dp(44),1f))
             }
             diaryLine(chrome)
             val pendingCaption=listOfNotNull(pending.takeIf{it>0}?.let{"${it} 本待上传"},jotPending.takeIf{it>0}?.let{"${it} 条碎碎念待传"}).joinToString(" · ")

@@ -631,7 +631,7 @@ class GalleryActivity:Activity(){
         baseByDay=emptyMap();phoneMarks=emptyMap();indexedDays=emptyList();baseDays=emptyList()
         if(::calendar.isInitialized)putCalendar(calendar,baseDays,"相册日历")
         filteredCalendar?.let{putCalendar(it,baseDays,"筛选日历")}
-        worker.execute{volumeIndex=emptyMap();orderedIndex=emptyList()}
+        worker.execute{forgetIndex()}
         adapter.notifyDataSetChanged();mediaDirty=true
     }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
@@ -642,12 +642,73 @@ class GalleryActivity:Activity(){
     }
     // Only the serial media worker touches these snapshots. Never reuse a partial grant.
     private data class Volume(val version:String,val generation:Long,val zone:ZoneId,val items:Map<Long,Item>)
+    private val diskIndex by lazy { android.util.AtomicFile(java.io.File(cacheDir,"gallery-volumes-v1.bin")) }
+    private var restored=false
+    private fun forgetIndex(){
+        volumeIndex=emptyMap();orderedIndex=emptyList()
+        runCatching{diskIndex.delete()}
+    }
+    private fun restoreIndex(){
+        if(restored)return
+        restored=true
+        if(!diskIndex.baseFile.exists())return
+        runCatching{
+            val next=mutableMapOf<Pair<String,Boolean>,Volume>()
+            val input=java.util.zip.CheckedInputStream(diskIndex.openRead().buffered(),java.util.zip.CRC32())
+            java.io.DataInputStream(input).use{stream->
+                with(stream){
+                    check(readInt()==1)
+                    repeat(readInt().also{check(it in 0..128)}){
+                        val name=readUTF();val video=readBoolean()
+                        val version=readUTF();val gen=readLong();val zone=ZoneId.of(readUTF())
+                        val items=HashMap<Long,Item>()
+                        repeat(readInt().also{check(it in 0..1000000)}){
+                            val row=MediaObservation(readUTF(),readLong(),readLong(),readLong())
+                            val data=Item(row,readUTF(),readUTF(),readUTF(),readBoolean(),video,
+                                GalleryTimeline.Kind.valueOf(readUTF()),readLong())
+                            check(data.uri.authority=="media"&&data.uri.scheme=="content"&&data.uri.pathSegments.first()==name)
+                            items[ContentUris.parseId(data.uri)]=data
+                        }
+                        next[name to video]=Volume(version,gen,zone,items)
+                    }
+                    val crc=input.checksum.value
+                    check(readLong()==crc&&read()==-1)
+                }
+            }
+            volumeIndex=next
+        }.onFailure{forgetIndex()}
+    }
+    private fun saveIndex(snapshot:Map<Pair<String,Boolean>,Volume>){
+        if(!fullAccess()||snapshot!==volumeIndex||destroyed)return
+        runCatching{
+            val file=diskIndex.startWrite()
+            try{
+                val output=java.util.zip.CheckedOutputStream(file.buffered(),java.util.zip.CRC32())
+                with(java.io.DataOutputStream(output)){
+                    writeInt(1);writeInt(snapshot.size)
+                    for((key,v) in snapshot){
+                        writeUTF(key.first);writeBoolean(key.second)
+                        writeUTF(v.version);writeLong(v.generation);writeUTF(v.zone.id)
+                        writeInt(v.items.size)
+                        for(item in v.items.values){
+                            with(item.observation){writeUTF(uri);writeLong(addedSeconds);writeLong(modifiedSeconds);writeLong(size)}
+                            writeUTF(item.name);writeUTF(item.album);writeUTF(item.date);writeBoolean(item.fallback)
+                            writeUTF(item.kind.name);writeLong(item.time)
+                        }
+                    }
+                    writeLong(output.checksum.value);flush()
+                }
+                if(fullAccess())diskIndex.finishWrite(file) else diskIndex.failWrite(file)
+            }catch(e:Exception){diskIndex.failWrite(file);throw e}
+        }
+    }
     private var volumeIndex=emptyMap<Pair<String,Boolean>,Volume>()
     private fun scan():List<Item>{
         if(Build.VERSION.SDK_INT>=30&&fullAccess()){
             try{
                 val next=mutableMapOf<Pair<String,Boolean>,Volume>()
                 val zone=ZoneId.systemDefault()
+                restoreIndex()
                 val volumes=MediaStore.getExternalVolumeNames(this)
                 for(name in volumes){
                     val version=checkNotNull(MediaStore.getVersion(this,name))
@@ -673,13 +734,14 @@ class GalleryActivity:Activity(){
                     }
                 }
                 val unchanged=next.size==volumeIndex.size&&next.isNotEmpty()&&next.all{volumeIndex[it.key]===it.value}
-                if(unchanged)return orderedIndex
+                if(unchanged&&orderedIndex.isNotEmpty())return orderedIndex
                 val result=ordered(next.values.flatMap{it.items.values})
                 orderedIndex=result;volumeIndex=next
+                if(!unchanged&&!worker.isShutdown)worker.execute{saveIndex(next)}
                 return result
             }catch(_:Exception){ /* Providers without generation support use the full query. */ }
         }
-        volumeIndex=emptyMap();orderedIndex=emptyList()
+        forgetIndex()
         return ordered(queryMedia(null,null,null))
     }
     private var orderedIndex=emptyList<Item>()

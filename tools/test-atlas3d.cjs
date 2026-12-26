@@ -16,6 +16,16 @@ const freshFixture=raw=>{original=null;db=null;return receiveAtlas(raw)}
  assert($('card').innerHTML.includes('判断变化'))
  console.log('PASS human decision changes, repeated verdicts, source isolation, escaping and navigation')
 }
+{
+ const a={date:'2024-01-01',label:'手记',quote:'我需要离线相册。'}
+ const b={date:'2025-01-01',label:'手记',locator:'<x>',quote:'我不再需要离线相册。'}
+ for(const bad of [{date:a.date},{date:'2025-02-30'},{label:'AI日记'},{quote:'我不需要在线相册'},{quote:'我不需要离线相册？'},{quote:'我需要离线相册'}])
+  assert(!possibleChange({refs:[a,{...b,...bad}]}))
+ assert(freshFixture(JSON.stringify({origin:'My Diary',nodes:[{id:'diff',title:'需求',sources:[b,a]}]})))
+ changeView();assert($('modal').innerHTML.includes('可能变化'));assert(!$('modal').innerHTML.includes('<x>'))
+ assert(!changePair(db.nodes[0]));changePick(0);assert.equal(focus.id,'diff')
+ console.log('PASS unconfirmed change detection, date, polarity, scope and source checks')
+}
 // Phone-only life lens exercises actual UI entry, facet drill-down, source and return.
 {
  const h='local-life:v1:facet-money',r='local-life:v1:passage-x',f='local-life:v1:forecast'

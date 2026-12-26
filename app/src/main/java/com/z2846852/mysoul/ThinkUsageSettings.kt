@@ -42,6 +42,36 @@ internal object ThinkUsageSettings {
             sync.isEnabled = !busy && data?.syncEnabled == true
         }
 
+        var range=30
+        val periods=LinearLayout(activity)
+        panel.addView(periods,panel.indexOfChild(counts))
+        fun summary(){
+            val data=current?:return
+            val today=LocalDate.now()
+            val days=data.days.filterKeys{!it.isAfter(today)&&it.isAfter(today.minusDays(range.toLong()))}
+            val active=days.filterValues{values->values.values.any{it>0}}
+            val features=ThinkFeature.entries.filterNot{it==ThinkFeature.COCOON||it==ThinkFeature.WELFARE}
+            val rows=features.map{f->f to active.filterValues{(it[f.key()]?:0)>0}}
+                .sortedByDescending{(f,m)->m.values.sumOf{it[f.key()]?:0}}
+            counts.text=buildString{
+                append("近 "+range+" 天 · 有记录 "+active.size+" 天")
+                if(active.isEmpty()){append("\n暂无打开记录");return@buildString}
+                for((f,m) in rows){
+                    val last=m.keys.maxOrNull()?:continue
+                    val total=m.values.sumOf{it[f.key()]?:0}
+                    append("\n\n"+f.title+"    "+total+" 次 · "+m.size+" 天")
+                    append("\n最近打开  "+last)
+                }
+                val absent=rows.filter{it.second.isEmpty()}.map{it.first.title}
+                if(absent.isNotEmpty())append("\n\n期间无记录 · "+absent.joinToString("、"))
+                append("\n仅反映已采集的主动打开次数。")
+            }
+            for(i in 0 until periods.childCount)periods.getChildAt(i).isEnabled=listOf(7,30,90)[i]!=range
+        }
+        for(days in listOf(7,30,90))periods.addView(Button(activity).apply{
+            text="$days 天";isEnabled=days!=range
+            setOnClickListener{range=days;summary()}
+        },LinearLayout.LayoutParams(0,-2,1f))
         fun render(next: FeatureUsageHost.State?, message: String? = null) {
             current = next ?: current
             busy = false
@@ -53,10 +83,7 @@ internal object ThinkUsageSettings {
             updateButtons()
             status.text = message ?: if (data == null) "没有读取到本机统计。"
                 else data.lastChecked?.let { "上次同步检查：$it" } ?: "尚未检查同步"
-            val today = data?.days?.get(LocalDate.now())
-            counts.text = if (today == null) "" else ThinkFeature.entries
-                .mapNotNull { f -> today[f.key()]?.let { "${f.title} $it 次" } }
-                .joinToString(" · ").let { if (it.isBlank()) "今日尚无功能打开记录。" else "今日 · $it" }
+            summary()
         }
 
         fun runState(call: ((Result<FeatureUsageHost.State>) -> Unit) -> Unit) {

@@ -21,6 +21,7 @@ internal object ThisDayReplay {
     private sealed interface Frame {
         val date:LocalDate
         data class Diary(override val date:LocalDate,val entry:DiaryIndex.Entry):Frame
+        data class Memory(override val date:LocalDate,val row:MemorySources.Row):Frame
         data class Photo(override val date:LocalDate,val picture:DiaryPhotoGallery.Photo):Frame
     }
 
@@ -78,7 +79,7 @@ internal object ThisDayReplay {
             handler.removeCallbacks(tick)
             if(playing&&dialog.isShowing&&frames.isNotEmpty()){
                 val frame=frames[index]
-                if(frame is Frame.Diary||frameImageReady)
+                if(frame !is Frame.Photo||frameImageReady)
                     handler.postDelayed(tick,if(frame is Frame.Photo)4800L else 10000L)
             }
         }
@@ -98,6 +99,8 @@ internal object ThisDayReplay {
             play.text="播放"
             when(val frame=frames.getOrNull(index)){
                 is Frame.Diary->openDiary(frame.entry)
+                is Frame.Memory->android.app.AlertDialog.Builder(activity).setTitle(frame.row.heading)
+                    .setMessage(frame.row.text).setPositiveButton("关闭",null).show()
                 is Frame.Photo->openPhotos(frame.date)
                 null->Unit
             }
@@ -131,6 +134,13 @@ internal object ThisDayReplay {
                         if(it.length<=260)it else it.take(260)+"…"
                     }
                     detail.text="在日记中打开"
+                }
+                is Frame.Memory->{
+                    val row=frame.row
+                    title.text=frame.date.year.toString()+" 年 · "+row.source
+                    storyText.text=if(row.source=="账本")"当天有一笔出账，点下方查看详情。" else
+                        row.heading+"\n\n"+row.text.take(260)+"\n\n来源摘录，仅供回顾"
+                    detail.text=if(row.source=="账本")"查看出账详情" else "查看来源摘录"
                 }
                 is Frame.Photo->{
                     title.text="${frame.date.year} 年 · 相册"
@@ -173,11 +183,22 @@ internal object ThisDayReplay {
                         gallery.memories(day).map{Frame.Photo(day,it)}
                     }
                 }
-                val combined=ThisDayReplayPlan.interleave<Frame>(journals.getOrDefault(emptyMap()),photos.getOrDefault(emptyMap()))
+                val extra=mutableListOf<Frame.Memory>()
+                fun add(row:MemorySources.Row){
+                    val day=row.day?:return
+                    if(day.year<today.year&&day.month==today.month&&day.dayOfMonth==today.dayOfMonth)
+                        extra.add(Frame.Memory(day,row))
+                }
+                val ledger=runCatching{MemorySources.ledger(store,::add)}
+                val graph=runCatching{MemorySources.graph(activity,::add)}
+                val base=ThisDayReplayPlan.interleave<Frame>(journals.getOrDefault(emptyMap()),photos.getOrDefault(emptyMap()))
+                val combined=(base+extra.distinct()).sortedByDescending{it.date}
                 activity.runOnUiThread{
                     if(!dialog.isShowing||request!=scan)return@runOnUiThread
                     loading=false;frames=combined
                     problem=listOfNotNull(
+                        if(ledger.isFailure)"账本读取失败" else null,
+                        if(graph.isFailure)"图谱读取失败" else null,
                         if(journals.isFailure)"日记读取失败" else null,
                         if(photos.isFailure)"照片读取失败" else null
                     ).joinToString("、")

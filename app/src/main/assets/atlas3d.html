@@ -739,7 +739,7 @@ function card(){
   html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.pending?'已备注':'')+'</p><p>'+esc(reviewLabel)+'</p>'
   if(n.summary)html+='<p class="lead">'+esc(n.summary)+'</p>'
   if(n.refs.length||(!remote&&db===original&&reviewable(n)))html+=button(n.refs.length?'证据 '+n.refs.length:'出处与备注','evidence()','on')
-  if(!remote&&db===original&&changePair(n))html+=button('判断变化','changeView(40,true)','mint')
+  if(!remote&&db===original&&(changePair(n)||possibleChange(n)))html+=button('判断变化','changeView(40,true)','mint')
   let primary=html
   html=''
   if(n.reviewStatus&&state==='CONFLICT')html+='<p>上次人工复核：'+esc(decisionLabels[n.reviewStatus]||'未知')+' · 新证据仍需核对</p>'
@@ -1188,11 +1188,31 @@ function changePair(n){
  const previous=records.find(r=>r.status!==current.status&&Date.parse(r.reviewed_at)<Date.parse(current.reviewed_at))
  return previous?{current,previous}:null
 }
+function possibleChange(n){
+ if(remote||!n.refs||n.refs.length<2||n.lifeFacet==='财务')return null
+ const claims=[]
+ for(const r of n.refs){
+  if(!/^\d{4}-\d\d-\d\d$/.test(r.date)||!Number.isFinite(Date.parse(r.date))||new Date(r.date).toISOString().slice(0,10)!==r.date)continue
+  if(/AI|生成|推测|总结/i.test(r.label+' '+r.locator)||/[?？]|如果|假如|可能|是否|据说|或许|建议|应该|计划|打算|以前|曾经|他说|她说|不确定|似乎|好像/.test(r.quote))continue
+  const m=r.quote.trim().match(/^(我|我们|[\u4e00-\u9fffA-Za-z0-9_-]{2,18}?)(?:现在|目前|已经|仍然)?(不再|不)?(使用|需要|支持|认可|接受|喜欢|同意|相信)([^。！!，,；;：:\n]{2,60})[。！!]?$/)
+  if(!m||/不|未|没|别|否/.test(m[1])||/[“”「」]|但是|因为|而且/.test(m[4]))continue
+  claims.push({key:[m[1],m[3],m[4].trim()].join('|'),negative:!!m[2],r})
+ }
+ const latest=new Map()
+ for(const c of claims.sort((a,b)=>b.r.date.localeCompare(a.r.date))){
+  const newer=latest.get(c.key)
+  if(!newer)latest.set(c.key,c)
+  else if(newer.negative!==c.negative&&newer.r.date!==c.r.date)return [c.r,newer.r]
+ }
+ return null
+}
 function changeView(limit=40,single=false){
  if(remote||!original||db!==original)return
- const rows=[]
+ const rows=[],possible=[]
  for(const n of single?[focus]:db.nodes){
   if(!n)continue
+  const clues=possibleChange(n)
+  if(clues)possible.push({n,clues})
   const pair=changePair(n)
   if(pair)rows.push({n,...pair})
  }
@@ -1205,8 +1225,15 @@ function changeView(limit=40,single=false){
   body+=button('回到节点 · 查看依据','changePick('+n.i+')','mint')+'</div>'
  }
  if(!rows.length)body+='<p>还没有可对比的两次人工判断。可在「演化」按日期查看来源。</p>'
- if(rows.length>limit)body+=button('再看 40 条','changeView('+(limit+40)+')','mint')
- modal('判断变化 · '+rows.length,body,{kind:'changes',limit,single})
+ if(possible.length){
+  body+='<h3>可能变化 · 待核实（'+possible.length+'）</h3><p>同一节点有不同日期的相反表述。请核对说话人和适用条件，原判断保持不变。</p>'
+  possible.sort((a,b)=>b.clues[1].date.localeCompare(a.clues[1].date))
+  for(const {n,clues} of possible.slice(0,limit)){
+   body+='<div class="change"><b>'+esc(n.title)+'</b>'+clues.map(r=>'<p>'+esc([r.date,r.label,r.locator].join(' · '))+'</p><blockquote>'+esc(r.quote)+'</blockquote>').join('')+button('核对来源','changePick('+n.i+')','mint')+'</div>'
+  }
+ }
+ if(Math.max(rows.length,possible.length)>limit)body+=button('再看 40 条','changeView('+(limit+40)+')','mint')
+ modal('判断变化 · '+rows.length+' · 待核实 '+possible.length,body,{kind:'changes',limit,single})
 }
 function changePick(i){
  const n=db.nodes[i]
