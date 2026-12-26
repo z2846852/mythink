@@ -71,10 +71,19 @@ internal class RecallFeed<T:Any>(
         list.setPadding(0,0,0,dp(24));list.clipToPadding=false
         root.addView(list,LinearLayout.LayoutParams(-1,0,1f))
         style()
+        if(android.os.Build.VERSION.SDK_INT>=35){
+            root.setOnApplyWindowInsetsListener{view,insets->
+                val bars=insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+                view.setPadding(dp(12)+bars.left,dp(6)+bars.top,dp(12)+bars.right,bars.bottom)
+                insets
+            }
+        }
         dialog.setContentView(root)
-        dialog.setOnDismissListener{list.adapter=null}
+        dialog.setOnDismissListener{list.adapter=null;items=emptyList();all=emptyList();onClosed?.invoke()}
         dialog.show();dialog.window?.setLayout(-1,-1)
     }
+    var onClosed:(()->Unit)?=null
+    fun dismiss(){dialog.dismiss()}
     fun extra(name:String,click:()->Unit):TextView=action(actions,name,click)
     fun message(value:String)=line(13f,muted).apply{
         text=value;setPadding(dp(6),dp(4),dp(6),dp(10));root.addView(this,root.indexOfChild(list))

@@ -260,7 +260,7 @@ class MainActivity:Activity() {
                 if(book==null||diaryRunning||diaryFlush!=null||
                     entry.section !in DiaryFormat.parse(book.draft).sections){
                     toast("日记已变化，请重新打开那年今日")
-                }else editDiary(book,entry.section,startEditing=false,returnScreen=0)
+                }else editDiary(book,entry.section,startEditing=false,returnScreen=screen)
             },
             openPhotos={date->diaryPhotos(date.toString()){ }})
     }

@@ -194,6 +194,7 @@ class GalleryActivity:Activity(){
     private var marks=emptyMap<String,GalleryMark>()
     private var filtersRequestPermission=false
     private var busy=false
+    private var anniversaryFeed:RecallFeed<Item>?=null
     private var openPreview:GalleryViewerDialog?=null
     private var readingError=""
     private var revision=0
@@ -625,6 +626,7 @@ class GalleryActivity:Activity(){
         if(anchor!=null)restoreKey=anchor
         revision++;browseFilterRequest++;filterRun++;busy=false;advancedRunning=false;cancelIndex=true
         openPreview?.dismiss();openPreview=null
+        anniversaryFeed?.dismiss();anniversaryFeed=null
         matchedKeys=null;visualScope=null
         if(labels.isInitialized())labels.value.pause()
         all=emptyList();marks=emptyMap();visible=emptyList();photoRows=emptyList();matchingItems=emptyList()
@@ -1345,14 +1347,34 @@ class GalleryActivity:Activity(){
     }
     private fun showAnniversary(){
         val dates=GalleryMemories.choices(indexedDays,java.time.LocalDate.now()).anniversaries
-        val dialog=AlertDialog.Builder(this).setTitle("那年今日").setNegativeButton("关闭",null)
-        if(dates.isEmpty())dialog.setMessage("暂无往年同一天的照片")
-        else dialog.setItems(dates.toTypedArray()){_,i->dates.getOrNull(i)?.let{setScope(GalleryDateScope(day=it))}}
-        dialog.show()
+        val rows=dates.flatMap{baseByDay[it].orEmpty()}.filter{item->
+            val mark=marks[item.key]
+            (mark==null||GalleryActions.active(mark))&&
+                (!advancedEnabled||!globalFilter||matchedKeys?.contains(item.key)!=false)
+        }.sortedByDescending{it.date}
+        if(rows.isEmpty()){toast("暂无往年同一天的可见照片");return}
+        anniversaryFeed?.dismiss()
+        val feed=RecallFeed<Item>(this,"album_today","那年今日",
+            kind={if(it.video)"视频" else "照片"},
+            describe={item->
+                val label=if(item.video)"视频" else "照片"
+                val date=item.date+(if(item.fallback)" · 入库" else "")
+                RecallFeed.Row(date+" · "+label,item.album,photoNotes.getString(item.key,null).orEmpty(),item.uri)
+            }){items,i->preview(items[i],dp(160),items)}
+        anniversaryFeed=feed
+        feed.onClosed={if(anniversaryFeed===feed)anniversaryFeed=null}
+        feed.extra("年份"){feed.jumpBy{it.date.take(4)+" 年"}}
+        feed.extra("按天"){
+            val choices=rows.map{it.date}.distinct()
+            AlertDialog.Builder(this).setTitle("打开当天相册").setItems(choices.toTypedArray()){_,i->
+                feed.dismiss()
+                setScope(GalleryDateScope(day=choices[i]))
+            }.show()
+        }
+        feed.submit(rows)
     }
-    private fun preview(item:Item,thumbEdge:Int){
+    private fun preview(item:Item,thumbEdge:Int,pages:List<Item> = visible){
         if(openPreview!=null)return
-        val pages=visible
         val initial=pages.indexOfFirst{it.key==item.key}
         if(initial<0)return
         val dialog=GalleryViewerDialog(this)
@@ -1447,7 +1469,7 @@ class GalleryActivity:Activity(){
             stop()
             pager.adapter=null
             if(openPreview===dialog)openPreview=null
-            if(!destroyed){
+            if(!destroyed&&pages===visible){
                 val index=visible.indexOfFirst{it.key==pages[active].key}
                 if(index>=0){
                     val row=GalleryBrowseLayout.rowFor(photoRows,index)+1
@@ -1462,7 +1484,7 @@ class GalleryActivity:Activity(){
     override fun onDestroy(){
         mediaHandler.removeCallbacks(refreshOnExternalChange)
         mediaHandler.removeCallbacks(searchDebounce)
-        destroyed=true;revision++;filterRun++;cancelIndex=true;indexWorker.shutdownNow();openPreview?.dismiss()
+        destroyed=true;revision++;filterRun++;cancelIndex=true;indexWorker.shutdownNow();openPreview?.dismiss();anniversaryFeed?.dismiss()
         runCatching{contentResolver.unregisterContentObserver(mediaObserver)}
         filteredCalendar?.let{it.onDaySelected=null;(it.parent as? ViewGroup)?.removeView(it);it.destroy()}
         if(::calendar.isInitialized){calendar.onDaySelected=null;(calendar.parent as? ViewGroup)?.removeView(calendar);calendar.destroy()}
