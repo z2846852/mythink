@@ -14,6 +14,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.widget.LinearLayout
+import android.widget.FrameLayout
+import android.view.ViewGroup
 import android.widget.TextView
 import com.z2846852.mykit.UpdateManager
 import kotlin.math.abs
@@ -51,7 +53,7 @@ internal object ThinkTabChrome {
     fun header(a: Activity, title: String, settings: () -> Unit, update: () -> Unit) =
         LinearLayout(a).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(text(a, title, 22f, SoulColors.text, true).apply { gravity = Gravity.CENTER_VERTICAL },
+            addView(text(a, title, 20f, SoulColors.text, true).apply { gravity = Gravity.CENTER_VERTICAL },
                 LinearLayout.LayoutParams(0, dp(a, 48), 1f))
             addView(tap(a, "设置", "设置", settings), LinearLayout.LayoutParams(dp(a, 52), dp(a, 48)))
             addView(tap(a, "更新", "检查并更新 My Think", update), LinearLayout.LayoutParams(dp(a, 52), dp(a, 48)))
@@ -62,7 +64,7 @@ internal object ThinkTabChrome {
         setPadding(dp(a, 6), dp(a, 1), dp(a, 6), dp(a, 6)); maxLines = 2
     }
     fun navigation(a: Activity, active: String, open: (String) -> Unit) = LinearLayout(a).apply {
-        background = shape(a, SoulColors.panel, 22, SoulColors.line)
+        background = shape(a, SoulColors.panel, 14)
         setPadding(dp(a, 4), dp(a, 5), dp(a, 4), dp(a, 5))
         val selected = selected(active)
         for (tab in tabs) {
@@ -71,7 +73,7 @@ internal object ThinkTabChrome {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
                 minimumHeight = dp(a, 48); isFocusable = true; isClickable = true
                 contentDescription = tab.title; isSelected = activeTab
-                if (activeTab) background = shape(a, SoulColors.selected, 17)
+                if (activeTab) background = shape(a, SoulColors.selected, 10)
                 setOnClickListener { open(tab.entry) }
             }
             val tone = if (activeTab) SoulColors.text else SoulColors.muted
@@ -144,7 +146,7 @@ internal object ThinkImmersiveGesture {
 /** A shared fixed header/version and bottom nav around the existing activity content. */
 internal class ThinkAlbumChrome(
     private val activity: Activity, private val entry: String, title: String,
-    updater: UpdateManager, content: View, private val localTools: View? = null
+    updater: UpdateManager, content: View, private val localTools: View, private val photos: ViewGroup
 ) {
     private fun dp(n: Int) = ThinkTabChrome.dp(activity, n)
     val root = LinearLayout(activity).apply {
@@ -152,12 +154,12 @@ internal class ThinkAlbumChrome(
         setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                val side = dp(if (immersive) 0 else 16)
-                val vertical = dp(if (immersive) 0 else 8)
+                val side = dp(4)
+                val vertical = dp(4)
                 v.setPadding(side + b.left, vertical + b.top, side + b.right, vertical + b.bottom)
             } else {
-                val side = dp(if (immersive) 0 else 16)
-                val vertical = dp(if (immersive) 0 else 8)
+                val side = dp(4)
+                val vertical = dp(4)
                 @Suppress("DEPRECATION")
                 v.setPadding(side + insets.systemWindowInsetLeft, vertical + insets.systemWindowInsetTop,
                     side + insets.systemWindowInsetRight, vertical + insets.systemWindowInsetBottom)
@@ -170,7 +172,10 @@ internal class ThinkAlbumChrome(
         updater.recordInstalledVersion()
         addView(ThinkTabChrome.header(activity, title, { ThinkTabChrome.settings(activity, entry) },
             { updater.checkAndUpdate() }))
-        addView(ThinkTabChrome.version(activity, updater), LinearLayout.LayoutParams(-1, -2))
+        setBackgroundColor(SoulColors.bg)
+        setPadding(dp(6),0,dp(6),dp(4))
+        (localTools.parent as? ViewGroup)?.removeView(localTools)
+        addView(localTools,LinearLayout.LayoutParams(-1,-2))
     }
     private val nav = ThinkTabChrome.navigation(activity, entry) { next ->
         if (next != ThinkTabChrome.selected(entry)) ThinkTabChrome.open(activity, next)
@@ -182,19 +187,32 @@ internal class ThinkAlbumChrome(
     private var startX = 0f
     private var startY = 0f
     init {
-        root.addView(top)
-        root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(nav)
+        val stack=FrameLayout(activity)
+        root.addView(stack,LinearLayout.LayoutParams(-1,-1))
+        stack.addView(content,FrameLayout.LayoutParams(-1,-1))
+        stack.addView(top,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
+        stack.addView(nav,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        photos.clipToPadding=false
+        fun reserve(){
+            if(photos.paddingTop!=top.height||photos.paddingBottom!=nav.height)
+                photos.setPadding(0,top.height,0,nav.height)
+            if(immersive){
+                top.translationY=-top.height.toFloat()
+                nav.translationY=nav.height.toFloat()
+            }
+        }
+        top.addOnLayoutChangeListener{_,_,_,_,_,_,_,_,_->reserve()}
+        nav.addOnLayoutChangeListener{_,_,_,_,_,_,_,_,_->reserve()}
     }
     fun showBars() = setImmersive(false)
     private fun setImmersive(value: Boolean) {
         if (immersive == value) return
         immersive = value
-        val visibility = if (value) View.GONE else View.VISIBLE
-        top.visibility = visibility
-        nav.visibility = visibility
-        localTools?.visibility = visibility
-        root.requestApplyInsets()
+        for(bar in listOf(top,nav)){
+            val delta=if(!value)0f else if(bar===top)-bar.height.toFloat() else bar.height.toFloat()
+            bar.importantForAccessibility=if(value)View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            bar.animate().translationY(delta).setDuration(180).start()
+        }
     }
     fun observe(event: MotionEvent, scrolling: View?, enabled: Boolean = true) {
         when (event.actionMasked) {
@@ -210,7 +228,7 @@ internal class ThinkAlbumChrome(
             MotionEvent.ACTION_UP -> {
                 if (tracking && enabled) {
                     val target = ThinkImmersiveGesture.target(event.rawX - startX, event.rawY - startY, dp(44).toFloat())
-                    if (target != null) root.post { setImmersive(target) }
+                    if (target != null) root.post { setImmersive(target && photos.canScrollVertically(-1)) }
                 }
                 tracking = false
             }

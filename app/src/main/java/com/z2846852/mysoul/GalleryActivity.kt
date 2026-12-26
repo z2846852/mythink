@@ -19,7 +19,6 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.text.Editable
 import android.text.TextWatcher
-import android.util.LruCache
 import android.util.Size
 import android.view.Gravity
 import android.view.MotionEvent
@@ -30,9 +29,12 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.Executors
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
+import androidx.recyclerview.widget.RecyclerView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.viewpager2.widget.ViewPager2
+import com.bumptech.glide.Glide
+import com.bumptech.glide.signature.ObjectKey
+import com.bumptech.glide.load.engine.DiskCacheStrategy
 
 /** Read-only local gallery. Existing annotations are preserved as searchable history. */
 class GalleryActivity:Activity(){
@@ -43,7 +45,6 @@ class GalleryActivity:Activity(){
         val uri get()=Uri.parse(observation.uri)
     }
     private val worker=Executors.newSingleThreadExecutor()
-    private val previewWorker=Executors.newSingleThreadExecutor()
     private val galleryPrefs by lazy{getSharedPreferences("gallery_ui",MODE_PRIVATE)}
     private var columns=GalleryBrowseLayout.COLUMNS
     private var showDateOverlay=false
@@ -59,19 +60,23 @@ class GalleryActivity:Activity(){
     private var rangePick=false
     private var rangeStart:String?=null
     private var calendarPending=false
-    private val diskThumbs by lazy{GalleryThumbnailDisk(cacheDir)}
+    private var restoreOffset=0
     private var restoreKey:String?=null
     private var photoGesture=false
     private var pinching=false
     private var pinchSpan=0f
-    private val thumbs=ThreadPoolExecutor(2,2,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(512),ThreadPoolExecutor.DiscardOldestPolicy())
-    private val cache=object:LruCache<String,Bitmap>(24*1024*1024){override fun sizeOf(key:String,value:Bitmap)=value.byteCount}
     private lateinit var journal:GalleryJournal
     private lateinit var status:TextView
     private lateinit var selectionStatus:TextView
     private lateinit var search:EditText
     private lateinit var stateFilter:Spinner
-    private lateinit var grid:ListView
+    private class Holder(val host:FrameLayout):RecyclerView.ViewHolder(host)
+    private lateinit var grid:RecyclerView
+    private lateinit var rowsLayout:LinearLayoutManager
+    private val RecyclerView.firstVisiblePosition get()=rowsLayout.findFirstVisibleItemPosition().coerceAtLeast(0)
+    private val RecyclerView.lastVisiblePosition get()=rowsLayout.findLastVisibleItemPosition()
+    private fun RecyclerView.setSelectionFromTop(position:Int,y:Int)=rowsLayout.scrollToPositionWithOffset(position,y)
+    private val timeFormat=java.time.format.DateTimeFormatter.ofPattern("HH:mm")
     private lateinit var browseHeader:LinearLayout
     private lateinit var calendarButton:Button
     private lateinit var searchPanel:LinearLayout
@@ -183,7 +188,7 @@ class GalleryActivity:Activity(){
     private var indexProgress=""
     private var indexListener:(()->Unit)?=null
     private var pendingRegion:List<Item>?=null
-    private lateinit var adapter:BaseAdapter
+    private lateinit var adapter:RecyclerView.Adapter<Holder>
     private var all=emptyList<Item>()
     private var visible=emptyList<Item>()
     private var marks=emptyMap<String,GalleryMark>()
@@ -315,11 +320,12 @@ class GalleryActivity:Activity(){
         selectionStatus=label("点击日历中的日期查看照片").apply{textSize=12f;setPadding(dp(5),dp(3),dp(5),dp(3))}
         browseHeader.addView(selectionStatus)
         val viewport=FrameLayout(this)
-        grid=object:ListView(this){
+        rowsLayout=LinearLayoutManager(this)
+        grid=object:RecyclerView(this){
             override fun dispatchTouchEvent(event:MotionEvent):Boolean{
                 when(event.actionMasked){
                     MotionEvent.ACTION_DOWN->{
-                        photoGesture=pointToPosition(event.x.toInt(),event.y.toInt())>0
+                        photoGesture=findChildViewUnder(event.x,event.y)?.let{getChildAdapterPosition(it)>0}==true
                         pinching=false;pinchSpan=0f
                     }
                     MotionEvent.ACTION_POINTER_DOWN->if(photoGesture&&event.pointerCount==2){
@@ -349,9 +355,10 @@ class GalleryActivity:Activity(){
                 return super.dispatchTouchEvent(event)
             }
         }.apply{
-            divider=null;dividerHeight=0;isVerticalScrollBarEnabled=false
-            cacheColorHint=Color.TRANSPARENT;clipToPadding=false
-            addHeaderView(browseHeader,null,false)
+            layoutManager=rowsLayout
+            itemAnimator=null
+            isVerticalScrollBarEnabled=false
+            clipToPadding=false
         }
         viewport.addView(grid,FrameLayout.LayoutParams(-1,-1))
         topButton=button("↑"){returnToTop()}.apply{
@@ -369,7 +376,6 @@ class GalleryActivity:Activity(){
                 hint=visible.getOrNull(index)?.date.orEmpty()+" · "+(if(visible.isEmpty())0 else index+1)+"/"+visible.size
                 val now=android.os.SystemClock.uptimeMillis()
                 if(photoRows.isNotEmpty()&&(finished||offset!=lastSeekOffset&&now-lastSeek>=65)){
-                    if(target.position!=lastSeekRow)thumbs.queue.clear()
                     lastSeek=now;lastSeekRow=target.position;lastSeekOffset=offset
                     grid.setSelectionFromTop(target.position,-target.inset)
                 }
@@ -379,18 +385,44 @@ class GalleryActivity:Activity(){
         }
         viewport.addView(fastScroll,FrameLayout.LayoutParams(dp(104),-1,Gravity.END).apply{topMargin=dp(6);bottomMargin=dp(72)})
         root.addView(viewport,LinearLayout.LayoutParams(-1,0,1f))
-        adapter=object:BaseAdapter(){
-            override fun getCount()=photoRows.size
-            override fun getItem(position:Int)=photoRows[position]
-            override fun getItemId(position:Int)=position.toLong()
-            override fun getViewTypeCount()=2
-            override fun getItemViewType(position:Int)=if(photoRows[position].header)0 else 1
-            override fun getView(position:Int,convertView:View?,parent:ViewGroup?):View{
+        adapter=object:RecyclerView.Adapter<Holder>(){
+            override fun getItemCount()=photoRows.size+1
+            override fun getItemViewType(position:Int)=when{
+                position==0->2
+                photoRows[position-1].header->0
+                else->1
+            }
+            override fun onCreateViewHolder(parent:ViewGroup,viewType:Int)=Holder(FrameLayout(parent.context).apply {
+                layoutParams=RecyclerView.LayoutParams(-1,-2)
+            })
+            override fun onBindViewHolder(holder:Holder,position:Int){
+                val host=holder.host
+                if(position==0){
+                    if(browseHeader.parent!==host){
+                        (browseHeader.parent as? ViewGroup)?.removeView(browseHeader)
+                        host.addView(browseHeader,FrameLayout.LayoutParams(-1,-2))
+                    }
+                    return
+                }
+                val old=host.getChildAt(0)
+                val next=rowView(position-1,old)
+                if(next!==old){host.removeAllViews();host.addView(next)}
+            }
+            override fun onViewRecycled(holder:Holder){
+                if(holder.itemViewType!=1)return
+                val row=holder.host.getChildAt(0) as? LinearLayout?:return
+                for(i in 0 until row.childCount){
+                    val tile=row.getChildAt(i) as? FrameLayout?:continue
+                    val image=tile.getChildAt(0) as? ImageView?:continue
+                    requests.clear(image);image.tag=null
+                }
+            }
+            private fun rowView(position:Int,convertView:View?):View{
                 val spec=photoRows[position]
                 if(spec.header){
                     val header=(convertView as? TextView)?:label("").apply{
                         gravity=Gravity.CENTER_VERTICAL;setTypeface(typeface,Typeface.BOLD);textSize=13f
-                        layoutParams=AbsListView.LayoutParams(-1,dp(40))
+                        layoutParams=FrameLayout.LayoutParams(-1,dp(40))
                     }
                     header.text=visible[spec.start].date+"   ·   "+spec.count+" 项"
                     header.contentDescription=header.text
@@ -400,7 +432,7 @@ class GalleryActivity:Activity(){
                 val width=galleryRowWidth()
                 val gap=galleryRowGap()
                 val edge=GalleryBrowseLayout.tileEdge(width,columns,gap)
-                row.layoutParams=AbsListView.LayoutParams(-1,edge+gap)
+                row.layoutParams=FrameLayout.LayoutParams(-1,edge+gap)
                 while(row.childCount>columns)row.removeViewAt(row.childCount-1)
                 for(column in 0 until columns){
                     val item=if(column<spec.count)visible.getOrNull(spec.start+column)else null
@@ -419,10 +451,8 @@ class GalleryActivity:Activity(){
             }
         }
         grid.adapter=adapter
-        grid.setItemsCanFocus(true)
-        grid.setOnScrollListener(object:AbsListView.OnScrollListener{
-            override fun onScrollStateChanged(view:AbsListView?,state:Int){}
-            override fun onScroll(view:AbsListView?,firstVisibleItem:Int,visibleItemCount:Int,totalItemCount:Int){updateBrowseChrome()}
+        grid.addOnScrollListener(object:RecyclerView.OnScrollListener(){
+            override fun onScrolled(recyclerView:RecyclerView,dx:Int,dy:Int){updateBrowseChrome()}
         })
         stateFilter.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
             override fun onNothingSelected(parent:AdapterView<*>?){}
@@ -433,7 +463,7 @@ class GalleryActivity:Activity(){
             override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){queueSearch()}
             override fun afterTextChanged(s:Editable?){}
         })
-        appChrome=ThinkAlbumChrome(this,ThinkLastTab.GALLERY,"相册",updater,root,fixedTools)
+        appChrome=ThinkAlbumChrome(this,ThinkLastTab.GALLERY,"相册",updater,root,fixedTools,grid)
         setContentView(appChrome.root);appChrome.root.requestApplyInsets()
         val imageUris=linkedSetOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
         val videoUris=linkedSetOf(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
@@ -451,7 +481,7 @@ class GalleryActivity:Activity(){
         val gap=galleryRowGap()
         val photoHeight=GalleryBrowseLayout.tileEdge(galleryRowWidth(),columns,gap)+gap
         val headerHeight=maxOf(1,browseHeader.height,browseHeader.measuredHeight)
-        val viewport=(grid.height-grid.listPaddingTop-grid.listPaddingBottom).coerceAtLeast(0)
+        val viewport=(grid.height-grid.paddingTop-grid.paddingBottom).coerceAtLeast(0)
         val key=listOf(headerHeight,dp(40),photoHeight,viewport)
         val cached=scrollGeometry
         if(cached!=null&&scrollGeometryRows===photoRows&&scrollGeometryKey==key)return cached
@@ -466,10 +496,10 @@ class GalleryActivity:Activity(){
         if(next==columns||!::adapter.isInitialized)return
         val first=grid.firstVisiblePosition
         val anchor=anchorIndex()
-        val offset=grid.getChildAt(0)?.top?:0
+        val offset=rowsLayout.findViewByPosition(grid.firstVisiblePosition)?.top?:0
         columns=next;galleryPrefs.edit().putInt("columns",columns).apply()
-        rebuildRows();thumbs.queue.clear();adapter.notifyDataSetChanged()
-        grid.setSelectionFromTop(if(first==0)0 else GalleryBrowseLayout.rowFor(photoRows,anchor)+1,if(first==0)offset else 0)
+        rebuildRows();adapter.notifyDataSetChanged()
+        grid.setSelectionFromTop(if(first==0)0 else GalleryBrowseLayout.rowFor(photoRows,anchor)+1,offset-grid.paddingTop)
     }
     private fun chooseColumns(){
         val levels=GalleryBrowseLayout.DENSITIES
@@ -478,6 +508,10 @@ class GalleryActivity:Activity(){
             changeColumns(levels[i]);dialog.dismiss()
         }.setNegativeButton("取消",null).show()
     }
+    private val requests by lazy { Glide.with(this@GalleryActivity) }
+    private fun thumb(item:Item,size:Int)=requests.asBitmap().load(item.uri)
+        .signature(ObjectKey(item.key)).override(size,size).dontTransform()
+        .diskCacheStrategy(DiskCacheStrategy.RESOURCE).dontAnimate()
     private fun bindTile(item:Item,existing:FrameLayout?,edge:Int):FrameLayout{
                 val key=item.key;val mark=marks[key]?:GalleryMark()
                 val tile=existing?:FrameLayout(this@GalleryActivity).apply{
@@ -487,9 +521,9 @@ class GalleryActivity:Activity(){
                 val image=tile.getChildAt(0) as ImageView;val caption=tile.getChildAt(1) as TextView
                 val thumbEdge=GalleryBrowseLayout.thumbnailEdge(edge)
                 val cacheKey=key+"#"+thumbEdge
-                if(image.tag!=cacheKey){image.tag=cacheKey;image.setImageDrawable(null)}
+                if(image.tag!=cacheKey){image.tag=cacheKey;thumb(item,thumbEdge).into(image)}
                 image.alpha=1f
-                val time=if(item.time>0)Instant.ofEpochMilli(item.time).atZone(ZoneId.systemDefault()).toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) else "未知时间"
+                val time=if(item.time>0)Instant.ofEpochMilli(item.time).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFormat) else "未知时间"
                 val marker=(if(mark.favorite)"★ " else "")+(if(item.video)"▶ " else "")
                 val dateText=if(GalleryBrowseLayout.showOverlay(showDateOverlay,columns)){
                     if(day!=null||groupDates)time else if(columns<=3)item.date+" "+time else item.date.takeLast(5)
@@ -500,35 +534,24 @@ class GalleryActivity:Activity(){
                 caption.maxLines=if(columns<=3)2 else 1
                 caption.setPadding(dp(2),dp(1),dp(2),dp(1))
                 tile.contentDescription=item.name+" · "+item.date+" "+time+" · "+categoryNames[item.kind.ordinal+1]
-                val bmp=cache.get(cacheKey)
-                if(bmp!=null)image.setImageBitmap(bmp)else if(!thumbs.isShutdown)thumbs.execute{
-                    val loaded=runCatching{
-                        diskThumbs.get(cacheKey)?:thumbnail(item,thumbEdge)?.let{raw->
-                            val side=maxOf(raw.width,raw.height)
-                            val resized=if(side<=thumbEdge)raw else Bitmap.createScaledBitmap(raw,(raw.width.toLong()*thumbEdge/side).toInt().coerceAtLeast(1),(raw.height.toLong()*thumbEdge/side).toInt().coerceAtLeast(1),true).also{if(it!==raw)raw.recycle()}
-                            diskThumbs.put(cacheKey,resized);resized
-                        }
-                    }.getOrNull()
-                    if(loaded!=null&&!Thread.currentThread().isInterrupted){cache.put(cacheKey,loaded);runOnUiThread{if(!destroyed&&image.tag==cacheKey)image.setImageBitmap(loaded)}}
-                }
                 tile.visibility=View.VISIBLE
                 tile.isClickable=true;tile.isFocusable=true
-                tile.setOnClickListener{preview(item)}
+                tile.setOnClickListener{preview(item,thumbEdge)}
                 tile.setOnLongClickListener(null)
         return tile
     }
     private fun updateBrowseChrome(){
         if(!::topButton.isInitialized||!::grid.isInitialized)return
         val first=grid.firstVisiblePosition
-        val headerTop=if(first==0)grid.getChildAt(0)?.top?:0 else 0
+        val headerTop=if(first==0)rowsLayout.findViewByPosition(grid.firstVisiblePosition)?.top?:0 else 0
         val showTop=GalleryBrowseLayout.showReturn(first,headerTop,dp(64))
         topButton.visibility=if(showTop)View.VISIBLE else View.GONE
         val index=anchorIndex()
         val date=visible.getOrNull(index)?.date
         if(::fastScroll.isInitialized){
             val geometry=galleryScrollGeometry()
-            val child=grid.getChildAt(0)
-            val offset=geometry.currentOffset(first,grid.listPaddingTop-(child?.top?:grid.listPaddingTop))
+            val child=rowsLayout.findViewByPosition(grid.firstVisiblePosition)
+            val offset=geometry.currentOffset(first,grid.paddingTop-(child?.top?:grid.paddingTop))
             val fraction=when{
                 child==null||!grid.canScrollVertically(-1)->0f
                 !grid.canScrollVertically(1)->1f
@@ -538,7 +561,7 @@ class GalleryActivity:Activity(){
             fastScroll.update(fraction,date.orEmpty()+" · "+(if(visible.isEmpty())0 else index+1)+"/"+visible.size)
         }
     }
-    private fun returnToTop(){grid.setSelectionFromTop(0,0);grid.post{updateBrowseChrome()}}
+    private fun returnToTop(){appChrome.showBars();grid.setSelectionFromTop(0,0);grid.post{updateBrowseChrome()}}
     private fun galleryMenu(title:String,vararg entries:Pair<String,()->Unit>){
         AlertDialog.Builder(this).setTitle(title).setItems(entries.map{it.first}.toTypedArray()){_,i->entries[i].second()}
             .setNegativeButton("关闭",null).show()
@@ -608,7 +631,8 @@ class GalleryActivity:Activity(){
         baseByDay=emptyMap();phoneMarks=emptyMap();indexedDays=emptyList();baseDays=emptyList()
         if(::calendar.isInitialized)putCalendar(calendar,baseDays,"相册日历")
         filteredCalendar?.let{putCalendar(it,baseDays,"筛选日历")}
-        thumbs.queue.clear();cache.evictAll();adapter.notifyDataSetChanged();mediaDirty=true
+        worker.execute{volumeIndex=emptyMap();orderedIndex=emptyList()}
+        adapter.notifyDataSetChanged();mediaDirty=true
     }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
@@ -616,17 +640,62 @@ class GalleryActivity:Activity(){
         if(requestCode==7193){waitingLocation=false;startAdvanced()}
         if(requestCode==7194){val items=pendingRegion;pendingRegion=null;if(items!=null&&granted(Manifest.permission.ACCESS_MEDIA_LOCATION))startIndex(items,true)else toast("未授权原始位置信息") }
     }
+    // Only the serial media worker touches these snapshots. Never reuse a partial grant.
+    private data class Volume(val version:String,val generation:Long,val zone:ZoneId,val items:Map<Long,Item>)
+    private var volumeIndex=emptyMap<Pair<String,Boolean>,Volume>()
     private fun scan():List<Item>{
+        if(Build.VERSION.SDK_INT>=30&&fullAccess()){
+            try{
+                val next=mutableMapOf<Pair<String,Boolean>,Volume>()
+                val zone=ZoneId.systemDefault()
+                val volumes=MediaStore.getExternalVolumeNames(this)
+                for(name in volumes){
+                    val version=checkNotNull(MediaStore.getVersion(this,name))
+                    val generation=MediaStore.getGeneration(this,name)
+                    for(video in listOf(false,true)){
+                        val key=name to video
+                        val old=volumeIndex[key]?.takeIf{GalleryBrowseLayout.reusable(it.version,version,it.generation,generation,it.zone==zone)}
+                        if(old!=null&&old.generation==generation){next[key]=old;continue}
+                        val delta=queryMedia(name,video,old?.generation)
+                        val map=old?.items?.toMutableMap()?:mutableMapOf()
+                        for(item in delta)map[ContentUris.parseId(item.uri)]=item
+                        if(old!=null){
+                            // A generation delta excludes deletions. Reconcile IDs without reading all metadata.
+                            val uri=if(video)MediaStore.Video.Media.getContentUri(name)else MediaStore.Images.Media.getContentUri(name)
+                            val live=HashSet<Long>()
+                            checkNotNull(contentResolver.query(uri,arrayOf("_id"),null,null,null)).use{c->
+                                while(c.moveToNext())live.add(c.getLong(0))
+                            }
+                            map.keys.retainAll(live)
+                            check(map.size==live.size)
+                        }
+                        next[key]=Volume(version,generation,zone,map)
+                    }
+                }
+                val unchanged=next.size==volumeIndex.size&&next.isNotEmpty()&&next.all{volumeIndex[it.key]===it.value}
+                if(unchanged)return orderedIndex
+                val result=ordered(next.values.flatMap{it.items.values})
+                orderedIndex=result;volumeIndex=next
+                return result
+            }catch(_:Exception){ /* Providers without generation support use the full query. */ }
+        }
+        volumeIndex=emptyMap();orderedIndex=emptyList()
+        return ordered(queryMedia(null,null,null))
+    }
+    private var orderedIndex=emptyList<Item>()
+    private fun ordered(items:List<Item>)=items.sortedWith(compareByDescending<Item>{it.time}.thenByDescending{it.observation.addedSeconds}.thenBy{it.key})
+    private fun queryMedia(volumeName:String?,onlyVideo:Boolean?,after:Long?):List<Item>{
         if(!canRead())return emptyList()
         val result=ArrayList<Item>()
         for(video in listOf(false,true)){
+            if(onlyVideo!=null&&video!=onlyVideo)continue
             if(Build.VERSION.SDK_INT>=33&&!granted(if(video)Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_MEDIA_IMAGES)&&!(Build.VERSION.SDK_INT>=34&&granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)))continue
             val collection=if(Build.VERSION.SDK_INT>=29){
-                if(video)MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)else MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                if(video)MediaStore.Video.Media.getContentUri(volumeName?:MediaStore.VOLUME_EXTERNAL)else MediaStore.Images.Media.getContentUri(volumeName?:MediaStore.VOLUME_EXTERNAL)
             }else if(video)MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             val projection=mutableListOf("_id","_display_name","bucket_display_name","datetaken","date_added","date_modified","_size")
             if(Build.VERSION.SDK_INT>=29){projection.add("volume_name");projection.add("relative_path")}
-            contentResolver.query(collection,projection.toTypedArray(),null,null,null)?.use{c->
+            contentResolver.query(collection,projection.toTypedArray(),after?.let{"generation_modified > ?"},after?.let{arrayOf(it.toString())},null)?.use{c->
                 while(c.moveToNext()){
                     val volume=if(Build.VERSION.SDK_INT>=29)c.getString(7)else null
                     val source=if(Build.VERSION.SDK_INT>=29&&!volume.isNullOrBlank()){
@@ -643,7 +712,7 @@ class GalleryActivity:Activity(){
                 }
             }?:error("MediaStore query failed")
         }
-        return result.sortedWith(compareByDescending<Item>{it.time}.thenByDescending{it.observation.addedSeconds}.thenBy{it.key})
+        return result
     }
     @Suppress("DEPRECATION")
     private fun thumbnail(item:Item,edge:Int):Bitmap?=if(Build.VERSION.SDK_INT>=29)contentResolver.loadThumbnail(item.uri,Size(edge,edge),null)
@@ -651,6 +720,10 @@ class GalleryActivity:Activity(){
     else MediaStore.Images.Thumbnails.getThumbnail(contentResolver,ContentUris.parseId(item.uri),MediaStore.Images.Thumbnails.MINI_KIND,null)
     private fun refresh(){
         if(busy||destroyed)return
+        if(restoreKey==null&&grid.firstVisiblePosition>0){
+            restoreKey=visible.getOrNull(anchorIndex())?.key
+            restoreOffset=(rowsLayout.findViewByPosition(grid.firstVisiblePosition)?.top?:grid.paddingTop)-grid.paddingTop
+        }
         mediaDirty=false;lastPermissionState=permissions().joinToString(","){granted(it).toString()}
         status.visibility=View.VISIBLE
         filterRun++;advancedRunning=false
@@ -675,7 +748,7 @@ class GalleryActivity:Activity(){
                     prepared
                 },{readingError="读取失败，请检查媒体权限";null})
                 if(data.isFailure){
-                    all=emptyList();marks=emptyMap();phoneMarks=emptyMap();cache.evictAll()
+                    all=emptyList();marks=emptyMap();phoneMarks=emptyMap()
                 }
                 applyBrowse(prepared?.takeIf{it.input==browseInput()}?:prepareBrowse(all,marks,browseInput()))
                 if(advancedEnabled&&criteria.active&&!advancedRunning)startAdvanced()
@@ -797,7 +870,7 @@ class GalleryActivity:Activity(){
     private fun toggleCalendarCategory(index:Int){
         if(busy||waitingLocation)return
         categories=GalleryBrowseLayout.toggle(categories,index)
-        thumbs.queue.clear()
+
         redrawCalendarCategories()
         renderDay()
     }
@@ -855,7 +928,7 @@ class GalleryActivity:Activity(){
     }
     private fun setScope(next:GalleryDateScope){
         if(busy||destroyed)return
-        scope=next;calendarOpen=!next.active;restoreKey=null;categories=emptySet();thumbs.queue.clear()
+        scope=next;calendarOpen=!next.active;restoreKey=null;categories=emptySet();
         redrawCalendarCategories()
         if(!globalFilter){filterRun++;advancedRunning=false;matchedKeys=null;matchedScope=null}
         syncCalendar();renderDay();returnToTop()
@@ -1152,7 +1225,8 @@ class GalleryActivity:Activity(){
         if(visible.isNotEmpty())restoreKey?.let{key->
             restoreKey=null
             val index=visible.indexOfFirst{it.key==key}
-            if(index>=0)grid.post{grid.setSelectionFromTop(GalleryBrowseLayout.rowFor(photoRows,index)+1,0)}
+            val offset=restoreOffset;restoreOffset=0
+            if(index>=0)grid.setSelectionFromTop(GalleryBrowseLayout.rowFor(photoRows,index)+1,offset)
         }
     }
     private fun openDay(key:String){
@@ -1214,94 +1288,119 @@ class GalleryActivity:Activity(){
         else dialog.setItems(dates.toTypedArray()){_,i->dates.getOrNull(i)?.let{setScope(GalleryDateScope(day=it))}}
         dialog.show()
     }
-    private fun preview(item:Item){
+    private fun preview(item:Item,thumbEdge:Int){
+        if(openPreview!=null)return
+        val pages=visible
+        val initial=pages.indexOfFirst{it.key==item.key}
+        if(initial<0)return
         val dialog=GalleryViewerDialog(this)
         openPreview=dialog
-        val panel=dialog.panel
-        val toolbar=dialog.toolbar
-        toolbar.addView(button("‹"){dialog.dismiss()}.apply{contentDescription="返回相册"},LinearLayout.LayoutParams(dp(48),dp(48)))
-        toolbar.addView(label(item.name).apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,dp(48),1f))
-        val media=dialog.media
-        val info=label("").apply{textSize=12f;setTextColor(SoulColors.text);setBackgroundColor(SoulColors.bg)}
-        var detail=if(item.video)"原视频" else "正在读取原图…"
-        fun updateInfo(){
-            val mark=marks[item.key]?:GalleryMark()
-            val tags=mark.tags.sorted().joinToString("、")
-            val note=photoNotes.getString(item.key,null).orEmpty()
-            info.text=listOf(item.date+(if(item.fallback)"（入库时间）" else ""),item.album,detail,
-                tags.takeIf{it.isNotBlank()},note.takeIf{it.isNotBlank()}).filterNotNull().joinToString(" · ")
-            info.maxLines=3
-            info.ellipsize=android.text.TextUtils.TruncateAt.END
+        val pager=ViewPager2(this)
+        val title=label("").apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
+        val info=label("").apply{maxLines=3;textSize=12f;setTextColor(SoulColors.muted)}
+        val bar=dialog.toolbar
+        bar.addView(button("‹"){dialog.dismiss()}.apply{contentDescription="返回相册"},LinearLayout.LayoutParams(dp(48),dp(48)))
+        bar.addView(title,LinearLayout.LayoutParams(0,dp(48),1f))
+        var playing:VideoView?=null
+        fun stop(){playing?.stopPlayback();playing=null}
+        bar.addView(button("打开原件"){
+            val current=pages[pager.currentItem]
+            playing?.pause()
+            runCatching{startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(current.uri,if(current.video)"video/*" else "image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))}
+                .onFailure{toast("无法打开原件")}
+        })
+        dialog.media.addView(pager,FrameLayout.LayoutParams(-1,-1))
+        dialog.panel.addView(info)
+        val controls=LinearLayout(this)
+        val back=button("上一张"){pager.setCurrentItem(pager.currentItem-1,true)}
+        val next=button("下一张"){pager.setCurrentItem(pager.currentItem+1,true)}
+        for(b in listOf(back,next))controls.addView(b,LinearLayout.LayoutParams(0,dp(48),1f))
+        dialog.panel.addView(controls)
+        val edge=maxOf(resources.displayMetrics.widthPixels,resources.displayMetrics.heightPixels).coerceIn(1080,2560)
+        val videos=mutableMapOf<Int,VideoView>()
+        var active=initial
+        fun play(){
+            val video=videos[active]?:return
+            if(video===playing||!dialog.isShowing)return
+            stop()
+            playing=video
+            video.setVideoURI(pages[active].uri)
+            video.start()
         }
-        val video=if(item.video)VideoView(this) else null
-        toolbar.addView(button("打开原件"){
-            runCatching{
-                if(video?.isPlaying==true)video.pause()
-                startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(item.uri,if(item.video)"video/*" else "image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-            }.onFailure{toast("无法打开原件")}
-        },LinearLayout.LayoutParams(-2,dp(48)))
-        panel.addView(info,LinearLayout.LayoutParams(-1,-2))
-        val nextRow=LinearLayout(this)
-        listOf(-1 to "上一张",1 to "下一张").forEach{(direction,name)->
-            nextRow.addView(button(name){
-                val index=visible.indexOfFirst{it.key==item.key}
-                if(index>=0)visible.getOrNull(index+direction)?.let{next->dialog.dismiss();preview(next)}
-            }.apply{
-                isEnabled=visible.getOrNull(visible.indexOfFirst{it.key==item.key}+direction)!=null
-            },LinearLayout.LayoutParams(0,dp(48),1f))
-        }
-        panel.addView(nextRow)
-        updateInfo()
-        var load:java.util.concurrent.Future<*>?=null
-        if(video!=null){
-            media.addView(video,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
-            val controller=MediaController(this)
-            video.setMediaController(controller)
-            controller.setAnchorView(video)
-            video.setOnPreparedListener{video.start()}
-            video.setOnErrorListener{_,_,_->detail="视频播放失败，可使用其他应用打开";updateInfo();true}
-            video.setVideoURI(item.uri)
-        }else{
-            val image=GalleryZoomImage(this).apply{
-                contentDescription=item.name
-                onNavigate={direction->
-                    val index=visible.indexOfFirst{it.key==item.key}
-                    if(index>=0)visible.getOrNull(index+direction)?.let{next->dialog.dismiss();preview(next)}
-                }
-            }
-            media.addView(image,FrameLayout.LayoutParams(-1,-1))
-            val loading=label("正在读取原图…").apply{gravity=Gravity.CENTER}
-            media.addView(loading,FrameLayout.LayoutParams(-1,-1))
-            load=previewWorker.submit{
-                val decoded=runCatching{GalleryOriginalImage.decode(contentResolver,item.uri)}.getOrNull()
-                runOnUiThread{
-                    if(!destroyed&&dialog.isShowing){
-                        if(decoded==null){loading.text="原图读取失败，可使用其他应用打开";detail="读取失败"}
-                        else{
-                            image.setImageBitmap(decoded.bitmap);loading.visibility=View.GONE
-                            detail=decoded.width.toString()+" × "+decoded.height+(if(decoded.sampled)" · 高清预览" else " · 原图")
-                        }
-                        updateInfo()
-                    }
-                }
+        class Slide(val frame:FrameLayout):RecyclerView.ViewHolder(frame){
+            val photo=GalleryZoomImage(this@GalleryActivity)
+            var index=-1
+            fun clear(){
+                videos.remove(index)?.let{if(it===playing)stop() else it.stopPlayback()}
+                requests.clear(photo)
+                photo.setImageBitmap(null)
+                frame.removeAllViews()
             }
         }
+        pager.adapter=object:RecyclerView.Adapter<Slide>(){
+            override fun getItemCount()=pages.size
+            override fun onCreateViewHolder(parent:ViewGroup,viewType:Int)=Slide(FrameLayout(parent.context).apply{
+                layoutParams=RecyclerView.LayoutParams(-1,-1)
+            })
+            override fun onViewRecycled(holder:Slide){holder.clear()}
+            override fun onBindViewHolder(holder:Slide,position:Int){
+                holder.clear()
+                holder.index=position
+                val current=pages[position]
+                if(current.video){
+                    val video=VideoView(this@GalleryActivity)
+                    videos[position]=video
+                    holder.frame.addView(video,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
+                    val controller=MediaController(this@GalleryActivity)
+                    video.setMediaController(controller);controller.setAnchorView(video)
+                    video.setOnErrorListener{_,_,_->toast("视频播放失败，请打开原件");true}
+                    if(position==active)play()
+                }else{
+                    holder.frame.addView(holder.photo,FrameLayout.LayoutParams(-1,-1))
+                    holder.photo.contentDescription=current.name
+                    requests.asBitmap().load(current.uri).signature(ObjectKey(current.key))
+                        .override(edge,edge).fitCenter().diskCacheStrategy(DiskCacheStrategy.NONE)
+                        .thumbnail(thumb(current,thumbEdge)).dontAnimate()
+                        .error(android.R.drawable.ic_menu_report_image).into(holder.photo)
+                }
+            }
+        }
+        fun show(index:Int){
+            if(active!=index)stop()
+            active=index
+            val current=pages[index]
+            title.text=current.name
+            info.text=listOf((index+1).toString()+" / "+pages.size,current.date+(if(current.fallback)"（入库时间）" else ""),
+                current.album,marks[current.key]?.tags?.sorted()?.joinToString("、").orEmpty(),
+                photoNotes.getString(current.key,null).orEmpty()).filter{it.isNotBlank()}.joinToString(" · ")
+            back.isEnabled=index>0;next.isEnabled=index<pages.lastIndex
+            play()
+        }
+        pager.offscreenPageLimit=1
+        pager.setCurrentItem(initial,false)
+        pager.registerOnPageChangeCallback(object:ViewPager2.OnPageChangeCallback(){
+            override fun onPageSelected(position:Int){show(position)}
+        })
         dialog.setOnDismissListener{
+            stop()
+            pager.adapter=null
             if(openPreview===dialog)openPreview=null
-            load?.cancel(true);video?.stopPlayback()
-            val index=visible.indexOfFirst{it.key==item.key}
-            if(index>=0){
-                val row=GalleryBrowseLayout.rowFor(photoRows,index)+1
-                if(row !in grid.firstVisiblePosition..grid.lastVisiblePosition)grid.setSelectionFromTop(row,0)
+            if(!destroyed){
+                val index=visible.indexOfFirst{it.key==pages[active].key}
+                if(index>=0){
+                    val row=GalleryBrowseLayout.rowFor(photoRows,index)+1
+                    if(row !in grid.firstVisiblePosition..grid.lastVisiblePosition)grid.setSelectionFromTop(row,0)
+                }
             }
         }
         dialog.show()
+        show(initial)
     }
     private fun toast(text:String)=Toast.makeText(this,text,Toast.LENGTH_SHORT).show()
     override fun onDestroy(){
         mediaHandler.removeCallbacks(refreshOnExternalChange)
         mediaHandler.removeCallbacks(searchDebounce)
-        destroyed=true;revision++;filterRun++;cancelIndex=true;indexWorker.shutdownNow();thumbs.shutdownNow();previewWorker.shutdownNow();cache.evictAll()
+        destroyed=true;revision++;filterRun++;cancelIndex=true;indexWorker.shutdownNow();openPreview?.dismiss()
         runCatching{contentResolver.unregisterContentObserver(mediaObserver)}
         filteredCalendar?.let{it.onDaySelected=null;(it.parent as? ViewGroup)?.removeView(it);it.destroy()}
         if(::calendar.isInitialized){calendar.onDaySelected=null;(calendar.parent as? ViewGroup)?.removeView(calendar);calendar.destroy()}
@@ -1309,4 +1408,3 @@ class GalleryActivity:Activity(){
         worker.execute{journal.close()};worker.shutdown();super.onDestroy()
     }
 }
-

@@ -5,6 +5,17 @@ global.window=global;global.document={getElementById:id=>els[id]??={getContext:(
 global.devicePixelRatio=2;global.requestAnimationFrame=()=>1;global.addEventListener=noop
 eval(fs.readFileSync('app/src/main/assets/atlas3d.html','utf8').split('<script>')[1].split('</script>')[0]+ `
 const freshFixture=raw=>{original=null;db=null;return receiveAtlas(raw)}
+{
+ const events=[{source:'human',status:'NO',reviewed_at:'2026-01-03',note:'<raw>'},{source:'human',status:'NO',reviewed_at:'2026-01-02'},{source:'human',status:'OK',reviewed_at:'2026-01-01'}]
+ assert(!changePair({reviewHistory:events.slice(0,2)}))
+ assert(!changePair({reviewHistory:[events[0],{...events[2],source:'legacy'}]}))
+ assert(freshFixture(JSON.stringify({origin:'My Diary',nodes:[{id:'ch',title:'Example',kind:'CLAIM',reviewHistory:events,summary:'lead text',sources:[{quote:'test source'}]}]})))
+ changeView();assert($('modal').innerHTML.includes('&#60;raw&#62;'));assert(!$('modal').innerHTML.includes('<raw>'))
+ changePick(0);assert.equal(focus.id,'ch')
+ assert($('card').innerHTML.indexOf('lead text')<$('card').innerHTML.indexOf('备注与复核'))
+ assert($('card').innerHTML.includes('判断变化'))
+ console.log('PASS human decision changes, repeated verdicts, source isolation, escaping and navigation')
+}
 // Phone-only life lens exercises actual UI entry, facet drill-down, source and return.
 {
  const h='local-life:v1:facet-money',r='local-life:v1:passage-x',f='local-life:v1:forecast'

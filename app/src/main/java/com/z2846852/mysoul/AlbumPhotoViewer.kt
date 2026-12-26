@@ -29,6 +29,7 @@ internal class AlbumPhotoViewer(
     private val hasMore: () -> Boolean = { false },
     private val requestMore: (() -> Unit)? = null,
     private val total: () -> Int = count,
+    private val cachedPreview:(String)->Bitmap?={null},
     private val review: ((Int) -> Unit)? = null
 ) {
     private val cursor = AlbumViewerCursor(start)
@@ -151,7 +152,9 @@ internal class AlbumPhotoViewer(
         release()
         buttons()
         image.contentDescription = slide.label + " · 电脑预览图"
-        status.visibility = View.VISIBLE
+        val cached=cachedPreview(slide.id)
+        image.setImageBitmap(cached)
+        status.visibility = if(cached==null) View.VISIBLE else View.GONE
         status.text = "正在读取预览…"
         status.setOnClickListener(null)
         status.isClickable = false
@@ -172,6 +175,7 @@ internal class AlbumPhotoViewer(
                     image.setImageBitmap(it)
                     status.visibility = View.GONE
                 }, {
+                    status.visibility = View.VISIBLE
                     status.text = "读取失败 · 点此重试"
                     status.setPadding(dp(16), dp(16), dp(16), dp(16))
                     status.setOnClickListener { display() }

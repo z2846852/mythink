@@ -45,9 +45,16 @@ internal class GalleryZoomImage(context:Context):ImageView(context){
     })
     init{scaleType=ScaleType.MATRIX;isClickable=true;isFocusable=true}
     override fun setImageBitmap(bm:Bitmap?){
+        val previous=zoom
+        val oldWidth=bitmapWidth
+        val oldHeight=bitmapHeight
+        val oldTransform=Matrix(transform)
         super.setImageBitmap(bm)
         bitmapWidth=bm?.width?.toFloat()?:0f;bitmapHeight=bm?.height?.toFloat()?:0f
-        reset()
+        if(previous>1f&&bm!=null&&oldWidth>0&&oldHeight>0){
+            oldTransform.preScale(oldWidth/bitmapWidth,oldHeight/bitmapHeight)
+            transform.set(oldTransform);clamp()
+        }else reset()
     }
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){super.onSizeChanged(w,h,oldw,oldh);reset()}
     private fun reset(){
@@ -65,6 +72,8 @@ internal class GalleryZoomImage(context:Context):ImageView(context){
         transform.postTranslate(dx,dy);imageMatrix=transform
     }
     override fun onTouchEvent(event:MotionEvent):Boolean{
+        if(event.actionMasked==MotionEvent.ACTION_POINTER_DOWN||zoom>1f)
+            parent?.requestDisallowInterceptTouchEvent(true)
         scale.onTouchEvent(event);gestures.onTouchEvent(event);return true
     }
     override fun performClick():Boolean{super.performClick();return true}

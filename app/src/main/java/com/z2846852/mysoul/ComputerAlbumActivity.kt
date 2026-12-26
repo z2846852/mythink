@@ -184,7 +184,7 @@ class ComputerAlbumActivity : Activity() {
             setOnItemClickListener { _, _, position, _ -> openPhoto(position) }
         }
         root.addView(grid.viewport, LinearLayout.LayoutParams(-1, 0, 1f))
-        appChrome = ThinkAlbumChrome(this, ThinkLastTab.COMPUTER, "相册", updater, shell, fixedTools)
+        appChrome = ThinkAlbumChrome(this, ThinkLastTab.COMPUTER, "相册", updater, shell, fixedTools, grid)
         setContentView(appChrome.root)
         appChrome.root.requestApplyInsets()
     }
@@ -201,6 +201,7 @@ class ComputerAlbumActivity : Activity() {
             at = { i -> photos.getOrNull(i)?.let { AlbumSlide(it.id, it.date.ifEmpty { "电脑预览" }) } },
             // A tap requests the best preview granted by the PC, even if the grid
             // tile hasn't loaded. Never send a remote id to the phone's MediaStore.
+            cachedPreview = { cache.get(it) },
             read = { decode(current.thumbnail(credential, it, scope), 2048) },
             onDenied = { if (generation == revision) denied(it) },
             onExit = { last ->
@@ -879,4 +880,3 @@ class ComputerAlbumActivity : Activity() {
         return checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options))
     }
 }
-

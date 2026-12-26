@@ -2,6 +2,8 @@ package com.z2846852.mysoul
 
 /** Pure layout and category rules for the single scrolling gallery. */
 internal object GalleryBrowseLayout {
+    fun reusable(oldVersion:String, version:String, previous:Long, current:Long, sameZone:Boolean) =
+        sameZone && oldVersion==version && previous>=0L && current>=previous
     const val COLUMNS=3
     val DENSITIES=listOf(2,3,4,5,6,8,10,12,16,20)
     fun normalizeColumns(columns:Int)=DENSITIES.minByOrNull{kotlin.math.abs(it-columns)}?:COLUMNS

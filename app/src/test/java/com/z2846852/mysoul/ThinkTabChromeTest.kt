@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ThinkTabChromeTest {
+    @Test fun volumeSnapshotsRequireCompatibleGenerationAndDateBuckets() {
+        assertTrue(GalleryBrowseLayout.reusable("v","v",5,5,true))
+        assertTrue(GalleryBrowseLayout.reusable("v","v",5,6,true))
+        assertFalse(GalleryBrowseLayout.reusable("v","v2",5,6,true))
+        assertFalse(GalleryBrowseLayout.reusable("v","v",5,4,true))
+        assertFalse(GalleryBrowseLayout.reusable("v","v",5,6,false))
+    }
     @Test fun sharedNavigationAndSelection() {
         val tabs = ThinkTabChrome.tabs
         assertEquals(listOf("日记", "图谱", "相册"), tabs.map { it.title })

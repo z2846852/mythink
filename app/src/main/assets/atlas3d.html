@@ -64,6 +64,20 @@ section{max-width:680px;margin:10vh auto}textarea{width:100%;height:40vh;display
 @media(max-width:479px){.skyStats{grid-template-columns:repeat(3,minmax(0,1fr))}.skyStats button{min-height:42px}}
 @media(max-width:359px){.skyWrap{padding-inline:7px}.skyStats button,.skyDisc .name{font-size:11px}.skyLine{font-size:11px}}
 .lifeTabs{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0}.lifeTabs button{border:1px solid #334457}.lifeRow{display:block;width:100%;text-align:left;border-bottom:1px solid #263548;padding:12px 2px}.lifeRow strong,.lifeRow small{display:block}.lifeRow strong{font-size:15px}
+#card{padding:12px 16px;background:#101c2b;border-color:#28394c}
+#card .lead{font-size:15px;color:#dce8f4;line-height:1.6}
+#card .row:first-child{border:0;padding:0}
+#card summary{cursor:pointer;color:#99bdd8;padding:12px 0}
+#card .tools{border-top:1px solid #304153;margin-top:8px}
+#card .mint, #top .mint{color:#7ce3cc}
+#top button{flex:none;min-height:38px}
+#counter{min-width:0;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+#top{gap:6px}
+#card .row.mint{color:#aac5dc}
+#modal .change{margin:14px 0;padding:12px;background:#142338;border-radius:12px}
+.change blockquote{margin:8px 0;padding-left:10px;border-left:2px solid #67e3d0;white-space:pre-wrap}
+.change .row{padding:4px 0;border:0}
+.change p{font-size:14px;color:#d8e6f4}
 </style>
 <nav id="nav"></nav><div id="sky" hidden></div><div id="top"></div><div id="filters"></div>
 <main><canvas id="geometry" aria-hidden="true"></canvas><canvas id="map"></canvas><span id="render-mode"></span><div id="tools"><button onclick="zoom(1.35)">＋</button><button onclick="zoom(.74)">−</button><button onclick="reset()" aria-label="重置视角" title="重置视角">◎</button><button id="label-toggle" onclick="toggleLabels()" aria-label="收起文字悬浮" title="收起文字悬浮">Aa</button></div><div id="tree" hidden></div></main>
@@ -307,9 +321,9 @@ function skyReturn(){
  focus=null;historyStack=[];page=0;renderSky();$('card').scrollTop=0
 }
 window.skyBack=()=>{
+ if(!$('modal').hidden){closeModal();return true}
  if(mode!==5)return false
- if(!$('modal').hidden)closeModal()
- else if(focus)back()
+ if(focus)back()
  else if(sky.list)skyHome()
  else return false
  return true
@@ -650,7 +664,7 @@ function refresh(options={}){
  links=edges.filter(([a,b])=>set.has(a)&&set.has(b))
  let count=mode===4?(db.commits.length?db.commits.length+' 提交':'按记录日期浏览'):visible.length+' 点 · '+links.length+' 线'
  const reviewSummary=mode<2?((conflicts.length?' · 冲突 '+conflicts.length:'')+(aiCounts.PENDING?' · AI待复核 '+aiCounts.PENDING:'')) : ''
- $('top').innerHTML='<span id="counter">'+esc(db.origin)+' · '+count+esc(reviewSummary)+(syncNotice?' · '+esc(syncNotice):'')+'</span>'+(original&&db!==original?button('返回资料','toggleDemo()','mint'):'')+(!remote&&db===original?button('我的生活','lifeLens()','mint'):'')+button('搜索','search()')+button('说明','help()')+(remote?button('刷新','pull()')+button('断开','lockScreen()'):'')
+ $('top').innerHTML='<span id="counter" onclick="showCounts()">'+esc(db.origin)+' · '+count+esc(reviewSummary)+(syncNotice?' · '+esc(syncNotice):'')+'</span>'+(original&&db!==original?button('返回资料','toggleDemo()','mint'):'')+(!remote&&db===original?button('我的生活','lifeLens()','mint'):'')+(!remote&&db===original?button('变化','changeView()','mint'):'')+button('搜索','search()')+button('说明','help()')+(remote?button('刷新','pull()')+button('断开','lockScreen()'):'')
  $('filters').style.display=mode===4?'none':'flex'
  const reviewControls=mode<2&&conflicts.length?button('冲突 '+conflicts.length,'queueList()','red'):''
  const aiControls=mode<2&&db===original&&db.origin==='My Diary'?button('AI待复核 '+aiCounts.PENDING,'setAiFilter("PENDING")',aiFilter==='PENDING'?'on':'mint')+button('复核筛选'+((aiFilter||rawFilter||humanFilter)?' · 已选':''),'reviewFilters()',(aiFilter||rawFilter||humanFilter)?'on':'mint'):''
@@ -723,17 +737,24 @@ function card(){
    ?Object.entries(decisionLabels).map(([key,label])=>button(label,'markReview("'+key+'")',!n.humanReviewStale&&n.reviewStatus===key?'on mint':key==='OK'?'mint':'muted')).join('')
    :''
   html='<div class="row"><b>'+esc(n.title)+'</b>'+button('返回','back()','mint')+'</div><p>'+esc(n.tags.join(' / '))+' · '+rel.length+' 条可见关系 '+esc(n.pending?'已备注':'')+'</p><p>'+esc(reviewLabel)+'</p>'
+  if(n.summary)html+='<p class="lead">'+esc(n.summary)+'</p>'
+  if(n.refs.length||(!remote&&db===original&&reviewable(n)))html+=button(n.refs.length?'证据 '+n.refs.length:'出处与备注','evidence()','on')
+  if(!remote&&db===original&&changePair(n))html+=button('判断变化','changeView(40,true)','mint')
+  let primary=html
+  html=''
   if(n.reviewStatus&&state==='CONFLICT')html+='<p>上次人工复核：'+esc(decisionLabels[n.reviewStatus]||'未知')+' · 新证据仍需核对</p>'
   else if(n.status==='冲突')html+=aiState(n)==='FALSE_POSITIVE'?'<p>保留原始冲突标记；本次 AI 判为误报，不计入当前冲突。</p>':'<p>原来源保留冲突线索；人工决定不等于客观结论。</p>'
   if(n.reviewStatus&&state!=='CONFLICT')html+='<p>人工最新：'+esc(decisionLabels[n.reviewStatus]||'未知')+(n.status?' · AI状态：'+esc(n.status):'')+'</p>'
   if(reviewable(n)){html+='<p>原始线索：'+esc(n.status||'普通知识')+' · 人工判断：'+esc(decisionLabels[n.reviewStatus]||'未作决定')+'</p>'+aiReviewPanel(n)}
   if(hasReviewFilter()&&visible.length>1)html+=button('下一条','nextReview()','mint')
   if(n.lifeFacet)html+='<small>'+esc(n.lifeFacet)+' · '+esc(n.lifePhase)+' · 本机来源记录</small>'
-  html+='<p>'+esc(n.summary)+'</p>'
+
   if(n.snapshotTitle)html+='<details><summary>图谱快照（可能早于本机账本）</summary><p>'+esc(n.snapshotTitle)+'<br>'+esc(n.snapshotSummary)+'</p></details>'
   if(disputed(n))html+=conflictDetails(n)
   html+=notePanel(n)+(reviewButtons?'<div class="reviewButtons">'+reviewButtons+'</div>':'')+reviewHistoryPanel(n)
   if(canReview)html+=button('建立或查看行动','linkedAction(0)','mint')+button('查看归档结果','linkedAction(1)','mint')
+  const management=html
+  html=primary
   if(n.basis)html+='<p class="mint">'+esc(n.basis)+'</p>'
   if(n.id&&(mode<2||mode===5)){
    const history=chronology(n)
@@ -745,7 +766,7 @@ function card(){
    else if(sourceIds.length)html+=button('查看记录 '+sourceIds.length,'topicRecords('+n.i+')','on')
   }
   if(n.members)html+=button('浏览 '+n.members.length+' 个节点','search(true)','on')
-  if(n.refs.length||(!remote&&db===original&&reviewable(n)))html+=button(n.refs.length?'证据 '+n.refs.length:'出处与备注','evidence()','on')
+  if(management)html+='<details class="tools" data-section="review"'+(disputed(n)||hasReviewFilter()?' open':'')+'><summary>备注与复核</summary>'+management+'</details>'
   html+=rel.slice(0,page+24).map(([o,t])=>button(t,'select('+all.indexOf(o)+')','row mint')).join('')
   if(rel.length>page+24)html+=button('更多关系','page+=24;card()','mint')
  }
@@ -1157,6 +1178,43 @@ window.restoreLifePlace=raw=>{
   restoreView(v,v.mode,false);if(v.life)lifeLens(v.life.facet,v.life.phase)
  }catch{}
 }
+function showCounts(){modal('当前视图','<p>'+esc($('counter').textContent)+'</p>')}
+function changePair(n){
+ if(remote||!Array.isArray(n.reviewHistory))return null
+ const records=n.reviewHistory.filter(r=>r&&r.source==='human'&&Object.hasOwn(decisionLabels,r.status)&&Number.isFinite(Date.parse(r.reviewed_at)))
+   .sort((a,b)=>Date.parse(b.reviewed_at)-Date.parse(a.reviewed_at))
+ const current=records[0]
+ if(!current)return null
+ const previous=records.find(r=>r.status!==current.status&&Date.parse(r.reviewed_at)<Date.parse(current.reviewed_at))
+ return previous?{current,previous}:null
+}
+function changeView(limit=40,single=false){
+ if(remote||!original||db!==original)return
+ const rows=[]
+ for(const n of single?[focus]:db.nodes){
+  if(!n)continue
+  const pair=changePair(n)
+  if(pair)rows.push({n,...pair})
+ }
+ rows.sort((a,b)=>Date.parse(b.current.reviewed_at)-Date.parse(a.current.reviewed_at))
+ const entry=r=>'<p>'+esc(r.reviewed_at)+' · '+esc(decisionLabels[r.status])+(r.pending?' · 待同步':'')+'</p>'+(r.note?'<blockquote>'+esc(r.note)+'</blockquote>':'')
+ let body='<p>按最近一次人工判断排序。只对比同一条目的不同判断，新增来源不代表观点改变。</p>'
+ for(const {n,current,previous} of rows.slice(0,limit)){
+  body+='<div class="change"><b>'+esc(n.title)+'</b>'+entry(previous)+entry(current)
+  if(n.humanReviewStale)body+='<small>来源已更新，历史判断待重审</small>'
+  body+=button('回到节点 · 查看依据','changePick('+n.i+')','mint')+'</div>'
+ }
+ if(!rows.length)body+='<p>还没有可对比的两次人工判断。可在「演化」按日期查看来源。</p>'
+ if(rows.length>limit)body+=button('再看 40 条','changeView('+(limit+40)+')','mint')
+ modal('判断变化 · '+rows.length,body,{kind:'changes',limit,single})
+}
+function changePick(i){
+ const n=db.nodes[i]
+ if(!n||remote||db!==original)return
+ closeModal()
+ if(focus===n)return
+ jumpToNode(n)
+}
 function evidence(){
  if(!focus)return
  modal('证据与备注',(!remote&&db===original&&db.origin==='My Diary'&&reviewable(focus)?button('写备注','annotate()','mint'):'')+focus.refs.map(r=>'<div class="row">'+esc(r.label)+' '+esc(r.date)+'</div><p>'+esc(r.locator)+'<br>'+esc(r.quote)+'</p>').join(''),{kind:'evidence',key:nodeKey(focus)})
@@ -1174,6 +1232,7 @@ function restoreModal(state){
  if(!state)return
  switch(state.kind){
  case 'search':search(!!state.bucket,state);if(state.editing){$('q').focus?.({preventScroll:true});if(typeof state.start==='number')$('q').setSelectionRange?.(state.start,state.end)}break
+ case 'changes':changeView(state.limit,state.single);break
  case 'life':lifeLens(state.facet,state.phase,state.limit);break
  case 'queue':queueList();break
  case 'review-filters':reviewFilters();break
