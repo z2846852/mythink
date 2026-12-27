@@ -428,22 +428,9 @@ class MainActivity:Activity() {
         val snapshot=prefs.all.toMap()
         executor.execute{
             val result=runCatching{
-                val repo="[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
-                val draft=Regex("(requirement-draft|feedback-inbox)/"+repo)
-                val configuration=Regex(repo+"/(build|test|order)")
-                val entries=JSONObject()
-                for((key,value) in snapshot){
-                    if(!(key=="dev_sort_recent"||key=="dev_bulk_excluded/"+account.lowercase(java.util.Locale.ROOT)||draft.matches(key)||configuration.matches(key)))continue
-                    when(value){
-                        is Set<*>->entries.put(key,JSONArray(value.toList()))
-                        is String,is Boolean,is Int->entries.put(key,value)
-                        else->error("开发设置类型无效")
-                    }
-                }
-                val bytes=JSONObject().put("schema_version",1).put("account",account).put("entries",entries).toString(2).toByteArray(Charsets.UTF_8)
-                require(bytes.size<=16*1024*1024){"迁移文件过大，请先处理部分草稿"}
-                contentResolver.openOutputStream(uri,"wt")?.use{it.write(bytes)}?:error("无法写入所选文件")
-                entries.length()
+                val export=LegacyDevSettingsExport.encode(account,snapshot)
+                contentResolver.openOutputStream(uri,"wt")?.use{it.write(export.bytes)}?:error("无法写入所选文件")
+                export.count
             }
             runOnUiThread{if(!isDestroyed)result.onSuccess{toast("已导出 "+it+" 项；请在 My Dev 设置中导入")}.onFailure{toast(it.message?:"导出失败")}}
         }
