@@ -1,7 +1,7 @@
 name: My Think independent quality
 on:
   push:
-    branches: [main]
+    branches: [qa/debt-ownership-20261227, main]
     paths-ignore: ['data/**']
   pull_request:
     branches: [main]
