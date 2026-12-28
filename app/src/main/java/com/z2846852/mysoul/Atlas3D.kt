@@ -11,7 +11,7 @@ import org.json.JSONObject
 import java.util.concurrent.Executor
 
 /** WebView renders graph data and requests actions; native controls private-repo reads and writes. */
-internal class Atlas3D(private val host:Activity,private val worker:Executor,private val token:String,private var initialPlace:String?=null,private val onOpenLedger:((String?)->Unit)?=null,private val moreHistory:(()->Unit)?=null,private val archive:()->Unit) {
+internal class Atlas3D(private val host:Activity,private val worker:Executor,private val token:String,private var initialPlace:String?=null,private val onOpenLedger:((String?)->Unit)?=null,private val moreHistory:(()->Unit)?=null,private var initialNode:String?=null,private val archive:()->Unit) {
     private val journal=AtlasJournal(host.applicationContext,token)
     private val personal by lazy { PersonalLifeFacets.read(host.applicationContext) }
     private fun privateScreen(base:String?):String=PersonalLifeFacets.overlay(base,personal)
@@ -199,6 +199,9 @@ internal class Atlas3D(private val host:Activity,private val worker:Executor,pri
         web.evaluateJavascript("window.receiveAtlas("+JSONObject.quote(payload)+")"){
             if(it=="true" && dialog.isShowing){
                 displayed=payload;refreshNotes()
+                initialNode?.let{id->
+                    web.evaluateJavascript("window.focusKnowledge("+JSONObject.quote(id)+")"){ok->if(ok=="true")initialNode=null}
+                }
                 initialPlace?.let{place->
                     initialPlace=null
                     if(place.length in 2..12000)web.evaluateJavascript("window.restoreLifePlace("+JSONObject.quote(place)+")",null)

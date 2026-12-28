@@ -95,6 +95,11 @@ class GalleryActivity:Activity(){
     }
     private lateinit var filterToggleButton:Button
     private var calendarOpen=false
+    private var pendingOverviewDay:String?=null
+    private fun setCalendarOpen(value:Boolean){
+        calendarOpen=value
+        galleryPrefs.edit().putBoolean("calendar_open_v1",value).apply()
+    }
     private var filtersOpen=false
     private lateinit var topButton:Button
     private var lastPermissionState:String?=null
@@ -130,7 +135,7 @@ class GalleryActivity:Activity(){
         background=GradientDrawable().apply{setColor(SoulColors.panel);cornerRadius=dp(12).toFloat()}
     }
     private fun updateCalendarVisibility(){
-        val show=calendarOpen||!scope.active||rangePick
+        val show=calendarOpen||rangePick
         calendarHost.visibility=if(show)View.VISIBLE else View.GONE
         if(show)ensureCalendar()
         calendarButton.isSelected=show
@@ -228,6 +233,8 @@ class GalleryActivity:Activity(){
         scope=AlbumBrowsePolicy.initialScope(galleryPrefs.getString("scope_day",null),
             galleryPrefs.getString("scope_start",null),galleryPrefs.getString("scope_end",null))
         restoreKey=galleryPrefs.getString("anchor",null)
+        calendarOpen=galleryPrefs.getBoolean("calendar_open_v1",false)
+        overviewDay(intent)?.let{scope=GalleryDateScope(day=it);restoreKey=null}
         val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(SoulColors.bg);isFocusableInTouchMode=true}
         val fixedTools=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         root.addView(fixedTools)
@@ -246,8 +253,8 @@ class GalleryActivity:Activity(){
         val controls=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(0,0,0,dp(6))}
         fun chip(control:Button){controls.addView(control,LinearLayout.LayoutParams(0,dp(44),1f).apply{marginEnd=dp(4)})}
         calendarButton=toolbarChip("日历"){
-            calendarOpen=!(calendarOpen||!scope.active)
-            if(!scope.active){recentScope(30)}else{updateCalendarVisibility();if(calendarOpen)returnToTop()}
+            setCalendarOpen(!calendarOpen)
+            updateCalendarVisibility();if(calendarOpen)returnToTop()
         };chip(calendarButton)
         scopeButton=toolbarChip("日期范围"){showScopeMenu()}.apply{contentDescription="选择浏览日期范围"}
         chip(scopeButton)
@@ -596,6 +603,25 @@ class GalleryActivity:Activity(){
         outState.putBoolean("album_permission_requested",filtersRequestPermission)
         super.onSaveInstanceState(outState)
     }
+    private fun overviewDay(intent:android.content.Intent):String? {
+        val key=intent.getStringExtra(ThinkTabChrome.GALLERY_DAY_EXTRA)
+        intent.removeExtra(ThinkTabChrome.GALLERY_DAY_EXTRA)
+        return key?.takeIf{it==GalleryTimeline.UNKNOWN || runCatching{java.time.LocalDate.parse(it)}.isSuccess}
+    }
+    override fun onNewIntent(intent:android.content.Intent){
+        super.onNewIntent(intent);setIntent(intent)
+        overviewDay(intent)?.let{pendingOverviewDay=it;applyOverviewDay()}
+    }
+    private fun applyOverviewDay(){
+        val key=pendingOverviewDay?:return
+        if(busy||destroyed||!::grid.isInitialized)return
+        pendingOverviewDay=null
+        search.text.clear();stateFilter.setSelection(0)
+        visualTag=null;advancedEnabled=false;criteria=GalleryFilter();filterRun++;advancedRunning=false
+        matchedKeys=null;matchedScope=null
+        setScope(GalleryDateScope(day=key))
+        filter()
+    }
     override fun onResume(){
         super.onResume()
         ThinkLastTab.save(this,ThinkLastTab.GALLERY)
@@ -815,6 +841,7 @@ class GalleryActivity:Activity(){
                     all=emptyList();marks=emptyMap();phoneMarks=emptyMap()
                 }
                 applyBrowse(prepared?.takeIf{it.input==browseInput()}?:prepareBrowse(all,marks,browseInput()))
+                applyOverviewDay()
                 if(advancedEnabled&&criteria.active&&!advancedRunning)startAdvanced()
                 if(mediaDirty)scheduleExternalRefresh()
                 if(data.isSuccess&&visualTag!=null&&scope.active)startVisualScan(false)
@@ -866,7 +893,7 @@ class GalleryActivity:Activity(){
             if(::calendar.isInitialized)putCalendar(calendar,baseDays,"相册日历")
         }
         calendarInitialized=true
-        if(calendarOpen||!scope.active||rangePick)ensureCalendar()
+        if(calendarOpen||rangePick)ensureCalendar()
         syncCalendar()
         renderDay(prepared)
     }
@@ -875,7 +902,7 @@ class GalleryActivity:Activity(){
         calendarPending=true
         calendarHost.postOnAnimation{
             calendarPending=false
-            if(!destroyed&&!::calendar.isInitialized && (calendarOpen||!scope.active||rangePick)){
+            if(!destroyed&&!::calendar.isInitialized && (calendarOpen||rangePick)){
                 calendar=FourQuadrantCalendar(this).apply{
                     onDaySelected={key->openDay(if(key=="unknown")GalleryTimeline.UNKNOWN else key)}
                     onCategorySelected={i->toggleCalendarCategory(i+1)}
@@ -974,7 +1001,7 @@ class GalleryActivity:Activity(){
         if(::calendar.isInitialized)calendar.visibility=if(showFiltered)View.GONE else View.VISIBLE
         filteredCalendar?.visibility=if(showFiltered)View.VISIBLE else View.GONE
         (if(showFiltered)filteredCalendar else if(::calendar.isInitialized)calendar else null)?.selectDay(calendarKey(day))
-        filterToggle.visibility=if(criteria.active&&(calendarOpen||!scope.active||rangePick))View.VISIBLE else View.GONE
+        filterToggle.visibility=if(criteria.active&&(calendarOpen||rangePick))View.VISIBLE else View.GONE
         filterToggle.text=if(advancedEnabled)"切回原始" else "恢复筛选"
         filterButton.text=if(advancedEnabled) (if(globalFilter)"全局筛选" else "日期筛选") else "高级筛选"
     }
@@ -992,7 +1019,7 @@ class GalleryActivity:Activity(){
     }
     private fun setScope(next:GalleryDateScope){
         if(busy||destroyed)return
-        scope=next;calendarOpen=!next.active;restoreKey=null;categories=emptySet();
+        scope=if(next.active)next else GalleryDateScope(all=true);restoreKey=null;categories=emptySet();
         redrawCalendarCategories()
         if(!globalFilter){filterRun++;advancedRunning=false;matchedKeys=null;matchedScope=null}
         syncCalendar();renderDay();returnToTop()
@@ -1024,7 +1051,7 @@ class GalleryActivity:Activity(){
                 2->recentScope(30)
                 3->{val now=java.time.LocalDate.now();setScope(GalleryDateScope(start=now.withDayOfMonth(1).toString(),end=now.toString()))}
                 4->customScope()
-                5->closeDay()
+                5->{setCalendarOpen(true);closeDay();updateCalendarVisibility()}
             }
         }.show()
     }
@@ -1304,7 +1331,7 @@ class GalleryActivity:Activity(){
         }else setScope(GalleryDateScope(day=key))
     }
     private fun closeDay(){
-        setScope(GalleryDateScope())
+        setScope(GalleryDateScope(all=true))
     }
     @Deprecated("Deprecated in Android")
     override fun dispatchTouchEvent(event:MotionEvent):Boolean{
@@ -1317,7 +1344,7 @@ class GalleryActivity:Activity(){
             appChrome.immersive->appChrome.showBars()
             searchPanel.visibility==View.VISIBLE->{searchPanel.visibility=View.GONE;search.text.clear()}
             filtersOpen->{filtersOpen=false;filterPanel.visibility=View.GONE;renderDay()}
-            calendarOpen||!scope.active->{calendarOpen=false;setScope(GalleryDateScope(all=true))}
+            rangePick->{rangePick=false;rangeStart=null;updateCalendarVisibility();syncCalendar()}
             !scope.all->setScope(GalleryDateScope(all=true))
             else->super.onBackPressed()
         }
@@ -1325,7 +1352,7 @@ class GalleryActivity:Activity(){
     private val photoNotes by lazy { getSharedPreferences("photo_manual_notes_v1",MODE_PRIVATE) }
     private fun saveBrowse(){
         if(!::grid.isInitialized)return
-        galleryPrefs.edit().putBoolean("scope_all",scope.all).putString("scope_day",scope.day)
+        galleryPrefs.edit().putBoolean("calendar_open_v1",calendarOpen).putBoolean("scope_all",scope.all).putString("scope_day",scope.day)
             .putString("scope_start",scope.start).putString("scope_end",scope.end)
             .putString("anchor",visible.getOrNull(anchorIndex())?.key).apply()
     }
@@ -1336,7 +1363,7 @@ class GalleryActivity:Activity(){
             memoryDays=indexedDays;memoryDate=today
             memories=GalleryMemories.choices(indexedDays,today)
         }
-        val allowed=(calendarOpen||!scope.active)&&!busy&&!advancedEnabled&&readingError.isEmpty()&&search.text.isBlank()&&stateFilter.selectedItemPosition==0
+        val allowed=(calendarOpen)&&!busy&&!advancedEnabled&&readingError.isEmpty()&&search.text.isBlank()&&stateFilter.selectedItemPosition==0
         memoryButton.visibility=if(allowed&&(memories.anniversaries.isNotEmpty()||memories.surprises.isNotEmpty()))View.VISIBLE else View.GONE
         memoryButton.text=if(memories.anniversaries.isNotEmpty())"✦  那年今日  ·  "+memories.anniversaries.size+" 个往年日期  ›" else "✦  手气不错  ·  看一天旧照片  ›"
     }

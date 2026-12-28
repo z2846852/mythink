@@ -23,9 +23,11 @@ import kotlin.math.abs
 /** One set of app-level controls: diary and album pages use the same implementation. */
 internal object ThinkTabChrome {
     const val MAIN_EXTRA = "think_main_tab"
+    const val GALLERY_DAY_EXTRA = "think_gallery_day"
     const val SETTINGS_EXTRA = "think_settings_from_tab"
     data class Tab(val entry: String, val title: String)
     val tabs = listOf(
+        Tab(ThinkLastTab.OVERVIEW, "概况"),
         Tab(ThinkLastTab.DIARY, "日记"),
         Tab(ThinkLastTab.GRAPH, "图谱"),
         Tab(ThinkLastTab.GALLERY, "相册")
@@ -78,7 +80,7 @@ internal object ThinkTabChrome {
             }
             val tone = if (activeTab) SoulColors.text else SoulColors.muted
             item.addView(NavGlyph(a, tab.entry, if (activeTab) SoulColors.purple else tone),
-                LinearLayout.LayoutParams(dp(a, 21), dp(a, 21)).apply { marginEnd = dp(a, 7) })
+                LinearLayout.LayoutParams(dp(a, 21), dp(a, 21)).apply { marginEnd = dp(a, 4) })
             item.addView(text(a, tab.title, 14f, tone, activeTab).apply {
                 gravity = Gravity.CENTER; maxLines = 1
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -99,6 +101,9 @@ internal object ThinkTabChrome {
         override fun onDraw(c: Canvas) {
             super.onDraw(c); c.save(); c.scale(width/24f,height/24f)
             when(entry){
+                ThinkLastTab.OVERVIEW->{
+                    for(x in listOf(3f,14f))for(y in listOf(3f,14f))c.drawRoundRect(x,y,x+7f,y+7f,1.5f,1.5f,pen)
+                }
                 ThinkLastTab.DIARY->{
                     c.drawRoundRect(4f,3f,20f,21f,2.5f,2.5f,pen)
                     c.drawLine(8f,4f,8f,20f,pen);c.drawLine(11f,9f,16.5f,9f,pen)
@@ -129,6 +134,12 @@ internal object ThinkTabChrome {
         if (target == MainActivity::class.java) intent.putExtra(MAIN_EXTRA, destination)
         ThinkLastTab.save(a, destination)
         a.startActivity(intent)
+    }
+    fun openGalleryDay(a:Activity, day:String) {
+        ThinkLastTab.save(a,ThinkLastTab.GALLERY)
+        a.startActivity(Intent(a,GalleryActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            .putExtra(GALLERY_DAY_EXTRA,day))
     }
     fun settings(a: Activity, from: String) {
         a.startActivity(Intent(a, MainActivity::class.java)

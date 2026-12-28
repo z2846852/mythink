@@ -10,13 +10,14 @@ internal object ThinkLastTab {
     const val GALLERY = "gallery"
     const val COMPUTER = "computer_album"
     const val BACKUP = "album_backup"
+    const val OVERVIEW = "main:8"
     const val DIARY = "main:2"
     const val GRAPH = "main:3"
     const val CHRONICLE = "main:0"
 
     // The old keys are persisted on real phones. Redirect them, never erase their underlying records.
     fun canonical(raw: String?): String? = when (raw) {
-        CHRONICLE, DIARY, GRAPH, GALLERY, COMPUTER, "main:4" -> raw
+        CHRONICLE, OVERVIEW, DIARY, GRAPH, GALLERY, COMPUTER, "main:4" -> raw
         BACKUP -> GALLERY
         "main:5", "main:6" -> GRAPH
         "main:7" -> DIARY
@@ -24,6 +25,7 @@ internal object ThinkLastTab {
     }
     fun main(n: Int) = when (n) {
         0 -> CHRONICLE
+        8 -> OVERVIEW
         3, 5, 6 -> GRAPH
         4 -> "main:4"
         else -> DIARY
@@ -31,12 +33,14 @@ internal object ThinkLastTab {
     fun valid(tab: String?) = canonical(tab) != null
     fun mainIndex(tab: String?) = when (canonical(tab)) {
         CHRONICLE -> 0
+        OVERVIEW -> 8
         GRAPH -> 3
         "main:4" -> 4
         else -> 2
     }
     fun parent(tab: String?): String = when (canonical(tab)) {
         GALLERY, COMPUTER -> GALLERY
+        OVERVIEW -> OVERVIEW
         GRAPH -> GRAPH
         else -> DIARY
     }

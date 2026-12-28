@@ -181,7 +181,7 @@ class MainActivity:Activity() {
         for(i in 0 until c.childCount)(c.getChildAt(i) as? TextView)?.setTextIsSelectable(false)
     }
     private fun show(request:Int){
-        val n=when(request){0,2,3,4,5->request;6->3;else->2}
+        val n=when(request){0,2,3,4,5,8->request;6->3;else->2}
         if(n==4 && screen!=4)utilityReturnScreen=screen
         screen=n;generation++;syncStatus=null;syncAction=null;diaryChrome=null
         if(hasWindowFocus())ThinkLastTab.save(this,ThinkLastTab.main(n))
@@ -210,7 +210,7 @@ class MainActivity:Activity() {
             diaryChrome=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
             root.addView(diaryChrome)
         }else{
-            val title=when(n){0->"时间线";3->"知识图谱";4->"个人记录同步";5->"账本";else->"My Think"}
+            val title=when(n){0->"时间线";3->"知识图谱";4->"个人记录同步";5->"账本";8->"概况";else->"My Think"}
             if(n==0||n==4||n==5){
                 val backLabel=when(n){0->"返回日记";5->"返回图谱";else->"返回原处"}
                 header.addView(diaryTap("‹",backLabel,24f){returnFromSection()},LinearLayout.LayoutParams(dp(48),dp(48)))
@@ -218,7 +218,7 @@ class MainActivity:Activity() {
                 root.addView(header)
             }else root.addView(ThinkTabChrome.header(this,title,{settings()},{updater.checkAndUpdate()}))
         }
-        if(n==3||n==2&&diaryBook==null){
+        if(n==8||n==3||n==2&&diaryBook==null){
             root.addView(ThinkTabChrome.version(this,updater),LinearLayout.LayoutParams(-1,-2))
         }
         val scroll=ScrollView(this).apply{isFillViewport=true;clipToPadding=n==2;isVerticalScrollBarEnabled=n!=2}
@@ -233,7 +233,7 @@ class MainActivity:Activity() {
         if(n!=2||diaryBook==null)root.addView(nav)
         setContentView(root);root.requestApplyInsets()
         when(n){
-            0->home();2->diary();3->brain();4->sync();5->finance()
+            0->home();2->diary();3->brain();4->sync();5->finance();8->overview()
         }
     }
     private fun openFeatureTab(next:Int){
@@ -241,7 +241,7 @@ class MainActivity:Activity() {
         ThinkFeature.forTabEntry(screen,next)?.let(featureUsage::record)
         show(next)
         if(next==3)openAtlasViewer()
-        if(next==2||next==5)diaryDaily()
+        if(next==2||next==5||next==8)diaryDaily()
     }
     private var timelineScope="全部日期"
     private var timelineKind="全部"
@@ -933,8 +933,9 @@ class MainActivity:Activity() {
     private fun diaryRecordSuccess(){
         saveDiaryRetry(DiaryDailyRetry.markSuccess(diaryRetryState(),diaryDay(),System.currentTimeMillis()))
     }
-    override fun onResume(){super.onResume();ThinkLastTab.save(this,ThinkLastTab.main(screen));diaryDaily();featureUsage.onOpen(token);RepositoryBackupUi.auto(this,token)}
-    override fun onPause(){diaryFlush?.invoke();super.onPause()}
+    private var overviewWasPaused=false
+    override fun onResume(){super.onResume();ThinkLastTab.save(this,ThinkLastTab.main(screen));if(overviewWasPaused&&screen==8&&diaryFlush==null)show(8);overviewWasPaused=false;diaryDaily();featureUsage.onOpen(token);RepositoryBackupUi.auto(this,token)}
+    override fun onPause(){overviewWasPaused=screen==8;diaryFlush?.invoke();super.onPause()}
     private fun diarySync(includeJots:Boolean=true,onlyJots:Boolean=false,refreshFinance:Boolean=false,
                           automatic:Pair<DiaryDailyRetry.Ticket,List<DiaryStore.Book>>?=null){
         if(diaryRunning||diaryFlush!=null)return
@@ -955,7 +956,7 @@ class MainActivity:Activity() {
                 else if(ok&&!onlyJots&&credential==token)diaryRecordSuccess()
                 diaryStatus=result.fold({r->if(automatic!=null)"自动下拉 "+r.loaded+" 本 · 未上传" else "上传 "+r.uploaded+" 本 · 拉取 "+r.loaded+" 本 · 碎碎念 "+r.jots+" 条"+(if(r.financeUpdated)" · 余额表已更新" else "")+if(r.errors.isEmpty())" · 完成" else "\n"+r.errors.joinToString("\n")},
                     {e->"同步失败："+(e.message?:e.javaClass.simpleName).replace(credential,"[PAT]").take(200)})
-                if(!isDestroyed&&diaryFlush==null){if(screen==2)show(2) else if(screen==0)show(0) else if(screen==5)show(5)}
+                if(!isDestroyed&&diaryFlush==null){if(screen==2)show(2) else if(screen==0)show(0) else if(screen==5)show(5) else if(screen==8)show(8)}
             }
         }
     }
@@ -1412,6 +1413,95 @@ class MainActivity:Activity() {
         }
     }
 
+    /** Three independent local indexes: entering overview never opens the 3D renderer or downloads photos. */
+    private fun overview(){
+        val stamp=generation
+        val diaryPanel=card(body);label(diaryPanel,"日记",19f)
+        val diaryStatus=label(diaryPanel,"读取本机日记…",13f)
+        val graphPanel=card(body);label(graphPanel,"图谱",19f)
+        val graphStatus=label(graphPanel,"读取本地图谱…",13f)
+        val photoPanel=card(body);label(photoPanel,"图片与视频",19f)
+        val photoStatus=label(photoPanel,"读取已授权媒体的日期索引…",13f)
+        button(body,"刷新本机概况"){show(8)}
+        fun alive()=!isDestroyed&&screen==8&&generation==stamp
+        diaryExecutor.execute{
+            val result=runCatching{diaryEntries()}
+            runOnUiThread{if(alive())result.fold({entries->
+                diaryStatus.text="全部四类日记 · "+entries.size+" 条记录 · 按记录日期和正文字符数"
+                diaryHeatmap(diaryPanel,entries)
+            },{diaryStatus.text="日记暂不可读，请重试"})}
+        }
+        executor.execute{
+            val result=runCatching{
+                val raw=AtlasJournal(applicationContext,"").cached()
+                ThinkOverviewIndex.graph(PersonalLifeFacets.overlay(raw,PersonalLifeFacets.read(applicationContext))) to (raw!=null)
+            }
+            runOnUiThread{if(alive())result.fold({(graph,cached)->
+                graphStatus.text=(if(cached)"本地图谱快照" else "本机生活记录（暂无云图谱缓存）")+" · "+graph.total+" 个节点 · "+graph.undated+" 个无明确日期"
+                val counts=graph.days.mapValues{(_,nodes)->IntArray(4).also{n->nodes.forEach{n[it.category]++}}}
+                overviewCalendar(graphPanel,"图谱日历",listOf("原始记录","主题","待补证","知识点"),counts,intArrayOf(1,5,20),"节点",
+                    "按节点明确记载的来源日期统计；同一节点同一天只计一次。"){date,active,detail->
+                    val rows=graph.days[date].orEmpty().filter{active.isEmpty()||it.category in active}
+                    if(rows.isNotEmpty())detail.addView(diaryTap("查看当日 "+rows.size+" 个节点","查看当日图谱节点"){
+                        AlertDialog.Builder(this).setTitle(date.toString()).setItems(rows.map{it.title}.toTypedArray()){_,i->openAtlasViewer(rows[i].id)}.show()
+                    })
+                }
+                button(graphPanel,"打开图谱"){openFeatureTab(3)}
+            },{graphStatus.text="图谱缓存暂不可读，请打开图谱同步后重试";button(graphPanel,"打开图谱"){openFeatureTab(3)}})}
+            val resultPhotos=runCatching{ThinkOverviewIndex.photos(applicationContext)}
+            runOnUiThread{if(alive())resultPhotos.fold({data->
+                if(data==null){photoStatus.text="尚未获得相册读取权限";button(photoPanel,"打开相册授权"){openGallery()}}
+                else{
+                    val total=data.days.values.sumOf{it.sum()}+data.unknown
+                    photoStatus.text=(if(data.full)"手机相册" else "手机相册 · 仅已授权范围")+" · "+total+" 项 · "+data.unknown+" 项未知日期"
+                    overviewCalendar(photoPanel,"相册日历",listOf("照片","截图","视频","其他"),data.days,intArrayOf(5,20,50),"项",
+                        "按拍摄日期统计；没有拍摄日期时使用系统添加日期。未读取原件或缩略图。"){date,active,detail->
+                        if(data.days[date]?.sum()?.let{it>0}==true)detail.addView(diaryTap("浏览当天相册","浏览 "+date+" 的手机媒体"){ThinkTabChrome.openGalleryDay(this,date.toString())})
+                    }
+                    if(data.unknown>0)button(photoPanel,"浏览未知日期"){ThinkTabChrome.openGalleryDay(this,GalleryTimeline.UNKNOWN)}
+                    button(photoPanel,"打开相册"){openGallery()}
+                }
+            },{photoStatus.text="相册日期索引暂不可读";button(photoPanel,"打开相册"){openGallery()}})}
+        }
+    }
+    private fun overviewCalendar(parent:LinearLayout,title:String,names:List<String>,daily:Map<java.time.LocalDate,IntArray>,
+        thresholds:IntArray,unit:String,help:String,onDate:(java.time.LocalDate,Set<Int>,LinearLayout)->Unit){
+        val today=java.time.LocalDate.now()
+        val years=(daily.keys.map{it.year}+today.year).distinct().sortedDescending()
+        val ranges=JSONArray(listOf("最近52周")+years.map{it.toString()+"年"})
+        val colors=listOf("#71a8e8","#72cda2","#dfaa72","#b49bea")
+        val categories=JSONArray()
+        names.forEachIndexed{i,name->categories.put(JSONObject().put("label",name).put("color",colors[i]))}
+        val active=mutableSetOf<Int>();var range=0;var selected:java.time.LocalDate?=null
+        val calendar=FourQuadrantCalendar(this)
+        parent.addView(calendar,LinearLayout.LayoutParams(-1,dp(264)))
+        calendar.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(v:View){}
+            override fun onViewDetachedFromWindow(v:View){android.os.Handler(mainLooper).post{if(!v.isAttachedToWindow)calendar.destroy()}}
+        })
+        val detail=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};parent.addView(detail)
+        fun showDate(){
+            detail.removeAllViews();val date=selected?:return
+            val values=daily[date]?:IntArray(4)
+            label(detail,date.toString()+" · "+names.indices.filter{active.isEmpty()||it in active}.joinToString(" · "){names[it]+" "+values[it]+unit},13f)
+            onDate(date,active.toSet(),detail)
+        }
+        fun draw(focus:Boolean){
+            val first=if(range==0)today.minusWeeks(51).minusDays((today.dayOfWeek.value-1).toLong())else java.time.LocalDate.of(years[range-1],1,1)
+            val last=if(range==0)today else first.plusYears(1).minusDays(1)
+            if(selected?.let{it<first||it>last}==true)selected=null
+            val days=JSONArray()
+            daily.forEach{(date,values)->if(date>=first&&date<=last)days.put(JSONObject().put("day",date.toString()).put("counts",JSONArray(values.toList())))}
+            val options=JSONObject().put("start",first.toString()).put("end",last.toString())
+                .put("ranges",ranges).put("rangeIndex",range).put("unit",unit).put("allowEmpty",true)
+                .put("filterCategories",true).put("activeCategories",JSONArray(active.sorted())).put("help",help)
+            calendar.setCalendar(title,categories,days,thresholds,selected?.toString(),focus,options);showDate()
+        }
+        calendar.onDaySelected={selected=runCatching{java.time.LocalDate.parse(it)}.getOrNull();showDate()}
+        calendar.onRangeSelected={if(it in 0..years.size&&it!=range){range=it;draw(true)}}
+        calendar.onCategorySelected={if(it in names.indices){if(!active.add(it))active.remove(it);draw(false)}}
+        draw(true)
+    }
     private fun diaryHeatmap(parent:LinearLayout,entries:List<DiaryIndex.Entry>){
         val daily=DiaryIndex.dailyByBook(entries)
         val today=java.time.LocalDate.now()
@@ -2039,7 +2129,7 @@ class MainActivity:Activity() {
             0->{diaryBook=null;diaryVolume=null;diaryQuery="";show(2)}
             4->{
                 val album=utilityReturnTab;utilityReturnTab=null
-                show(utilityReturnScreen.takeIf{it in setOf(0,2,3,5)}?:2)
+                show(utilityReturnScreen.takeIf{it in setOf(0,2,3,5,8)}?:2)
                 if(album==ThinkLastTab.GALLERY||album==ThinkLastTab.COMPUTER)ThinkTabChrome.open(this,album)
             }
             5->{val reopen=returnToGraphFromLedger;returnToGraphFromLedger=false;show(3);if(reopen)openAtlasViewer()}
@@ -2331,12 +2421,12 @@ class MainActivity:Activity() {
     }
     private var atlasViewer:Atlas3D?=null
     private var graphLedgerPlace:String?=null
-    private fun openAtlasViewer(){
+    private fun openAtlasViewer(focusId:String?=null){
             if(atlasViewer==null){
                 runCatching{
                     val viewer=Atlas3D(this,executor,token,initialPlace=graphLedgerPlace,onOpenLedger={place->
                         graphLedgerPlace=place;returnToGraphFromLedger=true;show(5)
-                    },moreHistory={ openMonthlyReview() }){
+                    },moreHistory={ openMonthlyReview() },initialNode=focusId){
 
                         featureUsage.record(ThinkFeature.COGNITION_MODELS)
                         CognitionEvidenceDialog.open(this,token,executor)
