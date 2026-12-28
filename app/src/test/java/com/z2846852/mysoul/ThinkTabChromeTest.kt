@@ -13,7 +13,9 @@ class ThinkTabChromeTest {
     }
     @Test fun sharedNavigationAndSelection() {
         val tabs = ThinkTabChrome.tabs
-        assertEquals(listOf("日记", "图谱", "相册"), tabs.map { it.title })
+        assertEquals(listOf("概况", "日记", "图谱", "相册"), tabs.map { it.title })
+        assertEquals(1, tabs.count { it.entry == ThinkLastTab.OVERVIEW && it.title == "概况" })
+        assertEquals(ThinkLastTab.OVERVIEW, ThinkTabChrome.selected(ThinkLastTab.OVERVIEW))
         assertFalse(tabs.any { it.entry == "main:6" || it.title == "茧房" })
         assertEquals(1, tabs.count { it.entry == ThinkLastTab.main(3) && it.title == "图谱" })
         assertTrue(tabs.all { ThinkLastTab.valid(it.entry) })
