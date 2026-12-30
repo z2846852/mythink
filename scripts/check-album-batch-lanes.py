@@ -5,8 +5,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 src = Path("app/src/main/java/com/z2846852/mysoul")
-store = (src / "AlbumIngestStore.kt").read_text()
-trial = re.search(r'const val SCOPE = "([^"]+)"', (src / "AlbumIngestTrial.kt").read_text())[1]
+store = (src / "AlbumIngestStore.kt").read_text(encoding="utf-8")
+trial = re.search(r'const val SCOPE = "([^"]+)"', (src / "AlbumIngestTrial.kt").read_text(encoding="utf-8"))[1]
 local = sqlite3.connect(":memory:")
 for ddl in re.findall(r'db.execSQL\("""(CREATE TABLE.*?)"""\)', store, re.S):
     local.execute(ddl)
@@ -50,14 +50,9 @@ with local:
 assert state("b.id=?", "picked-test")[8] == 5
 assert state("b.id=?", "prior-full") == previous
 assert local.execute("SELECT * FROM item WHERE batch='prior-full'").fetchall() == old
-with local:
-    count = local.execute("DELETE FROM batch WHERE id=? AND scope=?", ("prior-full", trial)).rowcount
-    assert count == 0
-    assert local.execute("DELETE FROM batch WHERE id=? AND scope=?", ("picked-test", trial)).rowcount == 1
-    local.execute("DELETE FROM item WHERE batch=?", ("picked-test",))
-assert state("b.scope<>?", trial) == previous and state("b.scope=?", trial) is None
-assert local.execute("SELECT * FROM item WHERE batch='prior-full'").fetchall() == old
-print("PASS: existing schema, paused full batch and 16983-byte checkpoint unchanged by a 5-photo trial")
+# This host script exercises the schema and read queries, not the Android transaction.
+# IngestDiscardTest calls the actual store against native SQLite for the destructive path.
+print("PASS: synthetic full checkpoint remains unchanged during trial schema/query checks")
 
 # Legacy pause and offsets are still meaningful if a historical database is read.
 # The schema and guarded updates remain even though the transfer owner is retired.
