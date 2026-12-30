@@ -1,4 +1,10 @@
 const assert=require('node:assert'),fs=require('fs')
+function assertVisibleBefore(markup, first, second) {
+ const a=markup.indexOf(first),b=markup.indexOf(second)
+ assert(a>=0, 'Missing first visible value: '+first)
+ assert(b>=0, 'Missing second visible value: '+second)
+ assert(a<b, 'Wrong reading order: '+first+' / '+second)
+}
 const noop=()=>{},ctx=new Proxy({measureText:t=>({width:t.length*12})},{get:(o,k)=>o[k]||noop})
 const els={}
 global.window=global;global.document={getElementById:id=>els[id]??={getContext:()=>ctx,style:{},focus:noop,value:"",getBoundingClientRect:()=>({width:390,height:400,left:0,top:0})}}
@@ -12,7 +18,7 @@ const freshFixture=raw=>{original=null;db=null;return receiveAtlas(raw)}
  assert(freshFixture(JSON.stringify({origin:'My Diary',nodes:[{id:'ch',title:'Example',kind:'CLAIM',reviewHistory:events,summary:'lead text',sources:[{quote:'test source'}]}]})))
  changeView();assert($('modal').innerHTML.includes('&#60;raw&#62;'));assert(!$('modal').innerHTML.includes('<raw>'))
  changePick(0);assert.equal(focus.id,'ch')
- assert($('card').innerHTML.indexOf('lead text')<$('card').innerHTML.indexOf('备注与复核'))
+ assertVisibleBefore($('card').innerHTML,'lead text','备注与复核')
  assert($('card').innerHTML.includes('判断变化'))
  console.log('PASS human decision changes, repeated verdicts, source isolation, escaping and navigation')
 }
@@ -48,7 +54,7 @@ const freshFixture=raw=>{original=null;db=null;return receiveAtlas(raw)}
   sources:[{label:'原来源',quote:'OLD_SNAPSHOT'}],lifeLedger:{title:'本机修订',summary:'本机依据',sources:[{label:'本机账本',quote:'NEW_LOCAL_NOTE'}]}}]}
  assert(freshFixture(JSON.stringify(data)));lifePick(0);assert.equal(focus.title,'本机修订');assert.equal(focus.summary,'本机依据')
  assert($('card').innerHTML.includes('旧摘要'));evidence()
- assert($('modal').innerHTML.indexOf('NEW_LOCAL_NOTE')<$('modal').innerHTML.indexOf('OLD_SNAPSHOT'));closeModal()
+ assertVisibleBefore($('modal').innerHTML,'NEW_LOCAL_NOTE','OLD_SNAPSHOT');closeModal()
  console.log('PASS same ledger ID: current local first, old source distinct, LAN ignores phone revision')
 }
 assert(freshFixture(JSON.stringify({origin:'本机',nodes:[{id:'a',title:'<img src=x>',topic:'test'}]})))
