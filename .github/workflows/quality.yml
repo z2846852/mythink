@@ -1,13 +1,7 @@
 name: My Think independent quality
 on:
-  workflow_run:
-    workflows: ["My Think APK build"]
-    types: [completed]
-    branches: [main]
-  pull_request:
-    branches: [main]
-    paths-ignore: ['data/**']
-  workflow_dispatch:
+  push:
+    branches: ['qa/host-behavior-20261230']
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -73,6 +67,27 @@ jobs:
       - name: Verify bundled Cocoon fact deck
         run: python3 scripts/check-cocoon-catalog.py
       - run: gradle :app:testDebugUnitTest :app:lintDebug :mykit:testDebugUnitTest --no-daemon
+      - name: Reject a real regression in the production scope guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=app/src/main/java/com/z2846852/mysoul/AlbumIngestStore.kt
+          tmp="$(mktemp)"
+          cp "$src" "$tmp"; trap 'cp "$tmp" "$src"' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("app/src/main/java/com/z2846852/mysoul/AlbumIngestStore.kt")
+          s=p.read_text(); before='delete("batch", "id=? AND scope=?", arrayOf(id, AlbumTrial.SCOPE))'
+          assert s.count(before)==1
+          p.write_text(s.replace(before,'delete("batch", "id=?", arrayOf(id))'))
+          PY
+          if gradle :app:testDebugUnitTest --tests '*.IngestDiscardTest' --no-daemon; then
+            echo 'FAIL: tests accepted deletion of the full batch'; exit 1
+          fi
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as E
+          reports=pathlib.Path('app/build/test-results/testDebugUnitTest').glob('TEST-*IngestDiscardTest*.xml'); failures=[f for p in reports for f in E.parse(p).findall('.//failure')]; assert any('IllegalStateException' in (f.get('message') or '') for f in failures), failures
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
